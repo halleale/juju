@@ -18,3 +18,5 @@ Use Node.js 24. Run `npm ci` then `npm run web` for the browser, or `npm start` 
 ## Value screen
 
 This version ranks simulated pregame candidates by market-implied expected return at the actual price shown. It does not confuse a better price with a validated probability forecast. Open **View evidence** to see the break-even probability, adjusted market estimate, reference quotes, disagreement range, and strongest caveat. See [Value research and launch gates](VALUE_RESEARCH.md).
+
+The research case demonstrates an evidence order: line movement and injuries drive the replay decision; splits, weather and historical analogues add context and carry explicit limitations. Each simulated observation displays its source and time. No external research feeds or learning jobs are connected.

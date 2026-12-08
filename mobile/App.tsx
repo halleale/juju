@@ -4,6 +4,7 @@ import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {books,evaluate,snapshots,watchTransitions} from './briefing';
 import type {Book,Signal} from './briefing';
 import {oddsLabel,impliedProbability} from './odds';
+import {researchCase} from './research';
 
 const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
@@ -45,10 +46,7 @@ function Screen(){
   function card(g:Signal) {
     const {status,best,quotes,edge}=evaluate(g,selected), expanded=open===g.id, watched=watches.includes(g.id);
     const why=status==='Worth a look'?'The offered price beats both sample reference estimates.':status==='Wait'?'This price or its estimated edge misses the review threshold.':status==='Paused'?'Fictional injury news made the earlier benchmark unreliable.':status==='Closed'?'This market is closed. No watch can trigger.':'No usable exact-line price and benchmark at this check.';
-    const prior=step>0?snapshots[step-1].games.find(x=>x.id===g.id):undefined;
-    const priorBest=prior?evaluate(prior,selected).best:undefined;
-    const sameBookMove=priorBest&&best&&priorBest.book===best.book&&priorBest.odds!==best.odds
-      ? `${best.book} moved from ${oddsLabel(priorBest.odds)} to ${oddsLabel(best.odds)} on the same spread.` : null;
+    const research=researchCase(g.id,step);
     return <View key={g.id} style={[s.card,status==='Worth a look'&&s.cardMint]}>
       <View style={s.rowBetween}>
         <View style={s.row}><View style={s.team}><Text style={s.teamText}>{g.code}</Text></View><View style={s.flex}><Text style={s.match}>{g.match}</Text><Text style={s.note}>NFL  /  PRICE REVIEW</Text></View></View>
@@ -59,21 +57,28 @@ function Screen(){
         <View style={s.offerCell}><Text style={s.offerLabel}>{best?best.book:'No exact quote'}</Text><Text style={s.offerNumber}>{best?oddsLabel(best.odds):'—'}</Text></View>
         <View style={s.edgeCell}><Text style={s.note}>EST. EDGE</Text><Text style={[s.edgeValue,{color:status==='Worth a look'?c.mint:c.muted}]}>{edge?signedPercent(edge.ev):'—'}</Text></View>
       </View>
-      <Text style={s.body}>{why}</Text>
+      <Text style={s.researchHeadline}>{status==='Worth a look'||status==='Paused'?research.headline:why}</Text>
       {edge&&status==='Worth a look'&&<Text style={s.caption}>Break-even {percent(edge.breakEven)} · Vig-free benchmark {percent(edge.probability)}</Text>}
       <View style={s.actions}><Button label={expanded?'Hide evidence':'View evidence'} onPress={()=>setOpen(expanded?null:g.id)} primary={!expanded&&status==='Worth a look'}/>{(g.phase!=='closed'&&status!=='Paused'&&status!=='Pass') || watched ? <Button label={watched?'Remove watch':'Watch this line'} onPress={()=>toggle(g.id)}/>:null}</View>
       {expanded&&<View style={s.evidence}>
-        <Text accessibilityRole="header" style={s.subheading}>The case for this line</Text>
+        <View style={s.researchLead}>
+          <Text style={s.eyebrow}>JUJU RESEARCH  /  REPLAY</Text>
+          <Text accessibilityRole="header" style={s.researchTitle}>{research.headline}</Text>
+          <Text style={s.body}>{research.takeaway}</Text>
+        </View>
+        <Text accessibilityRole="header" style={s.subheading}>What Juju checked</Text>
+        {research.observations.map(o=><View key={o.category} style={s.researchRow}>
+          <View style={s.rowBetween}><Text style={s.researchCategory}>{o.category}</Text>
+            <Text style={[s.researchRole,o.role==='Decisive'&&s.researchDecisive,o.role==='Caution'&&s.researchCaution]}>{o.role}</Text></View>
+          <Text style={s.strong}>{o.finding}</Text><Text style={s.body}>{o.reading}</Text>
+          <Text style={s.caption}>{o.source} · {o.observed}</Text>
+        </View>)}
+        <Text accessibilityRole="header" style={s.subheading}>Does the current price pay enough?</Text>
         {edge&&<View style={s.metrics}>
           <View style={s.metric}><Text style={s.note}>BREAK-EVEN</Text><Text style={s.metricValue}>{percent(edge.breakEven)}</Text></View>
           <View style={s.metric}><Text style={s.note}>VIG-FREE EST.</Text><Text style={s.metricValue}>{percent(edge.probability)}</Text></View>
           <View style={s.metric}><Text style={s.note}>EDGE RANGE</Text><Text style={s.metricValue}>{signedPercent(edge.low)} to {signedPercent(edge.high)}</Text></View>
         </View>}
-        <Text style={s.body}>{g.context}</Text>
-        {sameBookMove&&<Text style={s.body}><Text style={s.strong}>Since the last scan: </Text>{sameBookMove}</Text>}
-        {g.id==='buf'&&<Text style={s.body}><Text style={s.strong}>Why +3.5 matters: </Text>Buffalo losing by exactly 3 covers +3.5 but loses at +2.5. These are different bets.</Text>}
-        {g.id==='det'&&<Text style={s.body}><Text style={s.strong}>Why -2.5 matters: </Text>Detroit winning by exactly 3 covers -2.5 but pushes at -3.</Text>}
-        <Text style={s.body}><Text style={s.strong}>Strongest caveat: </Text>{g.risk}</Text>
         <Text style={s.body}><Text style={s.strong}>What changes the call: </Text>{status==='Paused'?'Wait for a fresh benchmark after the news.':`${spread(g.line)} at ${oddsLabel(g.target)} or better, with a positive edge across the reference prices and no material change in the evidence.`}</Text>
         <Text style={s.note}>EXACT-LINE QUOTES · SAMPLE {now.time} ET</Text>
         {quotes.length?quotes.map(q=><View key={q.book} style={s.evidenceRow}><Text style={s.body}>{q.book}</Text><Text style={s.strong}>{oddsLabel(q.odds)} · {(impliedProbability(q.odds)*100).toFixed(1)}% break-even</Text></View>):<Text style={s.body}>No exact quotes in scope.</Text>}
@@ -82,7 +87,12 @@ function Screen(){
           <Text style={s.note}>TWO-SIDED MARKET INPUTS · SAMPLE {now.time} ET</Text>
           {edge.sources.map(r=><View key={r.name} style={s.evidenceRow}><Text style={s.body}>{r.name}</Text><Text style={s.strong}>{oddsLabel(r.forOdds)} / {oddsLabel(r.againstOdds)}</Text></View>)}
         </>}
-        <Text style={s.caption}>Estimate removes each reference book’s margin and uses the median. The range shows reference disagreement, not statistical confidence. No real betting pick.</Text>
+        <Text style={s.caption}>Estimate removes each reference book’s margin and uses the median. The range shows reference disagreement, not statistical confidence. Research context is not automatically added to the probability. No real betting pick.</Text>
+        <View style={s.researchLead}>
+          <Text style={s.researchCategory}>Learning from the next check</Text>
+          <Text style={s.body}>{step===0?'The first call is on record. Run the replay to see which later finding changes it.':`The scan at ${snapshots[step-1].time} ET called this ${evaluate(snapshots[step-1].games.find(old=>old.id===g.id)!,selected).status.toLowerCase()} using the current book selection. This check calls it ${status.toLowerCase()}.`}</Text>
+          <Text style={s.caption}>Production goal: record the reasoning before kickoff, grade it after settlement, and only keep signals that improve performance on unseen games. Model learning is not active in this demo.</Text>
+        </View>
       </View>}
     </View>;
   }
@@ -170,6 +180,14 @@ const s=StyleSheet.create({
  buttonText:{color:c.blue,fontSize:13,fontWeight:'800'},primary:{backgroundColor:c.brand,borderColor:c.brand},primaryText:{color:c.white},pressed:{opacity:.74},
  actions:{flexDirection:'row',flexWrap:'wrap',gap:7,marginTop:3},
  evidence:{backgroundColor:'#F4F7FC',borderRadius:8,padding:11,marginTop:3,gap:8},
+ researchHeadline:{color:c.text,fontSize:14,lineHeight:20,fontWeight:'700'},
+ researchLead:{backgroundColor:'#E8F0FD',borderColor:'#C0D5FA',borderWidth:1,borderRadius:7,padding:11,gap:6},
+ researchTitle:{fontSize:20,lineHeight:25,fontWeight:'900',color:c.text},
+ researchRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.border,borderRadius:7,padding:9,gap:4},
+ researchCategory:{color:c.brandDeep,fontSize:13,fontWeight:'800'},
+ researchRole:{color:c.dim,backgroundColor:'#EDF3FC',paddingVertical:3,paddingHorizontal:6,borderRadius:4,fontSize:10,fontWeight:'800'},
+ researchDecisive:{backgroundColor:'#E2EEFF',color:c.blue},
+ researchCaution:{backgroundColor:c.amber,color:c.gold},
  subheading:{fontSize:17,color:c.text,fontWeight:'900'},
  evidenceRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingVertical:9,borderBottomWidth:1,borderColor:c.border},
  strong:{color:c.text,fontWeight:'800'},checked:{color:c.mint,fontWeight:'800'},

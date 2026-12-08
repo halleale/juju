@@ -26,3 +26,17 @@ To ship live, first connect existing server snapshots and verify event, side, sp
 ## UI priority
 
 Put the best candidate and its exact price above the fold. One screen should tell a user what Juju found, how much estimated value there is, and what could invalidate it. Keep two-sided inputs, scope, exact-line exclusions, and math one tap away. After a slate with no credible candidate, make the last check and the reason for passing visible rather than replacing the result with filler.
+
+## What a research case must say
+
+Lead with the one or two observations that actually drive the decision, a counterargument, and what to watch next. Put price math after the explanation. Every finding has a named source and observation time; unsupported inputs are explicitly unavailable. The replay fixtures are not factual claims about the named teams or books.
+
+| Input | Production source and treatment |
+| --- | --- |
+| Injury status | [NFL injury reports](https://www.nfl.com/injuries/) and official team updates. Separate practice status, game designation, and confirmed inactive. Join by game and player ID. Show which role matters and why. A previously unmodeled critical change suspends a call until the inputs are refreshed. |
+| Line movement | [The Odds API](https://the-odds-api.com/liveapi/guides/v4/) snapshot history. Show opener, current book, exact price, and other books' movement. Keep point and juice changes separate; timestamp the move alongside news without implying causation. |
+| Tickets vs. handle | A licensed splits feed. [VSiN's DraftKings view](https://data.vsin.com/draftkings/betting-splits/?display=table) is an example of book-scoped data, not a market-wide signal. Preserve source, market, observation time, and volume if available. Tickets and handle can suggest larger bets on average; they cannot identify professional bettors. Do not grade “sharp money” as a confirmed factor. Verify commercial access before integration. |
+| Weather | [National Weather Service API](https://www.weather.gov/documentation/services-web-api) for stadium coordinates and the kickoff hour. Show update time, wind/gusts, precipitation and roof status. Use a model-supported direction and magnitude or leave weather as context. |
+| Historical analogues | [nflverse schedules data dictionary](https://nflreadr.nflverse.com/articles/dictionary_schedules.html) plus time-stamped odds and approved context sources. State the pregame criteria, sample size, pushes and uncertainty. Do not join closing lines or postgame facts that weren’t knowable at decision time. Don’t invent a match when a field is missing. |
+
+Evaluation should archive each pregame decision and raw evidence version, then attach outcomes after settlement. Compare market-only vs. market plus each proposed context signal on unseen weeks grouped by event; test for calibration and usable value at the actual offered price, not just win rate. If a signal fails that test, keep it as context rather than making it a numerical adjustment. Publishing a stronger model is a controlled release, not automatic retraining after a win or loss.
