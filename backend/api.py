@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .briefing import TARGET, public_findings
 from .providers import quote_status
 from .store import Store, utcnow
 
@@ -33,12 +34,13 @@ def providers():
 @app.get('/v1/slate')
 def slate(league: Literal['nfl', 'ncaaf'] = 'nfl', market: Literal['all', 'spreads'] = 'all'):
     target = league if market == 'all' else f'{league}:spreads'
-    snapshot = store().latest('odds', target)
+    db = store()
+    snapshot = db.latest('odds', target)
     if not snapshot:
         return {'league': league, 'status': 'unavailable', 'quotes': [], 'recommendationsEnabled': False, 'message': 'No provider snapshot has been collected. No sample quotes are substituted.'}
     now = utcnow()
     quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == 'Spread']
-    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
+    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'findings': public_findings(db, snapshot, now) if target == TARGET else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
 
 
 @app.get('/v1/research')

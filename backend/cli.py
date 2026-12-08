@@ -1,20 +1,29 @@
 import argparse
 import os
 
-from .providers import ProviderError, Providers
+from .providers import ProviderError, Providers, timestamp
+from .scan import collect
 from .store import BudgetExceeded, Store
 
 
 def main():
     parser = argparse.ArgumentParser(description='Collect shared football research snapshots; keys stay on the server.')
-    parser.add_argument('provider', choices=['odds', 'cfbd', 'nflverse'])
+    parser.add_argument('provider', choices=['odds', 'cfbd', 'nflverse', 'briefing'])
     parser.add_argument('--league', choices=['nfl', 'ncaaf'], default='nfl')
     parser.add_argument('--market', choices=['all', 'spreads'], default='all')
     parser.add_argument('--year', type=int)
     parser.add_argument('--week', type=int)
+    parser.add_argument('--event', help='Provider event ID for a bounded private briefing window')
+    parser.add_argument('--kickoff', help='Verified kickoff, ISO 8601 with timezone')
     args = parser.parse_args()
     client = Providers(Store(os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite')))
     try:
+        if args.provider == 'briefing':
+            kickoff = timestamp(args.kickoff)
+            if bool(args.event) != bool(args.kickoff) or (args.kickoff and not kickoff):
+                parser.error('a window requires both --event and a valid --kickoff with timezone')
+            print(f'{collect(client, args.event, kickoff)} new briefing snapshots recorded. No recommendations enabled.')
+            return
         if args.provider == 'odds':
             snapshot = client.odds(args.league, args.market)
         elif args.provider == 'cfbd':

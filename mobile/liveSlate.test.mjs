@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {decodeSlate,endpoint,freshness,groupExact} from './liveSlate.ts';
+import {decodeSlate,endpoint,freshness,groupExact,groupMatchups} from './liveSlate.ts';
 const now=Date.parse('2026-12-08T16:00:00Z');
 const q={eventId:'test',home:'Home',away:'Away',league:'nfl',period:'full_game',market:'Spread',
   provider:'The Odds API',recommendationEnabled:false,selection:'Home',line:-2.5,odds:-110,
@@ -36,4 +36,32 @@ test('URL is a fixed read-only endpoint, never a credential-bearing URL',()=>{
   assert.equal(endpoint('https://beta.example.org'), 'https://beta.example.org/v1/slate?league=nfl&market=spreads');
   assert.throws(()=>endpoint('https://user:pass@beta.example.org'));
   assert.throws(()=>endpoint('file:///tmp/test'));
+});
+const move={
+  eventId:'test',selection:'Home',bookKey:'draftkings',kind:'spread',fromLine:-3.5,toLine:-2.5,
+  fromOdds:-110,toOdds:-110,fromUpdatedAt:'2026-12-08T15:57:00Z',toUpdatedAt:q.providerUpdatedAt,keyNumber:true,
+};
+const f={eventId:'test',state:'change',moves:[move],injuries:{
+  checkedAt:'2026-12-08T15:55:00Z',entries:[{player:'Example QB',team:'Home',position:'QB',status:'Questionable'}],
+}};
+test('one matchup leads with a proved move and keeps nearby exact lines separate',()=>{
+  const nearby={...q,line:-3.5,bookKey:'fanduel',book:'FanDuel'};
+  const slate=decodeSlate({...response,quotes:[q,nearby],findings:[f]});
+  const [game,...other]=groupMatchups(slate,['draftkings','fanduel'],now,false);
+  assert.equal(other.length,0);
+  assert.equal(game.groups.length,2);
+  assert.equal(game.move.kind,'spread');
+  assert.equal(game.offer.bookKey,'draftkings');
+  assert.equal(game.injury.entries[0].status,'Questionable');
+  assert.equal(groupMatchups(slate,['fanduel'],now,false)[0].move,undefined);
+  const stale=groupMatchups(slate,['draftkings','fanduel'],now+121000,true)[0];
+  assert.equal(stale.move,undefined);
+  assert.equal(stale.offer,undefined);
+  assert.equal(stale.injury,null);
+});
+test('invalid, future or nonmatching evidence is not promoted',()=>{
+  const bad=decodeSlate({...response,findings:[{...f,moves:[{...move,toOdds:-105},{...move,fromUpdatedAt:move.toUpdatedAt}]}]});
+  assert.equal(groupMatchups(bad,['draftkings'],now,false)[0].move,undefined);
+  const future=decodeSlate({...response,findings:[{...f,injuries:{...f.injuries,checkedAt:'2026-12-08T16:30:00Z'}}]});
+  assert.equal(groupMatchups(future,['draftkings'],now,false)[0].injury,null);
 });

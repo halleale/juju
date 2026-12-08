@@ -101,7 +101,6 @@ function Screen(){
   return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
     <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
-      {tab==='Briefing'&&<View style={s.modeSelector}>{(['Live research','Demo replay'] as const).map(view=><Pressable key={view} accessibilityRole="button" accessibilityState={{selected:view===mode}} style={[s.modeChoice,view===mode&&s.modeActive]} onPress={()=>setMode(view)}><Text style={[s.modeLabel,view===mode&&s.modeActiveLabel]}>{view}</Text></Pressable>)}</View>}
       {tab==='Briefing'&&mode==='Live research'&&<LiveBriefing selected={selected} onPreferences={()=>setTab('Preferences')}/>}
       {tab==='Briefing'&&mode==='Demo replay'&&<>
         <View style={s.kickerRow}><View style={s.leagueChip}><Text style={s.leagueText}>NFL</Text></View><Text style={s.caption}>Pregame spreads</Text></View>
@@ -129,6 +128,7 @@ function Screen(){
       {tab==='Preferences'&&<>
         <Text style={s.eyebrow}>SCOPE OF COVERAGE</Text><Text accessibilityRole="header" style={s.h2}>Preferences</Text>
         <Text style={s.heroText}>Set where Juju looks. Book selection changes which prices qualify, not the underlying evidence or target.</Text>
+              <View style={s.modeSelector}>{(['Live research','Demo replay'] as const).map(view=><Pressable key={view} accessibilityRole="button" accessibilityState={{selected:view===mode}} style={[s.modeChoice,view===mode&&s.modeActive]} onPress={()=>{setMode(view);setTab('Briefing');}}><Text style={[s.modeLabel,view===mode&&s.modeActiveLabel]}>{view}</Text></Pressable>)}</View>
         <View style={s.card}><Text style={s.subheading}>Your sportsbooks</Text>{books.map(b=><Pressable accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(b)}} onPress={()=>setSelected(prev=>prev.includes(b)?prev.filter(x=>x!==b):[...prev,b])} key={b} style={s.evidenceRow}><Text style={s.body}>{b}</Text><Text style={selected.includes(b)?s.checked:s.caption}>{selected.includes(b)?'✓ Included':'Excluded'}</Text></Pressable>)}</View>
         <View style={s.card}><Text style={s.subheading}>Markets and alerts</Text><Text style={s.body}>NFL pregame spreads only. This replay uses in-app updates, not notifications. Your settings apply for this session.</Text></View>
       </>}

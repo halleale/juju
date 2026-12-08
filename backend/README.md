@@ -60,3 +60,38 @@ python -m backend.cli odds --league nfl --market spreads
 This reserves one estimated Odds API credit (one US region, one market), separately caches the spreads snapshot for 60 seconds, and still respects the shared daily/monthly caps and the provider-reported balance. Collection reports the number of quotes with market, bookmaker or unknown timestamp scope without exposing credentials. A market quote can be old even when its snapshot was just received. The qualification window is two minutes in the hour before kickoff and five minutes otherwise. Book-only timestamps are never promoted to current. If the free response does not include exact-market timestamps for the required books, keep those quotes in the unverified research section and evaluate a more targeted provider endpoint before enabling alerts. See [provider docs](https://the-odds-api.com/liveapi/guides/v4/).
 
 `GET /v1/slate?league=nfl&market=spreads` reads only the dedicated cache and never spends provider credits. There is no polling daemon, public deployment, paid service, or verified live recommendation in this increment.
+
+### Private NFL movement briefing
+Run on a single private Unix backend. Keep the Odds API key in its server
+environment and the SQLite DB on a persistent private volume. Put the live app
+and API behind your private network or an authenticated reverse proxy; these
+development endpoints do not implement public access control.
+
+- Run `python -m backend.cli briefing` for one safeguarded NFL spreads scan.
+- For a kickoff pilot, verify the provider event ID and kickoff from the latest
+  cached slate; run `python -m backend.cli briefing --event EVENT_ID --kickoff ISO_TIME_WITH_ZONE`
+  at about T−75m. It examines that event for findings, using the shared NFL spread
+  request (up to 27 scheduled calls before kickoff, at most one credit each
+  under standard usage). It does not make up missed slots or retry failures.
+  One worker at a time; don't run the older odds CLI against the same DB during the pilot.
+  Existing daily/monthly caps are unchanged. Five-minute slots can produce stale
+  gaps; the app labels or hides quotes instead of promising continuous coverage.
+- The app GET reads the cache only, including findings. The collector compares
+  the same event/book/side with distinct market timestamps, watches for moves
+  of at least half a point or same-point changes of at least two percentage
+  points in break-even probability, and checks the
+  [official NFL injury report](https://www.nfl.com/injuries/) only for flagged games.
+  If the teams/date/table don't match, no injury claim is made. Game status
+  does not imply starter status, and timing does not establish a cause.
+- SQLite `pregame_briefings` saves the ruleset, underlying snapshot IDs, observation
+  and publication time, and each reviewed game's change/pass/insufficient state.
+  Quotes live in the linked snapshots. Keep this log internal; no raw-feed
+  export. Use publication as the outcome-blind cutoff. No model or pick is enabled.
+
+**Beta acceptance.** Test one verified kickoff window. Show testers the briefing
+and a plain odds board in counterbalanced order; time whether they can correctly
+identify what moved, the exact current price/book, and the main uncertainty
+within ten seconds. Separately, freeze comparisons before kickoff and keep
+future slates untouched for an odds-only vs. evidence-enhanced evaluation when
+a scoring model exists. Report coverage, uncertainty, and calibration; one
+window validates the workflow, not a betting edge.

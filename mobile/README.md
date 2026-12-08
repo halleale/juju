@@ -9,7 +9,7 @@ An NFL agent briefing in React Native / Expo. The home screen leads with decisio
 3. Run one more scan. The sample price improves, but changed injury evidence pauses the watch.
 4. In Preferences, try FanDuel alone. Different point spreads do not count as comparable prices.
 
-No network, background updates, model, push notifications, betting, account connection or actual odds. Preferences and watches reset on reload. The three displayed sportsbook names identify simulated examples only.
+The replay uses no network, background updates, model, push notifications, real odds, wagering, or accounts. Preferences and replay watches reset on reload.
 
 ## Run from source
 
@@ -19,10 +19,10 @@ Use Node.js 24. Run `npm ci` then `npm run web` for the browser, or `npm start` 
 
 This version ranks simulated pregame candidates by market-implied expected return at the actual price shown. It does not confuse a better price with a validated probability forecast. Open **View evidence** to see the break-even probability, adjusted market estimate, reference quotes, disagreement range, and strongest caveat. See [Value research and launch gates](VALUE_RESEARCH.md).
 
-The research case demonstrates an evidence order: line movement and injuries drive the replay decision; splits, weather and historical analogues add context and carry explicit limitations. Each simulated observation displays its source and time. No external research feeds or learning jobs are connected.
+The research case demonstrates an evidence order: line movement and injuries drive the replay decision; splits, weather and historical analogues add context and carry explicit limitations. Each simulated observation displays its source and time. This replay uses sample data and does not train a model.
 
 ## Live research (NFL pregame spreads only)
 
-Start the existing FastAPI service with a server-side key and make one guarded collection as described in [backend setup](../backend/README.md). Set `EXPO_PUBLIC_RESEARCH_API_URL` to the service's non-secret origin before starting Expo. On an iPhone this needs a reachable private development server; never embed the provider key in the app. Without a backend origin, Live research explains the gap and Demo replay remains explicitly separate.
+Start the existing FastAPI service with a server-side key and run the guarded briefing collector as described in [backend setup](../backend/README.md). Set `EXPO_PUBLIC_RESEARCH_API_URL` to the service's non-secret origin before starting Expo. On an iPhone this needs a reachable private development server; never embed the provider key in the app. Without a backend origin, Live research explains the gap and Demo replay remains explicitly separate.
 
-Current rows require an exact-market timestamp. Older and book-level-only rows are separate and collapsed by default, nothing is shown if a request fails, and prices are grouped by game, side, and number. No live edge, notification, pick, injury, or weather claim is enabled by this integration.
+One card per matchup leads with a verified move when available, the exact number and price, and official NFL game status if the report matches. Evidence expands to show both timestamps and the exact offers by side and spread. Quotes without fresh market timestamps are hidden by default. The live screen refreshes the existing snapshot while open, not the provider. Live research never falls back to demo data. Switch to the sample replay in Preferences. No live picks, validated edge, weather, or notifications are enabled.

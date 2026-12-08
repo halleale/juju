@@ -4,7 +4,11 @@ export type ProviderQuote={
   line:number; odds:number; bookKey:string; book:string; status:QuoteStatus;
   providerUpdatedAt:string|null;timestampScope:'market'|'book'|'unknown';
 };
-export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[]};
+export type Move={kind:'spread'|'price';eventId:string;selection:string;bookKey:string;fromLine:number;toLine:number;
+  fromOdds:number;toOdds:number;fromUpdatedAt:string;toUpdatedAt:string;keyNumber:boolean};
+export type Injuries={checkedAt:string;entries:{player:string;team:string;position:string;status:string}[]};
+export type Finding={eventId:string;state:'change'|'pass'|'insufficient';moves:Move[];injuries:Injuries|null};
+export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[]};
 const statuses=['current','book_timestamp_only','stale','expired','unavailable'];
 const scopes=['market','book','unknown'];
 const markets=['draftkings','fanduel','betmgm'];
@@ -30,7 +34,33 @@ export function decodeSlate(payload:unknown):ProviderSlate{
       bookKey:q.bookKey,book:q.book,status:q.status as QuoteStatus,timestampScope:q.timestampScope as ProviderQuote['timestampScope'],
       providerUpdatedAt:typeof q.providerUpdatedAt==='string'?q.providerUpdatedAt:null});
   }
-  return {status,ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
+  return {status,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
+}
+function isObject(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==='object';}
+function isTime(v:unknown):v is string{return typeof v==='string'&&Number.isFinite(Date.parse(v));}
+function isLine(v:unknown):v is number{return typeof v==='number'&&Number.isFinite(v);}
+function isOdds(v:unknown):v is number{return isLine(v)&&Number.isInteger(v)&&Math.abs(v)>=100;}
+function decodeFindings(raw:unknown):Finding[]{
+  if(!Array.isArray(raw))return [];
+  const result:Finding[]=[];
+  for(const f of raw){
+    if(!isObject(f)||typeof f.eventId!=='string'||(f.state!=='change'&&f.state!=='pass'&&f.state!=='insufficient')||!Array.isArray(f.moves))continue;
+    const moves:Move[]=f.moves.filter((m:unknown):m is Move=>isObject(m)&&m.eventId===f.eventId&&
+      (m.kind==='spread'||m.kind==='price')&&typeof m.selection==='string'&&typeof m.bookKey==='string'&&markets.includes(m.bookKey)&&
+      isLine(m.fromLine)&&isLine(m.toLine)&&isOdds(m.fromOdds)&&isOdds(m.toOdds)&&isTime(m.fromUpdatedAt)&&isTime(m.toUpdatedAt)&&
+      Date.parse(m.fromUpdatedAt)<Date.parse(m.toUpdatedAt)&&typeof m.keyNumber==='boolean'&&
+      (m.kind==='price'?m.fromLine===m.toLine&&m.fromOdds!==m.toOdds:m.fromLine!==m.toLine));
+    let injuries:Injuries|null=null;
+    const check=f.injuries;
+    if(isObject(check)&&isTime(check.checkedAt)&&Array.isArray(check.entries)){
+      const entries=check.entries.filter((row:unknown):row is Injuries['entries'][number]=>isObject(row)&&
+        typeof row.player==='string'&&!!row.player&&typeof row.team==='string'&&typeof row.position==='string'&&
+        typeof row.status==='string'&&['Out','Doubtful','Questionable'].includes(row.status));
+      if(entries.length===check.entries.length)injuries={checkedAt:check.checkedAt,entries:entries.slice(0,3)};
+    }
+    result.push({eventId:f.eventId,state:f.state,moves,injuries});
+  }
+  return result;
 }
 export function freshness(q:ProviderQuote,now:number):QuoteStatus{
   const kickoff=Date.parse(q.kickoff);
@@ -58,6 +88,31 @@ export function groupExact(quotes:ProviderQuote[],selected:string[],now:number){
     return {key,rows};
   }).sort((a,b)=>order[freshness(a.rows[0],now)]-order[freshness(b.rows[0],now)]||
     Date.parse(a.rows[0].kickoff)-Date.parse(b.rows[0].kickoff));
+}
+export function groupMatchups(slate:ProviderSlate,selected:string[],now:number,includeOlder:boolean){
+  const matches=new Map<string,ReturnType<typeof groupExact>>();
+  for(const g of groupExact(slate.quotes,selected,now)){
+    const rows=includeOlder?g.rows:g.rows.filter(q=>freshness(q,now)==='current');
+    if(!rows.length)continue;
+    const id=rows[0].eventId;
+    const list=matches.get(id)??[];
+    list.push({...g,rows});matches.set(id,list);
+  }
+  return [...matches].map(([id,groups])=>{
+    const signal=slate.findings.find(f=>f.eventId===id);
+    const offers=groups.flatMap(g=>g.rows);
+    const move=signal?.state==='change'?signal.moves.find(m=>offers.some(q=>
+      q.selection===m.selection&&q.bookKey===m.bookKey&&q.line===m.toLine&&q.odds===m.toOdds&&
+      q.providerUpdatedAt===m.toUpdatedAt&&freshness(q,now)==='current')):undefined;
+    const offer=move?offers.find(q=>q.selection===move.selection&&q.bookKey===move.bookKey&&q.line===move.toLine):
+      offers.find(q=>freshness(q,now)==='current');
+    const check=move?signal?.injuries:null;
+    const checked=check?Date.parse(check.checkedAt):NaN;
+    const injury=check&&checked<=now&&now-checked<=900_000?check:null;
+    const pass=Boolean(offer&&signal?.state==='pass'&&selected.length===markets.length);
+    return {id,groups,move,offer,injury,pass,kickoff:groups[0].rows[0].kickoff};
+  }).sort((a,b)=>Number(!!b.move)-Number(!!a.move)||Number(!!b.offer)-Number(!!a.offer)||
+    Date.parse(a.kickoff)-Date.parse(b.kickoff));
 }
 export function endpoint(base:string){
   const url=new URL(base);

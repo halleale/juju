@@ -1,7 +1,7 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {AppState,Pressable,StyleSheet,Text,View} from 'react-native';
+import {AppState,Linking,Pressable,StyleSheet,Text,View} from 'react-native';
 import type {Book} from './briefing';
-import {decodeSlate,endpoint,freshness,groupExact} from './liveSlate';
+import {decodeSlate,endpoint,freshness,groupMatchups} from './liveSlate';
 import type {ProviderSlate,QuoteStatus} from './liveSlate';
 import {oddsLabel} from './odds';
 
@@ -11,6 +11,7 @@ const labels:Record<QuoteStatus,string>={current:'Current',book_timestamp_only:'
 const date=(s:string|null)=>s?new Date(s).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',timeZoneName:'short'}):'Not known';
 const kickoff=(s:string)=>new Date(s).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const line=(n:number)=>n>0?'+'+n:String(n);
+const keyMargins=(a:number,b:number)=>[3,7].filter(n=>[n,-n].some(x=>Math.min(a,b)<=x&&x<=Math.max(a,b)));
 type LoadState={kind:'loading'|'idle'|'error';data:null}|{kind:'ready';data:ProviderSlate};
 
 export default function LiveBriefing({selected,onPreferences}:{selected:Book[];onPreferences:()=>void}){
@@ -18,13 +19,15 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
   const [now,setNow]=useState(Date.now);
   const [includeOther,setIncludeOther]=useState(false);
   const [showAll,setShowAll]=useState(false);
+  const [open,setOpen]=useState<string|null>(null);
+  const [linkError,setLinkError]=useState(false);
   const controller=useRef<AbortController|null>(null);
   const refresh=useCallback(async()=>{
     if(!researchOrigin)return;
     controller.current?.abort();
     const request=new AbortController();
     controller.current=request;
-    setState({kind:'loading',data:null});
+    setState(prev=>prev.kind==='ready'?prev:{kind:'loading',data:null});
     const timeout=setTimeout(()=>{request.abort();if(controller.current===request)setState({kind:'error',data:null});},8000);
     try{
       const response=await fetch(endpoint(researchOrigin),{signal:request.signal,headers:{Accept:'application/json'}});
@@ -36,52 +39,89 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
       }
     }catch{
       if(controller.current===request&&!request.signal.aborted)setState({kind:'error',data:null});
-    }finally{clearTimeout(timeout);}
+    }finally{clearTimeout(timeout);if(controller.current===request)controller.current=null;}
   },[]);
   useEffect(()=>{
-    void refresh();
+    const first=setTimeout(()=>void refresh(),0);
     const timer=setInterval(()=>setNow(Date.now()),15000);
+    const poll=setInterval(()=>{if(AppState.currentState==='active'&&!controller.current)void refresh();},30000);
     const listener=AppState.addEventListener('change',s=>{if(s==='active'){setNow(Date.now());void refresh();}});
-    return ()=>{controller.current?.abort();controller.current=null;clearInterval(timer);listener.remove();};
+    return ()=>{controller.current?.abort();controller.current=null;clearTimeout(first);clearInterval(timer);clearInterval(poll);listener.remove();};
   },[refresh]);
-  const quotes=state.data?.quotes??[];
-  const groups=groupExact(quotes,selected.map(b=>keys[b]),now);
-  const currentCount=groups.filter(g=>g.rows.some(q=>freshness(q,now)==='current')).length;
-  const olderCount=groups.reduce((n,g)=>n+g.rows.filter(q=>freshness(q,now)!=='current').length,0);
-  const visible=groups.map(g=>({...g,rows:includeOther?g.rows:g.rows.filter(q=>freshness(q,now)==='current')})).filter(g=>g.rows.length>0);
-  const display=showAll?visible:visible.slice(0,6);
+  const selectedKeys=selected.map(b=>keys[b]);
+  const quotes=state.data?.quotes.filter(q=>selectedKeys.includes(q.bookKey))??[];
+  const olderCount=quotes.filter(q=>!['current','expired'].includes(freshness(q,now))).length;
+  const matches=state.data?groupMatchups(state.data,selectedKeys,now,includeOther):[];
+  const findings=matches.filter(m=>m.move).length;
+  const display=showAll?matches:matches.slice(0,5);
   return <View style={styles.wrap}>
     <View style={styles.headingRow}><View style={styles.fill}>
       <Text style={styles.kicker}>NFL  /  PREGAME SPREADS</Text>
-      <Text accessibilityRole="header" style={styles.title}>Market research</Text>
+      <Text accessibilityRole="header" style={styles.title}>Juju briefing</Text>
     </View>{researchOrigin&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>void refresh()}><Text style={styles.buttonText}>Refresh</Text></Pressable>}</View>
-    <Text style={styles.body}>Exact-line sportsbook comparisons. Research only; recommendations are off.</Text>
-    <View style={styles.info}><Text style={styles.infoLabel}>Quote source: The Odds API</Text><Text style={styles.body}>Snapshot received {date(state.data?.ingestedAt??null)} · {selected.length} of 3 books selected</Text></View>
-    {state.kind==='idle'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Live data isn’t configured</Text><Text style={styles.body}>Connect the private research server to see real quotes. Demo remains a separate fictional replay.</Text></View>}
-    {state.kind==='loading'&&<Text accessibilityLiveRegion="polite" style={styles.body}>Checking the latest saved snapshot…</Text>}
-    {state.kind==='error'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Couldn’t reach the research server</Text><Text style={styles.body}>No quotes shown. Retry when the server is reachable.</Text></View>}
+    <View style={styles.headingRow}>
+      <Text style={[styles.body,styles.fill]}>{state.data?.ingestedAt?`Odds API · scan at ${date(state.data.ingestedAt)}`:'Odds API · no scan loaded'}</Text>
+      <Pressable accessibilityRole="button" style={styles.button} onPress={onPreferences}><Text style={styles.buttonText}>Your books · {selected.length}</Text></Pressable>
+    </View>
+    {state.kind==='idle'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Live data isn’t configured</Text><Text style={styles.body}>Use the separate sample replay in Preferences.</Text></View>}
+    {state.kind==='loading'&&<Text accessibilityLiveRegion="polite" style={styles.body}>Checking the latest saved scan…</Text>}
+    {state.kind==='error'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Couldn’t reach Juju research</Text><Text style={styles.body}>No current prices shown. Try Refresh.</Text></View>}
     {state.kind==='ready'&&<View style={styles.wrap}>
-      <View style={styles.headingRow}><Text accessibilityRole="header" style={styles.subtitle}>{currentCount} current exact {currentCount===1?'line':'lines'}</Text><Pressable accessibilityRole="button" style={styles.button} onPress={onPreferences}><Text style={styles.buttonText}>Your books</Text></Pressable></View>
-      {selected.length===0?<Text style={styles.body}>Select at least one book to see prices.</Text>:!currentCount?<Text style={styles.body}>{state.data.status==='unavailable'?'No spread snapshot collected yet.':olderCount?'No quote meets the freshness standard. Book-level timestamps don’t verify individual prices.':'No eligible pregame spread quotes from your selected books.'}</Text>:null}
+      {!selected.length?<Text style={styles.body}>Select at least one sportsbook.</Text>:
+       state.data.status==='unavailable'?<Text style={styles.body}>No spread scan has been collected yet.</Text>:
+       !matches.some(m=>m.offer)?<Text style={styles.body}>No verified current prices from your books.</Text>:
+       !findings?<Text style={styles.body}>No verified material changes to highlight from your books.</Text>:null}
+      {display.map(({id,groups,move,offer,injury,pass})=>{
+        const q=groups[0].rows[0], expanded=open===id;
+        return <View key={id} style={[styles.card,move&&styles.findingCard]}>
+          <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
+          <Text accessibilityRole="header" style={styles.subtitle}>{q.away} at {q.home}</Text>
+          {move&&offer?<Text style={styles.finding}>{offer.selection} {move.kind==='spread'?
+            `moved from ${line(move.fromLine)} to ${line(move.toLine)} at ${offer.book}.`:
+            `stayed at ${line(move.toLine)}; ${offer.book} moved the price from ${oddsLabel(move.fromOdds)} to ${oddsLabel(move.toOdds)}.`}</Text>:
+            <Text style={styles.body}>{pass?'Pass on this scan: no material change in comparable quotes.':offer?'No verified move to highlight.':'No verified current price.'}</Text>}
+          {offer&&<View style={styles.lead}>
+            <View style={styles.fill}><Text style={styles.book}>{offer.selection} {line(offer.line)}</Text><Text style={styles.body}>{offer.book} · {date(offer.providerUpdatedAt)}</Text></View>
+            <Text style={styles.price}>{oddsLabel(offer.odds)}</Text>
+          </View>}
+          {move&&<Text style={styles.body}>{injury?.entries.length?
+            `NFL report: ${injury.entries[0].player} listed ${injury.entries[0].status.toLowerCase()}. Cause of the move unverified.`:
+            injury?'NFL report checked; no listed game designation found. Cause unverified.':'Current NFL injury context unverified. Cause of the move unknown.'}</Text>}
+          <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.button}
+            onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}><Text style={styles.buttonText}>{expanded?'Hide details':'Evidence & exact prices'}</Text></Pressable>
+          {expanded&&<View style={styles.wrap}>
+            {move&&<Text style={styles.body}>The Odds API · {line(move.fromLine)} ({oddsLabel(move.fromOdds)}) at {date(move.fromUpdatedAt)} → {line(move.toLine)} ({oddsLabel(move.toOdds)}) at {date(move.toUpdatedAt)}. A price change, loss of freshness, or a new exact spread changes this comparison.</Text>}
+            {move?.keyNumber&&<Text style={styles.body}>Why the exact number matters: a {keyMargins(move.fromLine,move.toLine).join(' or ')}-point margin can settle these spreads differently.</Text>}
+            {injury&&<View style={styles.wrap}>
+              <Pressable accessibilityRole="link" style={styles.button} onPress={()=>{void Linking.openURL('https://www.nfl.com/injuries/').catch(()=>setLinkError(true));}}>
+                <Text style={styles.buttonText}>Official NFL injury report</Text>
+              </Pressable>
+              <Text style={styles.body}>Checked at {date(injury.checkedAt)}. Not a publication time.</Text>
+              {linkError&&<Text style={styles.body}>Couldn’t open nfl.com/injuries.</Text>}
+              {injury.entries.map(row=><Text key={row.team+row.player} style={styles.body}>{row.player} · {row.team} {row.position} · {row.status}</Text>)}
+            </View>}
+            {groups.map(({key,rows})=><View key={key}>
+              <Text style={styles.kicker}>{rows[0].selection} {line(rows[0].line)}</Text>
+              {rows.map(r=>{const status=freshness(r,now);return <View key={r.bookKey} style={styles.offer}>
+                <View style={styles.fill}><Text style={styles.book}>{r.book}</Text><Text style={styles.body}>{labels[status]} · {date(r.providerUpdatedAt)}</Text></View>
+                <Text style={[styles.price,status!=='current'&&styles.old]}>{oddsLabel(r.odds)}</Text>
+              </View>;})}
+            </View>)}
+          </View>}
+        </View>;
+      })}
+      {matches.length>5&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>setShowAll(v=>!v)}><Text style={styles.buttonText}>{showAll?'Show fewer games':`Show all ${matches.length} games`}</Text></Pressable>}
       {!!olderCount&&<Pressable accessibilityRole="button" accessibilityState={{expanded:includeOther}} style={styles.button} onPress={()=>{setIncludeOther(v=>!v);setShowAll(false);}}><Text style={styles.buttonText}>{includeOther?'Hide older or unverified quotes':`Show ${olderCount} older or unverified quotes`}</Text></Pressable>}
-      {display.map(({key,rows})=><View key={key} style={styles.card}>
-        <Text style={styles.kicker}>{rows[0].away} at {rows[0].home} · {kickoff(rows[0].kickoff)}</Text>
-        <Text accessibilityRole="header" style={styles.subtitle}>{rows[0].selection} {line(rows[0].line)}</Text>
-        {rows.map(q=>{const status=freshness(q,now);return <View key={q.bookKey} style={styles.offer}>
-          <View style={styles.fill}><Text style={styles.book}>{q.book}</Text><Text style={styles.body}>{labels[status]} · {date(q.providerUpdatedAt)}</Text></View>
-          <Text style={[styles.price,status!=='current'&&styles.old]}>{oddsLabel(q.odds)}</Text>
-        </View>;})}
-      </View>)}
-      {visible.length>6&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>setShowAll(v=>!v)}><Text style={styles.buttonText}>{showAll?'Show fewer lines':`Show all ${visible.length} lines`}</Text></Pressable>}
     </View>}
-    <Text style={styles.body}>Only market-level timestamps count as current. Refresh reads the shared cache and doesn’t call the odds provider.</Text>
+    <Text style={styles.body}>Pregame research, not picks. Refresh checks the saved scan and doesn’t spend provider credits.</Text>
   </View>;
 }
 const styles=StyleSheet.create({
  wrap:{gap:10},fill:{flex:1,minWidth:0},headingRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  kicker:{color:'#355787',fontSize:11,fontWeight:'800'},title:{color:'#102340',fontSize:30,fontWeight:'900',letterSpacing:-.9},
  subtitle:{color:'#102340',fontSize:17,fontWeight:'800'},body:{fontSize:13,lineHeight:19,color:'#415675'},
- info:{borderRadius:8,padding:11,backgroundColor:'#E7F0FF',gap:3},infoLabel:{color:'#123F7F',fontWeight:'800',fontSize:13},
+ finding:{color:'#10367E',fontSize:16,fontWeight:'800',lineHeight:22},findingCard:{borderColor:'#B9D1F6'},
+ lead:{flexDirection:'row',alignItems:'center',gap:8,padding:9,backgroundColor:'#E7F0FF',borderRadius:7},
  card:{backgroundColor:'#FFFFFF',borderColor:'#D9E3F1',borderWidth:1,borderRadius:9,padding:11,gap:6},
  offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:'#E1E9F3',paddingVertical:7,gap:8},
  book:{color:'#102340',fontSize:14,fontWeight:'700'},price:{color:'#0B55BB',fontSize:20,fontWeight:'900',fontVariant:['tabular-nums']},old:{color:'#526787'},
