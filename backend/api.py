@@ -31,12 +31,14 @@ def providers():
 
 
 @app.get('/v1/slate')
-def slate(league: Literal['nfl', 'ncaaf'] = 'nfl'):
-    snapshot = store().latest('odds', league)
+def slate(league: Literal['nfl', 'ncaaf'] = 'nfl', market: Literal['all', 'spreads'] = 'all'):
+    target = league if market == 'all' else f'{league}:spreads'
+    snapshot = store().latest('odds', target)
     if not snapshot:
         return {'league': league, 'status': 'unavailable', 'quotes': [], 'recommendationsEnabled': False, 'message': 'No provider snapshot has been collected. No sample quotes are substituted.'}
-    quotes = [{**q, 'status': quote_status(q, utcnow())} for q in snapshot['data']['quotes']]
-    return {'league': league, 'status': 'available' if quotes else 'empty', 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
+    now = utcnow()
+    quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == 'Spread']
+    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
 
 
 @app.get('/v1/research')

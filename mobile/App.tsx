@@ -5,6 +5,7 @@ import {books,evaluate,snapshots,watchTransitions} from './briefing';
 import type {Book,Signal} from './briefing';
 import {oddsLabel,impliedProbability} from './odds';
 import {researchCase} from './research';
+import LiveBriefing,{researchOrigin} from './LiveBriefing';
 
 const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
@@ -22,6 +23,7 @@ function Screen(){
   const {width}=useWindowDimensions();
   const compact=width<600;
   const [tab,setTab]=useState<Tab>('Briefing');
+  const [mode,setMode]=useState<'Live research'|'Demo replay'>(researchOrigin?'Live research':'Demo replay');
   const [step,setStep]=useState(0);
   const [selected,setSelected]=useState<Book[]>([...books]);
   const [watches,setWatches]=useState<string[]>([]);
@@ -97,9 +99,11 @@ function Screen(){
     </View>;
   }
   return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
-    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>SIMULATION</Text></View></View></View>
+    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
-      {tab==='Briefing'&&<>
+      {tab==='Briefing'&&<View style={s.modeSelector}>{(['Live research','Demo replay'] as const).map(view=><Pressable key={view} accessibilityRole="button" accessibilityState={{selected:view===mode}} style={[s.modeChoice,view===mode&&s.modeActive]} onPress={()=>setMode(view)}><Text style={[s.modeLabel,view===mode&&s.modeActiveLabel]}>{view}</Text></Pressable>)}</View>}
+      {tab==='Briefing'&&mode==='Live research'&&<LiveBriefing selected={selected} onPreferences={()=>setTab('Preferences')}/>}
+      {tab==='Briefing'&&mode==='Demo replay'&&<>
         <View style={s.kickerRow}><View style={s.leagueChip}><Text style={s.leagueText}>NFL</Text></View><Text style={s.caption}>Pregame spreads</Text></View>
         <View style={s.sectionTop}><View style={s.flex}>
           <Text accessibilityRole="header" style={[s.h1,{fontSize:compact?32:38,lineHeight:compact?37:44}]}>Value briefing</Text>
@@ -117,10 +121,10 @@ function Screen(){
       </>}
       {tab==='Watchlist'&&<>
         <Text style={s.eyebrow}>YOUR CONDITIONS</Text><Text accessibilityRole="header" style={s.h2}>Watchlist</Text>
-        <Text style={s.heroText}>Juju checks the exact spread and price, then looks for anything that invalidates the watch. Demo updates appear here and in your briefing.</Text>
-        <View style={s.actions}><Button label={step===snapshots.length-1?'Restart replay':'Run next scan'} onPress={scan} primary/></View>
+        <Text style={s.heroText}>{mode==='Demo replay'?'Replay watches use sample data only. Run the next scan to see what changes.':'Live watches aren’t enabled yet. Juju won’t send notifications or use demo data here.'}</Text>
+        {mode==='Demo replay'&&<><View style={s.actions}><Button label={step===snapshots.length-1?'Restart replay':'Run next scan'} onPress={scan} primary/></View>
         {notice&&<View style={s.notice}><Text accessibilityLiveRegion="polite" style={s.noticeText}>{notice}</Text></View>}
-        {watches.length?sorted.filter(g=>watches.includes(g.id)).map(card):<View style={s.card}><Text style={s.subheading}>No watches yet</Text><Text style={s.body}>Add an exact line from your briefing, then run the next scan to see what changes.</Text><View style={s.actions}><Button label="Back to briefing" onPress={()=>setTab('Briefing')}/></View></View>}
+        {watches.length?sorted.filter(g=>watches.includes(g.id)).map(card):<View style={s.card}><Text style={s.subheading}>No watches yet</Text><Text style={s.body}>Add an exact line from your briefing, then run the next scan to see what changes.</Text><View style={s.actions}><Button label="Back to briefing" onPress={()=>setTab('Briefing')}/></View></View>}</>}
       </>}
       {tab==='Preferences'&&<>
         <Text style={s.eyebrow}>SCOPE OF COVERAGE</Text><Text accessibilityRole="header" style={s.h2}>Preferences</Text>
@@ -128,13 +132,14 @@ function Screen(){
         <View style={s.card}><Text style={s.subheading}>Your sportsbooks</Text>{books.map(b=><Pressable accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(b)}} onPress={()=>setSelected(prev=>prev.includes(b)?prev.filter(x=>x!==b):[...prev,b])} key={b} style={s.evidenceRow}><Text style={s.body}>{b}</Text><Text style={selected.includes(b)?s.checked:s.caption}>{selected.includes(b)?'✓ Included':'Excluded'}</Text></Pressable>)}</View>
         <View style={s.card}><Text style={s.subheading}>Markets and alerts</Text><Text style={s.body}>NFL pregame spreads only. This replay uses in-app updates, not notifications. Your settings apply for this session.</Text></View>
       </>}
-      <Text style={s.footer}>Sample data only. Juju does not place bets.</Text>
+      <Text style={s.footer}>{mode==='Demo replay'?'Sample data only. Juju does not place bets.':'Research only. Juju does not place bets.'}</Text>
     </ScrollView>
     <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&watches.length?' · '+watches.length:''}</Text></Pressable>)}</View></View>
   </SafeAreaView>;
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}
 const s=StyleSheet.create({
+ modeSelector:{flexDirection:'row',gap:2,backgroundColor:'#E4EBF5',borderRadius:8,padding:3,marginBottom:13},modeChoice:{flex:1,minHeight:43,justifyContent:'center',alignItems:'center',borderRadius:6},modeActive:{backgroundColor:c.panel},modeLabel:{color:c.muted,fontSize:13,fontWeight:'700'},modeActiveLabel:{color:c.brandDeep,fontWeight:'900'},
  safe:{flex:1,backgroundColor:c.bg},header:{backgroundColor:c.brandDeep},
  innerHeader:{width:'100%',maxWidth:920,alignSelf:'center',paddingHorizontal:20,paddingVertical:13,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  container:{width:'100%',maxWidth:920,alignSelf:'center',paddingTop:18,paddingBottom:22},

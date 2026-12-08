@@ -48,3 +48,15 @@ These are request limits, **not dollar billing enforcement**. Start with free/tr
 Set the mobile app's non-secret `EXPO_PUBLIC_RESEARCH_API_URL` to a reachable API base URL and restart Expo to show the separate provider research panel. An Expo tunnel exposes Metro, not this API; an iPhone cannot reach a Mac's `127.0.0.1`. Use a suitable development-network address or a secured hosted backend. The app remains usable in demo mode without this variable.
 
 Tests: `python3 -m unittest discover -s backend/tests -v`. Mocked provider tests consume no API quota. A live nflverse schedule collection can be checked separately without a key. Odds and CFBD require their own successful live validation before claiming they work.
+
+## Low-cost NFL spreads beta
+
+Use the same server credential setup above, then run:
+
+```sh
+python -m backend.cli odds --league nfl --market spreads
+```
+
+This reserves one estimated Odds API credit (one US region, one market), separately caches the spreads snapshot for 60 seconds, and still respects the shared daily/monthly caps and the provider-reported balance. Collection reports the number of quotes with market, bookmaker or unknown timestamp scope without exposing credentials. A market quote can be old even when its snapshot was just received. The qualification window is two minutes in the hour before kickoff and five minutes otherwise. Book-only timestamps are never promoted to current. If the free response does not include exact-market timestamps for the required books, keep those quotes in the unverified research section and evaluate a more targeted provider endpoint before enabling alerts. See [provider docs](https://the-odds-api.com/liveapi/guides/v4/).
+
+`GET /v1/slate?league=nfl&market=spreads` reads only the dedicated cache and never spends provider credits. There is no polling daemon, public deployment, paid service, or verified live recommendation in this increment.

@@ -98,10 +98,15 @@ class Providers:
         previous = self.store.latest(provider, target)
         return previous if previous and (self.clock() - timestamp(previous['ingestedAt'])).total_seconds() < ttl else None
 
-    def odds(self, league):
+    def odds(self, league, market='all'):
         if league not in SPORTS:
             raise ValueError('Unsupported league')
-        previous = self.cached('odds', league)
+        if market not in ('all', 'spreads'):
+            raise ValueError('Unsupported market scope')
+        target = league if market == 'all' else f'{league}:spreads'
+        markets = 'h2h,spreads,totals' if market == 'all' else 'spreads'
+        credits = 3 if market == 'all' else 1
+        previous = self.cached('odds', target, ttl=300 if market == 'all' else 60)
         if previous:
             return previous
         key = os.environ.get('ODDS_API_KEY')
@@ -113,24 +118,27 @@ class Providers:
                 remaining = int(latest['data']['providerQuota']['x-requests-remaining'])
             except (ValueError, TypeError, KeyError):
                 remaining = None
-            if remaining is not None and remaining < 3:
+            if remaining is not None and remaining < credits:
                 raise BudgetExceeded('Reported provider quota is insufficient; no request was sent. Recheck the allowance after a plan reset or change.')
-        ticket = self.store.reserve('odds', 3, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), self.clock())
-        params = urllib.parse.urlencode({'apiKey': key, 'regions': 'us', 'markets': 'h2h,spreads,totals', 'oddsFormat': 'american', 'dateFormat': 'iso'})
+        ticket = self.store.reserve('odds', credits, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), self.clock())
+        params = urllib.parse.urlencode({'apiKey': key, 'regions': 'us', 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso'})
         body, headers = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/odds?{params}')
         headers = {k.lower(): v for k, v in headers.items()}
         try:
-            actual = max(3, int(headers.get('x-requests-last', '3')))
+            actual = max(credits, int(headers.get('x-requests-last', str(credits))))
         except (ValueError, TypeError):
-            actual = 3
+            actual = credits
         self.store.reconcile(ticket, actual)
         try:
             raw = json.loads(body)
         except (ValueError, TypeError):
             raise ProviderError('Provider returned invalid JSON.') from None
-        data = {'quotes': normalize_odds(raw, league, self.clock().isoformat()), 'providerQuota': {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}}
-        self.store.save('odds', league, data, self.clock())
-        return self.store.latest('odds', league)
+        quotes = normalize_odds(raw, league, self.clock().isoformat())
+        if market == 'spreads':
+            quotes = [q for q in quotes if q['market'] == 'Spread']
+        data = {'quotes': quotes, 'marketScope': market, 'providerQuota': {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}}
+        self.store.save('odds', target, data, self.clock())
+        return self.store.latest('odds', target)
 
     def college(self, year, week):
         if not 2000 <= year <= 2100 or not 1 <= week <= 20:
