@@ -5,11 +5,10 @@ import {books,evaluate,snapshots,watchTransitions} from './briefing';
 import type {Book,Signal} from './briefing';
 import {oddsLabel,impliedProbability} from './odds';
 
-const c={bg:'#090F1A',panel:'#111A2A',panel2:'#152236',border:'#27364C',text:'#F4F7FF',muted:'#A8B7CF',mint:'#A5FFCE',green:'#18382F',gold:'#FFD785',amber:'#352A1D',blue:'#A9BDFF',dim:'#87A0C0'};
+const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
 const signedPercent=(n:number)=>(n>0?'+':'')+percent(n);
 const spread=(n:number)=>n>0?'+'+n:String(n);
-const abbr=(b:Book)=>b==='DraftKings'?'DK':b==='FanDuel'?'FD':'MGM';
 type Tab='Briefing'|'Watchlist'|'Preferences';
 const tabs:Tab[]=['Briefing','Watchlist','Preferences'];
 function Button({label,onPress,primary=false}:{label:string;onPress:()=>void;primary?:boolean}) {
@@ -18,19 +17,6 @@ function Button({label,onPress,primary=false}:{label:string;onPress:()=>void;pri
 function Pill({label,tone='blue'}:{label:string;tone?:'blue'|'mint'|'gold'}) {
   return <View style={[s.pill,tone==='mint'&&s.pillGreen,tone==='gold'&&s.pillGold]}><View style={[s.dot,{backgroundColor:c[tone]}]}/><Text style={[s.pillText,{color:c[tone]}]}>{label}</Text></View>;
 }
-function Radar({compact}:{compact:boolean}) {
-  const size=compact?130:185;
-  return <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[s.radar,{width:size,height:size,right:compact?-34:25,top:compact?-36:-24}]}>
-    {[1,.77,.54,.30].map((r,i)=><View key={r} style={{position:'absolute',width:r*size,height:r*size,borderRadius:size,borderWidth:1,borderColor:i===0?'#35506B':'#335574',left:(1-r)*size/2,top:(1-r)*size/2}}/>)}
-    <View style={{position:'absolute',left:size/2,top:0,bottom:0,width:1,backgroundColor:'#34546F'}}/>
-    <View style={{position:'absolute',top:size/2,left:0,right:0,height:1,backgroundColor:'#34546F'}}/>
-    <View style={{position:'absolute',left:size/2,top:size/2,width:size*.39,height:1.5,backgroundColor:'#7FDDB7',transformOrigin:'left center',transform:[{rotate:'-35deg'}]}}/>
-    <View style={{position:'absolute',left:size*.49,top:size*.49,width:6,height:6,borderRadius:6,backgroundColor:c.mint}}/>
-    <View style={{position:'absolute',left:size*.76,top:size*.32,width:7,height:7,borderRadius:7,backgroundColor:c.mint}}/>
-    <View style={{position:'absolute',left:size*.29,top:size*.65,width:5,height:5,borderRadius:5,backgroundColor:c.blue}}/>
-  </View>;
-}
-
 function Screen(){
   const {width}=useWindowDimensions();
   const compact=width<600;
@@ -65,13 +51,17 @@ function Screen(){
       ? `${best.book} moved from ${oddsLabel(priorBest.odds)} to ${oddsLabel(best.odds)} on the same spread.` : null;
     return <View key={g.id} style={[s.card,status==='Worth a look'&&s.cardMint]}>
       <View style={s.rowBetween}>
-        <View style={s.row}><View style={[s.team,{borderColor:g.color}]}><Text style={[s.teamText,{color:g.color}]}>{g.code}</Text></View><View style={s.flex}><Text style={s.match}>{g.match}</Text><Text style={s.note}>PREGAME SPREAD · DEMO</Text></View></View>
+        <View style={s.row}><View style={s.team}><Text style={s.teamText}>{g.code}</Text></View><View style={s.flex}><Text style={s.match}>{g.match}</Text><Text style={s.note}>NFL  /  PRICE REVIEW</Text></View></View>
         <Pill label={status} tone={status==='Worth a look'?'mint':status==='Wait'||status==='Paused'?'gold':'blue'}/>
       </View>
-      <View style={s.priceBox}><View style={s.flex}><Text style={s.note}>THE BET</Text><Text style={s.price}>{g.selection} {spread(g.line)}</Text><Text style={s.caption}>{best?`${oddsLabel(best.odds)} at ${best.book}`:'No exact quote'}</Text></View><View style={s.quotePrice}><Text style={s.note}>EST. MARKET EDGE</Text><Text style={[s.edgeValue,{color:status==='Worth a look'?c.mint:c.muted}]}>{edge?signedPercent(edge.ev):'—'}</Text><Text style={s.caption}>Demo estimate</Text></View></View>
+      <View style={s.marketRow}>
+        <View style={s.betCell}><Text style={s.note}>SPREAD</Text><Text style={s.price}>{g.selection} {spread(g.line)}</Text></View>
+        <View style={s.offerCell}><Text style={s.offerLabel}>{best?best.book:'No exact quote'}</Text><Text style={s.offerNumber}>{best?oddsLabel(best.odds):'—'}</Text></View>
+        <View style={s.edgeCell}><Text style={s.note}>EST. EDGE</Text><Text style={[s.edgeValue,{color:status==='Worth a look'?c.mint:c.muted}]}>{edge?signedPercent(edge.ev):'—'}</Text></View>
+      </View>
       <Text style={s.body}>{why}</Text>
       {edge&&status==='Worth a look'&&<Text style={s.caption}>Break-even {percent(edge.breakEven)} · Vig-free benchmark {percent(edge.probability)}</Text>}
-      <View style={s.actions}><Button label={expanded?'Hide evidence':'View evidence'} onPress={()=>setOpen(expanded?null:g.id)}/>{(g.phase!=='closed'&&status!=='Paused'&&status!=='Pass') || watched ? <Button label={watched?'Remove watch':'Watch this line'} onPress={()=>toggle(g.id)} primary={!watched&&status==='Wait'}/>:null}</View>
+      <View style={s.actions}><Button label={expanded?'Hide evidence':'View evidence'} onPress={()=>setOpen(expanded?null:g.id)} primary={!expanded&&status==='Worth a look'}/>{(g.phase!=='closed'&&status!=='Paused'&&status!=='Pass') || watched ? <Button label={watched?'Remove watch':'Watch this line'} onPress={()=>toggle(g.id)}/>:null}</View>
       {expanded&&<View style={s.evidence}>
         <Text accessibilityRole="header" style={s.subheading}>The case for this line</Text>
         {edge&&<View style={s.metrics}>
@@ -96,22 +86,21 @@ function Screen(){
       </View>}
     </View>;
   }
-  return <SafeAreaView style={s.safe}><StatusBar barStyle="light-content"/>
-    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><View style={s.mark}><Text style={s.markText}>j.</Text></View><Text style={s.wordmark}>juju</Text><Text style={s.wordSep}>/</Text><Text style={s.wordMeta}>NFL LAB</Text></View><Pill label="DEMO REPLAY" tone="gold"/></View></View>
+  return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
+    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>SIMULATION</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
       {tab==='Briefing'&&<>
-        <View style={s.hero}><Radar compact={compact}/><View style={[s.heroCopy,{maxWidth:compact?'83%':'65%'}]}>
-          <Text style={s.eyebrow}>AGENT BRIEFING / NFL</Text>
-          <Text accessibilityRole="header" style={[s.h1,{fontSize:compact?35:46,lineHeight:compact?39:50}]}>Value briefing</Text>
-          <Text style={s.heroText}>{found.length===0?'Nothing cleared your review threshold. No need to force a play.':`${found.length} ${found.length===1?'candidate cleared':'candidates cleared'} the sample value screen.`}</Text>
-        </View></View>
-        <View style={s.statusGrid}>
-          <View style={s.stat}><Text style={s.note}>LAST SCAN · ET</Text><Text style={s.statValue}>{now.time}</Text></View>
-          <View style={s.stat}><Text style={s.note}>NEXT SAMPLE</Text><Text style={s.statValue}>{now.next}</Text></View>
-          <View style={s.stat}><Text style={s.note}>YOUR BOOKS</Text><Text style={s.statValue}>{selected.length} of {books.length}</Text></View>
+        <View style={s.kickerRow}><View style={s.leagueChip}><Text style={s.leagueText}>NFL</Text></View><Text style={s.caption}>Pregame spreads</Text></View>
+        <View style={s.sectionTop}><View style={s.flex}>
+          <Text accessibilityRole="header" style={[s.h1,{fontSize:compact?32:38,lineHeight:compact?37:44}]}>Value briefing</Text>
+          <Text style={s.heroText}>{found.length===0?'Nothing cleared your review threshold.':`${found.length} ${found.length===1?'candidate met':'candidates met'} the value threshold.`}</Text>
+        </View><Button label={step===snapshots.length-1?'Restart replay':'Run next scan'} onPress={scan}/></View>
+        <View style={s.scanBar}>
+          <View style={s.scanDot}/><Text style={s.scanText}>Checked {now.time} ET</Text>
+          <Text style={s.scanSeparator}>·</Text><Text style={s.scanText}>{selected.length} of {books.length} books</Text>
+          {!compact&&<><Text style={s.scanSeparator}>·</Text><Text style={s.scanText}>{step===snapshots.length-1?'End of replay':`Next sample ${now.next} ET`}</Text></>}
         </View>
-        <View style={s.sectionTop}><View style={s.flex}><Text accessibilityRole="header" style={s.h2}>Best candidates</Text></View><Button label={step===snapshots.length-1?'Restart replay':'Run next scan'} onPress={scan}/></View>
-        <Text style={s.caption}>Simulated market data · Not live picks</Text>
+        <View style={s.sectionTop}><Text accessibilityRole="header" style={s.h2}>Best candidates</Text><Text style={s.caption}>Sample data</Text></View>
         {notice&&<View style={s.notice}><Text accessibilityLiveRegion="polite" style={s.noticeText}>{notice}</Text></View>}
         {selected.length===0&&<Text style={s.body}>No books selected. Add one in Preferences to scope your scan.</Text>}
         {sorted.map(card)}
@@ -129,28 +118,67 @@ function Screen(){
         <View style={s.card}><Text style={s.subheading}>Your sportsbooks</Text>{books.map(b=><Pressable accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(b)}} onPress={()=>setSelected(prev=>prev.includes(b)?prev.filter(x=>x!==b):[...prev,b])} key={b} style={s.evidenceRow}><Text style={s.body}>{b}</Text><Text style={selected.includes(b)?s.checked:s.caption}>{selected.includes(b)?'✓ Included':'Excluded'}</Text></Pressable>)}</View>
         <View style={s.card}><Text style={s.subheading}>Markets and alerts</Text><Text style={s.body}>NFL pregame spreads only. This replay uses in-app updates, not notifications. Your settings apply for this session.</Text></View>
       </>}
-      <Text style={s.footer}>JUJU / PRODUCT PROTOTYPE · SAMPLE ODDS ONLY</Text>
+      <Text style={s.footer}>Sample data only. Juju does not place bets.</Text>
     </ScrollView>
-    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['◈','◎','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&watches.length?' · '+watches.length:''}</Text></Pressable>)}</View></View>
+    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&watches.length?' · '+watches.length:''}</Text></Pressable>)}</View></View>
   </SafeAreaView>;
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}
 const s=StyleSheet.create({
- safe:{flex:1,backgroundColor:c.bg},header:{borderBottomWidth:1,borderColor:c.border},innerHeader:{width:'100%',maxWidth:956,alignSelf:'center',paddingHorizontal:20,paddingVertical:13,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
- container:{width:'100%',maxWidth:956,alignSelf:'center',paddingVertical:22},row:{flexDirection:'row',alignItems:'center',gap:9,flexShrink:1},rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},flex:{flex:1,minWidth:0},
- mark:{width:36,height:36,borderRadius:11,backgroundColor:c.mint,alignItems:'center',justifyContent:'center'},markText:{color:'#10261C',fontSize:25,fontWeight:'900',lineHeight:28},wordmark:{color:c.text,fontSize:25,letterSpacing:-1,fontWeight:'900'},wordSep:{color:c.dim,fontSize:19},wordMeta:{color:c.dim,fontSize:11,letterSpacing:1.35,fontWeight:'700'},
- hero:{position:'relative',backgroundColor:'#15263B',borderWidth:1,borderColor:'#314866',borderRadius:22,overflow:'hidden',paddingHorizontal:20,paddingVertical:16,minHeight:132,justifyContent:'center'},heroCopy:{zIndex:1},radar:{position:'absolute',opacity:.86},
- eyebrow:{color:c.mint,fontSize:11,fontWeight:'800',letterSpacing:2.0,marginBottom:8},h1:{color:c.text,fontWeight:'900',letterSpacing:-1.8},heroText:{color:c.muted,fontSize:16,lineHeight:23,marginTop:8},
- statusGrid:{flexDirection:'row',gap:8,marginTop:8,marginBottom:16},stat:{backgroundColor:c.panel,borderWidth:1,borderColor:c.border,borderRadius:13,flex:1,minWidth:0,paddingHorizontal:10,paddingVertical:12},statValue:{fontSize:15,marginTop:4,color:c.text,fontWeight:'800',fontVariant:['tabular-nums']},
- note:{color:c.dim,fontSize:10,fontWeight:'800',letterSpacing:.7,marginTop:2},h2:{fontSize:25,lineHeight:31,fontWeight:'900',color:c.text,letterSpacing:-.7},sectionTop:{flexDirection:'row',alignItems:'center',gap:5,justifyContent:'space-between',marginBottom:5},
- card:{backgroundColor:c.panel,borderColor:c.border,borderWidth:1,borderRadius:18,padding:15,marginTop:12,gap:9},cardMint:{borderColor:'#42685D'},body:{fontSize:14,color:c.muted,lineHeight:21},caption:{color:c.dim,fontSize:12,lineHeight:18},match:{color:c.text,fontWeight:'800',fontSize:16},team:{height:36,minWidth:37,borderWidth:1,borderRadius:10,alignItems:'center',justifyContent:'center',backgroundColor:'#17283E'},teamText:{fontSize:11,fontWeight:'900'},
- priceBox:{flexDirection:'row',alignItems:'center',backgroundColor:c.bg,borderRadius:12,padding:10,gap:12},price:{color:c.text,fontSize:18,fontWeight:'900',fontVariant:['tabular-nums']},target:{color:c.mint,fontSize:17,fontWeight:'800',fontVariant:['tabular-nums']},quotePrice:{alignItems:'flex-end',minWidth:41},
- edgeValue:{fontSize:27,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.7},
- metrics:{flexDirection:'row',flexWrap:'wrap',gap:7},metric:{flexGrow:1,backgroundColor:c.bg,borderWidth:1,borderColor:c.border,borderRadius:9,padding:8},metricValue:{color:c.text,fontSize:14,fontWeight:'800',marginTop:4,fontVariant:['tabular-nums']},
- pill:{flexDirection:'row',alignItems:'center',paddingHorizontal:8,paddingVertical:5,borderRadius:20,backgroundColor:'#202B46',gap:5,alignSelf:'flex-start'},pillGreen:{backgroundColor:c.green},pillGold:{backgroundColor:c.amber},pillText:{fontSize:10,fontWeight:'800'},dot:{width:5,height:5,borderRadius:3},
- button:{minHeight:42,borderRadius:10,borderWidth:1,borderColor:'#3B5272',paddingHorizontal:12,justifyContent:'center',backgroundColor:c.panel2,alignSelf:'flex-start'},buttonText:{color:c.text,fontSize:13,fontWeight:'800'},primary:{backgroundColor:c.mint,borderColor:c.mint},primaryText:{color:'#0B2318'},pressed:{opacity:.74},actions:{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:4},
- evidence:{borderTopWidth:1,borderColor:c.border,paddingTop:12,marginTop:2,gap:8},subheading:{fontSize:17,color:c.text,fontWeight:'900'},evidenceRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingVertical:9,borderBottomWidth:1,borderColor:c.border},strong:{color:c.text,fontWeight:'800'},checked:{color:c.mint,fontWeight:'800'},
- notice:{marginTop:10,padding:12,borderRadius:11,borderColor:'#3F685F',borderWidth:1,backgroundColor:c.green},noticeText:{color:c.mint,fontSize:13,fontWeight:'700',lineHeight:18},
- nav:{borderTopWidth:1,borderColor:c.border,backgroundColor:c.bg},navInner:{width:'100%',maxWidth:956,alignSelf:'center',flexDirection:'row',gap:4,paddingHorizontal:14,paddingVertical:8},tab:{flex:1,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingVertical:9,paddingHorizontal:4,minHeight:44,borderRadius:10},tabActive:{backgroundColor:'#17283A'},tabNum:{fontSize:15,color:c.dim,fontWeight:'800'},tabText:{fontSize:12,color:c.muted,fontWeight:'800'},activeColor:{color:c.mint},
- footer:{color:c.dim,fontSize:10,fontWeight:'800',letterSpacing:1.6,marginTop:24,marginBottom:6},
+ safe:{flex:1,backgroundColor:c.bg},header:{backgroundColor:c.brandDeep},
+ innerHeader:{width:'100%',maxWidth:920,alignSelf:'center',paddingHorizontal:20,paddingVertical:13,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ container:{width:'100%',maxWidth:920,alignSelf:'center',paddingTop:18,paddingBottom:22},
+ row:{flexDirection:'row',alignItems:'center',gap:10,flexShrink:1},
+ rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},flex:{flex:1,minWidth:0},
+ wordmark:{color:c.white,fontSize:29,lineHeight:33,letterSpacing:-1.7,fontWeight:'900'},
+ headerRule:{height:16,width:1,backgroundColor:'#6583BB',marginHorizontal:3},
+ wordMeta:{color:'#E6EFFF',fontSize:14,fontWeight:'700'},
+ headerBadge:{borderWidth:1,borderColor:'#7995CD',borderRadius:5,paddingHorizontal:7,paddingVertical:4},
+ headerBadgeText:{fontSize:10,letterSpacing:.85,fontWeight:'800',color:'#F1F5FC'},
+ kickerRow:{flexDirection:'row',alignItems:'center',gap:9,marginBottom:7},
+ leagueChip:{borderRadius:5,backgroundColor:'#E1EDFF',paddingHorizontal:7,paddingVertical:4},
+ leagueText:{fontSize:11,fontWeight:'900',letterSpacing:.75,color:c.blue},
+ h1:{color:c.text,fontWeight:'900',letterSpacing:-1.1},
+ heroText:{color:c.muted,fontSize:14,lineHeight:21,marginTop:5},
+ eyebrow:{color:c.blue,fontSize:11,fontWeight:'900',letterSpacing:1.1,marginBottom:6},
+ note:{color:c.dim,fontSize:10,fontWeight:'800',letterSpacing:.55},
+ scanBar:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:6,borderBottomWidth:1,borderColor:c.border,paddingBottom:14,marginTop:10,marginBottom:14},
+ scanDot:{height:6,width:6,borderRadius:3,backgroundColor:c.blue,marginRight:1},
+ scanSeparator:{color:c.dim,fontSize:12},scanText:{color:c.muted,fontSize:12,fontWeight:'600'},
+ h2:{fontSize:22,lineHeight:28,fontWeight:'900',color:c.text,letterSpacing:-.5},
+ sectionTop:{flexDirection:'row',alignItems:'center',gap:8,justifyContent:'space-between',marginBottom:4},
+ card:{backgroundColor:c.panel,borderColor:c.border,borderWidth:1,borderRadius:10,padding:13,marginTop:8,gap:8},
+ cardMint:{borderColor:'#8CB5EF',borderTopWidth:3,borderTopColor:c.brand},
+ body:{fontSize:14,color:c.muted,lineHeight:21},caption:{color:c.dim,fontSize:12,lineHeight:18},
+ match:{color:c.text,fontWeight:'800',fontSize:15},team:{height:33,minWidth:35,borderRadius:6,alignItems:'center',justifyContent:'center',backgroundColor:'#E6EFFE'},
+ teamText:{color:c.brandDeep,fontSize:10,fontWeight:'900'},
+ marketRow:{flexDirection:'row',alignItems:'stretch',gap:7,marginVertical:2},
+ betCell:{flex:1.35,minWidth:0,backgroundColor:c.bg,borderRadius:6,justifyContent:'center',padding:9,gap:3},
+ offerCell:{flex:.9,minWidth:76,backgroundColor:'#E7F0FF',borderColor:'#BDD5FC',borderWidth:1,borderRadius:6,justifyContent:'center',padding:8,gap:2},
+ edgeCell:{flex:.72,minWidth:67,borderLeftWidth:1,borderColor:c.border,justifyContent:'center',paddingLeft:8,gap:3},
+ offerLabel:{color:'#224778',fontSize:11,fontWeight:'700'},
+ offerNumber:{color:c.blue,fontSize:22,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.6},
+ price:{color:c.text,fontSize:17,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.25},
+ edgeValue:{fontSize:22,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.55},
+ metrics:{flexDirection:'row',flexWrap:'wrap',gap:7},
+ metric:{flexGrow:1,backgroundColor:c.panel,borderWidth:1,borderColor:c.border,borderRadius:6,padding:8},
+ metricValue:{color:c.text,fontSize:14,fontWeight:'800',marginTop:4,fontVariant:['tabular-nums']},
+ pill:{flexDirection:'row',alignItems:'center',paddingHorizontal:7,paddingVertical:4,borderRadius:5,backgroundColor:c.panel2,gap:4,alignSelf:'flex-start'},
+ pillGreen:{backgroundColor:c.green},pillGold:{backgroundColor:c.amber},
+ pillText:{fontSize:10,fontWeight:'800'},dot:{width:4,height:4,borderRadius:2},
+ button:{minHeight:44,borderRadius:6,borderWidth:1,borderColor:'#B9D1F6',paddingHorizontal:11,justifyContent:'center',backgroundColor:'#F6FAFF',alignSelf:'flex-start'},
+ buttonText:{color:c.blue,fontSize:13,fontWeight:'800'},primary:{backgroundColor:c.brand,borderColor:c.brand},primaryText:{color:c.white},pressed:{opacity:.74},
+ actions:{flexDirection:'row',flexWrap:'wrap',gap:7,marginTop:3},
+ evidence:{backgroundColor:'#F4F7FC',borderRadius:8,padding:11,marginTop:3,gap:8},
+ subheading:{fontSize:17,color:c.text,fontWeight:'900'},
+ evidenceRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingVertical:9,borderBottomWidth:1,borderColor:c.border},
+ strong:{color:c.text,fontWeight:'800'},checked:{color:c.mint,fontWeight:'800'},
+ notice:{marginTop:7,marginBottom:3,padding:10,borderRadius:7,borderColor:'#A0BEF0',borderWidth:1,backgroundColor:'#E7F0FF'},
+ noticeText:{color:c.brandDeep,fontSize:13,fontWeight:'700',lineHeight:18},
+ nav:{borderTopWidth:1,borderColor:c.border,backgroundColor:c.white},
+ navInner:{width:'100%',maxWidth:920,alignSelf:'center',flexDirection:'row',gap:4,paddingHorizontal:12,paddingVertical:4},
+ tab:{flex:1,alignItems:'center',justifyContent:'center',gap:1,paddingVertical:4,paddingHorizontal:4,minHeight:50,borderTopWidth:2,borderColor:'transparent'},
+ tabActive:{borderColor:c.brand},tabNum:{fontSize:17,lineHeight:19,color:c.dim,fontWeight:'700'},
+ tabText:{fontSize:11,lineHeight:16,color:c.muted,fontWeight:'700'},activeColor:{color:c.blue},
+ footer:{color:c.dim,fontSize:11,marginTop:18,marginBottom:6},
 });
