@@ -3,7 +3,8 @@ import {Linking,Pressable,StyleSheet,Text,View} from 'react-native';
 import {oddsLabel} from './odds';
 import {endpoint,freshness} from './liveSlate';
 import type {LiveLeague,LiveMarket,ProviderQuote} from './liveSlate';
-import {ui} from './visual';
+import {type,ui} from './visual';
+import {friendlyContext} from './matchup';
 
 type Tick={line:number;odds:number;at:string};
 type Offer=Tick&{book:string;bookKey:string;selection:string;history:Tick[];lag:(Tick&{book:string})[];
@@ -83,7 +84,8 @@ export default function GameResearch({origin,event,league,market,quotes,now}:{
     <Text style={s.strong}>What could explain it?</Text>
     {!notes.length?<Text style={s.text}>No additional verified context for this game yet.</Text>:notes.map((row,i)=>
       <View key={row.title+i} style={s.note}>
-        <Text style={s.strong}>{row.title}</Text><Text style={s.text}>{row.detail}</Text>
+        <Text style={s.strong}>{row.title}</Text><Text style={s.text}>{friendlyContext(row.title,row.detail)}</Text>
+        {row.title==='Rest and schedule'&&<Text style={s.text}>{row.detail}</Text>}
         <Text style={s.text}>Observed {time(row.observedAt)}. Context does not establish why the line moved.</Text>
         <View style={s.options}>
           <Pressable accessibilityRole="link" onPress={()=>open(row.url)} style={s.chip}><Text style={s.link}>View source</Text></Pressable>
@@ -95,8 +97,8 @@ export default function GameResearch({origin,event,league,market,quotes,now}:{
 }
 
 const s=StyleSheet.create({
- box:{padding:12,gap:10,borderRadius:8,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},title:{color:ui.ink,fontWeight:'900',fontSize:17},
- text:{color:ui.muted,fontSize:13,lineHeight:19},strong:{color:ui.ink,fontWeight:'800',fontSize:14},
+ box:{padding:12,gap:10,borderRadius:8,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},title:{fontFamily:type.family,color:ui.ink,fontWeight:'700',fontSize:17},
+ text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'800',fontSize:14},
  options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:6,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
  on:{backgroundColor:ui.soft,borderColor:ui.weak},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
  link:{color:ui.ink,fontWeight:'700'},

@@ -7,7 +7,9 @@ import {oddsLabel} from './odds';
 import GameResearch from './GameResearch';
 import {gameDestination,scoreEvidence,watchFrom} from './bettorFlow';
 import type {Watch} from './bettorFlow';
-import {ui} from './visual';
+import {type,ui} from './visual';
+import Matchup from './Matchup';
+import {friendlyContext} from './matchup';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
@@ -87,7 +89,7 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
   return <View style={styles.wrap}>
     <View style={styles.intro}>
       <View style={styles.fill}>
-        <Text accessibilityRole="header" style={styles.title}>Briefing</Text>
+        <Text accessibilityRole="header" style={styles.title}>Pregame briefing</Text>
         <Text numberOfLines={1} style={styles.caption}>{state.data?.ingestedAt?`Last scan · ${date(state.data.ingestedAt)}`:'Pregame research'}</Text>
       </View>
       <View style={styles.controls}>
@@ -112,13 +114,13 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
         const watching=!!watch&&watches.some(w=>w.id===watch.id);
         const destination=offer?gameDestination(offer.bookKey,offer.gameUrl):null;
         const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,!!context||!!injury?.entries.length):null;
-        const proof=context?.detail??(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
+        const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={[styles.card,(holdout||move)&&styles.findingCard]}>
           <View style={styles.topline}>
             <Text style={[styles.tag,holdout&&styles.tagGood]}>{holdout?'BETTER NUMBER':move?'LINE MOVE':'MARKET CHECK'}</Text>
             <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
           </View>
-          <Text accessibilityRole="header" style={styles.subtitle}>{q.away} at {q.home}</Text>
+          <Matchup away={q.away} home={q.home}/>
           {offer&&<View style={[styles.lead,!(holdout||move)&&styles.leadPlain]}>
             <View style={styles.fill}>
               <Text style={styles.quoteName}>{offer.selection} {fmt(offer.line)}</Text>
@@ -132,7 +134,7 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
             `at ${fmt(move.toLine)}: ${oddsLabel(move.fromOdds)} → ${oddsLabel(move.toOdds)}.`}</Text>:
             <Text style={styles.body}>{pass?'No material change in comparable quotes.':offer?'No verified move to highlight.':'No verified current price.'}</Text>}
           {(holdout||move)&&offer&&<View style={styles.reason}>
-            <Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>{proof?'Context  ':'What we know  '}</Text>{proof?`${proof} Cause unverified.`:'Market movement only. No verified cause yet.'}</Text>
+            <Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>{proof?'Context  ':'What we know  '}</Text>{proof?proof:'We can see the market moved, but not why.'}</Text>
             <Text style={styles.body}><Text style={styles.strong}>Recheck if  </Text>{`${offer.book} moves the number, worsens the price, or the quote goes stale.`}</Text>
           </View>}
           <View style={styles.actions}>
@@ -187,36 +189,36 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
 const styles=StyleSheet.create({
  page:{gap:17},filterArea:{gap:8},sportTabs:{flexDirection:'row',borderBottomWidth:1,borderColor:ui.stroke,gap:15},
  sportTab:{flex:1,minHeight:44,borderBottomWidth:2,borderColor:'transparent',alignItems:'center',justifyContent:'center',paddingHorizontal:3},
- sportActive:{borderColor:ui.ink},sportLabel:{color:ui.muted,fontSize:14,fontWeight:'600',textAlign:'center'},sportActiveLabel:{color:ui.ink,fontWeight:'900'},
+ sportActive:{borderColor:ui.ink},sportLabel:{fontFamily:type.family,color:ui.muted,fontSize:14,fontWeight:'600',textAlign:'center'},sportActiveLabel:{color:ui.ink,fontWeight:'700'},
  segments:{flexDirection:'row',alignSelf:'flex-start',alignItems:'center',gap:5},
  segment:{minHeight:42,minWidth:83,alignItems:'center',justifyContent:'center',borderRadius:6,paddingHorizontal:10},
- segmentActive:{backgroundColor:ui.soft},segmentLabel:{color:ui.muted,fontSize:13,fontWeight:'700'},segmentActiveLabel:{color:ui.ink,fontWeight:'900'},
+ segmentActive:{backgroundColor:ui.soft},segmentLabel:{fontFamily:type.family,color:ui.muted,fontSize:13,fontWeight:'700'},segmentActiveLabel:{color:ui.ink,fontWeight:'700'},
  intro:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},controls:{flexDirection:'row',gap:4,alignItems:'center'},
  quiet:{minHeight:44,minWidth:44,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6},
- quietText:{color:ui.ink,fontSize:12,fontWeight:'800'},refresh:{color:ui.ink,fontSize:22,fontWeight:'700',lineHeight:26},
- wrap:{gap:12},feed:{gap:13},fill:{flex:1,minWidth:0},caption:{color:ui.muted,fontSize:12,marginTop:2},
- kicker:{color:ui.muted,fontSize:11,fontWeight:'600',flexShrink:1,textAlign:'right'},title:{color:ui.ink,fontSize:32,lineHeight:37,fontWeight:'900',letterSpacing:-1},
- subtitle:{color:ui.ink,fontSize:20,fontWeight:'800',letterSpacing:-.45,lineHeight:26},body:{fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'800'},
+ quietText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},refresh:{fontFamily:type.family,color:ui.ink,fontSize:22,fontWeight:'700',lineHeight:26},
+ wrap:{gap:12},feed:{gap:13},fill:{flex:1,minWidth:0},caption:{fontFamily:type.family,color:ui.muted,fontSize:12,marginTop:2},
+ kicker:{fontFamily:type.family,color:ui.muted,fontSize:11,fontWeight:'600',flexShrink:1,textAlign:'right'},title:{fontFamily:type.family,color:ui.ink,fontSize:26,lineHeight:32,fontWeight:'700',letterSpacing:-1},
+ subtitle:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'800',letterSpacing:-.45,lineHeight:26},body:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'800'},
  card:{backgroundColor:ui.paper,borderColor:ui.stroke,borderWidth:1,borderRadius:10,padding:13,gap:9},
  findingCard:{borderColor:ui.stroke},
  topline:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:8},
- tag:{fontSize:10,lineHeight:14,letterSpacing:1.3,color:ui.muted,fontWeight:'800'},
- tagGood:{color:ui.green},finding:{color:ui.muted,fontSize:13,lineHeight:19},
+ tag:{fontFamily:type.family,fontSize:10,lineHeight:14,letterSpacing:1.3,color:ui.muted,fontWeight:'800'},
+ tagGood:{color:ui.green},finding:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},
  lead:{flexDirection:'row',alignItems:'center',gap:9,padding:11,backgroundColor:ui.soft,borderRadius:7},
- leadPlain:{backgroundColor:ui.soft},quoteName:{color:ui.ink,fontSize:18,fontWeight:'800',lineHeight:23,letterSpacing:-.3},
- quoteMeta:{color:ui.muted,fontSize:11,marginTop:1},quotePrice:{color:ui.ink,fontSize:24,lineHeight:29,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.7},
+ leadPlain:{backgroundColor:ui.soft},quoteName:{fontFamily:type.family,color:ui.ink,fontSize:17,fontWeight:'800',lineHeight:23,letterSpacing:-.3},
+ quoteMeta:{fontFamily:type.family,color:ui.muted,fontSize:11,marginTop:1},quotePrice:{fontFamily:type.family,color:ui.ink,fontSize:24,lineHeight:29,fontWeight:'700',fontVariant:['tabular-nums'],letterSpacing:-.7},
  reason:{gap:4},actions:{flexDirection:'row',alignItems:'stretch',gap:8,paddingTop:2},
  primary:{flex:1,minHeight:44,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:5,paddingHorizontal:11,borderRadius:6,backgroundColor:ui.white},
- primaryText:{color:ui.inverse,fontSize:13,fontWeight:'900',flexShrink:1},primaryArrow:{fontSize:19,color:ui.inverse,fontWeight:'700'},
+ primaryText:{fontFamily:type.family,color:ui.inverse,fontSize:13,fontWeight:'700',flexShrink:1},primaryArrow:{fontFamily:type.family,fontSize:19,color:ui.inverse,fontWeight:'700'},
  watch:{minHeight:44,minWidth:89,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},
- watchOn:{backgroundColor:ui.greenBg},watchText:{color:ui.ink,fontSize:12,fontWeight:'800'},watchTextOn:{color:ui.green},
+ watchOn:{backgroundColor:ui.greenBg},watchText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},watchTextOn:{color:ui.green},
  after:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:6,minHeight:41},
- score:{fontSize:11,color:ui.muted,fontWeight:'600'},
+ score:{fontFamily:type.family,fontSize:11,color:ui.muted,fontWeight:'600'},
  bookLink:{flexDirection:'row',alignItems:'center',gap:4,minHeight:44,marginLeft:'auto',flexShrink:1,justifyContent:'flex-end'},
- bookLinkText:{fontSize:12,fontWeight:'700',color:ui.ink,flexShrink:1},
+ bookLinkText:{fontFamily:type.family,fontSize:12,fontWeight:'700',color:ui.ink,flexShrink:1},
  offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:ui.stroke,paddingVertical:8,gap:8},
- book:{color:ui.ink,fontSize:14,fontWeight:'800'},price:{color:ui.ink,fontSize:20,fontWeight:'900',fontVariant:['tabular-nums']},old:{color:ui.muted},
+ book:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'800'},price:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'700',fontVariant:['tabular-nums']},old:{color:ui.muted},
  button:{borderWidth:1,borderColor:ui.stroke,borderRadius:7,minHeight:44,paddingHorizontal:10,alignSelf:'flex-start',justifyContent:'center',backgroundColor:ui.soft},
- buttonText:{color:ui.ink,fontSize:13,fontWeight:'800'},
- empty:{borderRadius:9,padding:13,backgroundColor:ui.soft,gap:4},emptyTitle:{fontSize:15,fontWeight:'900',color:ui.ink},
+ buttonText:{fontFamily:type.family,color:ui.ink,fontSize:13,fontWeight:'800'},
+ empty:{borderRadius:9,padding:13,backgroundColor:ui.soft,gap:4},emptyTitle:{fontFamily:type.family,fontSize:15,fontWeight:'700',color:ui.ink},
 });

@@ -5,7 +5,8 @@ import type {ProviderQuote} from './liveSlate';
 import {watchState} from './bettorFlow';
 import type {Watch} from './bettorFlow';
 import {oddsLabel} from './odds';
-import {ui} from './visual';
+import {type,ui} from './visual';
+import Matchup from './Matchup';
 
 const scope=(w:Watch)=>w.league+':'+w.market;
 export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];origin:string;remove:(id:string)=>void}){
@@ -45,7 +46,7 @@ export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];o
       return <View style={s.card} key={w.id}>
         <View style={s.top}><Text style={s.scope}>{w.league.toUpperCase()} · {w.market.toUpperCase()}</Text>
           <Text accessibilityLiveRegion="polite" style={[s.status,status==='Target available'&&s.good,status==='Target not met'&&s.wait]}>{status}</Text></View>
-        <Text style={s.title}>{w.away} at {w.home}</Text>
+        <Matchup away={w.away} home={w.home}/>
         <Text style={s.text}>{w.book} · {w.selection} {w.market==='spreads'&&w.line>0?'+'+w.line:w.line} at {oddsLabel(w.minimumOdds)} or better</Text>
         <Pressable accessibilityRole="button" onPress={()=>remove(w.id)} style={s.button}><Text style={s.remove}>Remove watch</Text></Pressable>
       </View>;
@@ -54,10 +55,10 @@ export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];o
 }
 const s=StyleSheet.create({
  wrap:{gap:10,paddingTop:8},card:{padding:13,gap:6,borderRadius:10,backgroundColor:ui.paper,borderWidth:1,borderColor:ui.stroke},
- title:{fontSize:16,fontWeight:'900',color:ui.ink},text:{fontSize:13,lineHeight:19,color:ui.muted},
- top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},scope:{fontSize:10,fontWeight:'900',letterSpacing:.55,color:ui.blue},
- status:{backgroundColor:ui.soft,color:ui.muted,paddingHorizontal:7,paddingVertical:4,borderRadius:7,fontSize:11,fontWeight:'900'},
+ title:{fontFamily:type.family,fontSize:16,fontWeight:'700',color:ui.ink},text:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},
+ top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},scope:{fontFamily:type.family,fontSize:10,fontWeight:'700',letterSpacing:.55,color:ui.blue},
+ status:{fontFamily:type.family,backgroundColor:ui.soft,color:ui.muted,paddingHorizontal:7,paddingVertical:4,borderRadius:7,fontSize:11,fontWeight:'700'},
  good:{backgroundColor:ui.greenBg,color:ui.green},wait:{backgroundColor:ui.amberBg,color:ui.amber},
  button:{minHeight:44,justifyContent:'center',alignSelf:'flex-start',paddingHorizontal:2},
- remove:{color:ui.ink,fontWeight:'800',fontSize:12},empty:{borderRadius:14,backgroundColor:ui.blueLight,padding:14,gap:4},
+ remove:{fontFamily:type.family,color:ui.ink,fontWeight:'800',fontSize:12},empty:{borderRadius:14,backgroundColor:ui.blueLight,padding:14,gap:4},
 });

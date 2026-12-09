@@ -50,3 +50,9 @@ price at least as good as the target. It reads cached data only while visible;
 it never triggers provider scans, push alerts, or bets. Sportsbook links
 either open the allowlisted provider game page or explicitly label the
 official sportsbook homepage as the fallback. Always recheck price at the book.
+
+The shared matchup component has visible team names, optional club marks, and
+initials for unavailable or unconfigured marks. Team-logo assets are not shipped
+in this source repository. Only point `EXPO_PUBLIC_TEAM_MARKS_ORIGIN` to an
+approved HTTPS asset host when the rights to use the marks have been verified.
+The owner-only phone demo uses a separate six-team artwork pack.
