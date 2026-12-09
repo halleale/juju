@@ -7,6 +7,7 @@ import {oddsLabel} from './odds';
 import GameResearch from './GameResearch';
 import {gameDestination,scoreEvidence,watchFrom} from './bettorFlow';
 import type {Watch} from './bettorFlow';
+import {ui} from './visual';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
@@ -21,19 +22,25 @@ const leagues:Record<LiveLeague,string>={nfl:'NFL',nba:'NBA',ncaab:'Men’s coll
 type Inputs={selected:Book[];onPreferences:()=>void;league:LiveLeague;market:LiveMarket;watches:Watch[];toggleWatch:(w:Watch)=>void};
 export default function LiveBriefing({selected,onPreferences,league,market,watches,toggleWatch,setLeague,setMarket}:
   Inputs&{setLeague:(x:LiveLeague)=>void;setMarket:(x:LiveMarket)=>void}){
-  return <>
-    <View style={styles.headingRow}>{(Object.keys(leagues) as LiveLeague[]).map(id=>
-      <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
-        style={[styles.button,styles.league,league===id&&styles.leagueSelected]} onPress={()=>setLeague(id)}>
-        <Text style={[styles.buttonText,league===id&&styles.leagueSelectedText]}>{leagues[id]}</Text>
-      </Pressable>)}</View>
-    <View style={styles.headingRow}>{(['spreads','totals'] as const).map(id=>
-      <Pressable accessibilityRole="button" accessibilityState={{selected:market===id}} key={id}
-        style={[styles.button,styles.league,market===id&&styles.leagueSelected]} onPress={()=>setMarket(id)}>
-        <Text style={[styles.buttonText,market===id&&styles.leagueSelectedText]}>{id==='spreads'?'Spreads':'Totals'}</Text>
-      </Pressable>)}</View>
+  return <View style={styles.page}>
+    <View style={styles.filterArea}>
+      <View style={styles.sportTabs} accessibilityLabel="League">
+        {(Object.keys(leagues) as LiveLeague[]).map(id=>
+        <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
+          style={[styles.sportTab,league===id&&styles.sportActive]} onPress={()=>setLeague(id)}>
+          <Text style={[styles.sportLabel,league===id&&styles.sportActiveLabel]}>{leagues[id]}</Text>
+        </Pressable>)}
+      </View>
+      <View style={styles.segments} accessibilityLabel="Market">
+        {(['spreads','totals'] as const).map(id=>
+          <Pressable accessibilityRole="button" accessibilityState={{selected:market===id}} key={id}
+            style={[styles.segment,market===id&&styles.segmentActive]} onPress={()=>setMarket(id)}>
+            <Text style={[styles.segmentLabel,market===id&&styles.segmentActiveLabel]}>{id==='spreads'?'Spreads':'Totals'}</Text>
+          </Pressable>)}
+      </View>
+    </View>
     <LeagueBriefing key={league+market} league={league} market={market} selected={selected} onPreferences={onPreferences} watches={watches} toggleWatch={toggleWatch}/>
-  </>;
+  </View>;
 }
 function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatch}:Inputs){
   const [state,setState]=useState<LoadState>({kind:researchOrigin?'loading':'idle',data:null});
@@ -78,22 +85,27 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
   const findings=matches.filter(m=>m.move||m.holdout).length;
   const display=showAll?matches:matches.slice(0,5);
   return <View style={styles.wrap}>
-    <View style={styles.headingRow}><View style={styles.fill}>
-      <Text style={styles.kicker}>{leagues[league].toUpperCase()}  /  PREGAME {market.toUpperCase()}</Text>
-      <Text accessibilityRole="header" style={styles.title}>Juju briefing</Text>
-    </View>{researchOrigin&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>void refresh()}><Text style={styles.buttonText}>Refresh</Text></Pressable>}</View>
-    <View style={styles.headingRow}>
-      <Text style={[styles.body,styles.fill]}>{state.data?.ingestedAt?`Odds API · scan at ${date(state.data.ingestedAt)}`:'Odds API · no scan loaded'}</Text>
-      <Pressable accessibilityRole="button" style={styles.button} onPress={onPreferences}><Text style={styles.buttonText}>Your books · {selected.length}</Text></Pressable>
+    <View style={styles.intro}>
+      <View style={styles.fill}>
+        <Text accessibilityRole="header" style={styles.title}>Briefing</Text>
+        <Text numberOfLines={1} style={styles.caption}>{state.data?.ingestedAt?`Last scan · ${date(state.data.ingestedAt)}`:'Pregame research'}</Text>
+      </View>
+      <View style={styles.controls}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Your books · ${selected.length}`} style={styles.quiet}
+          onPress={onPreferences}><Text style={styles.quietText}>Books · {selected.length}</Text></Pressable>
+        {!!researchOrigin&&<Pressable accessibilityRole="button" accessibilityLabel="Refresh" style={styles.quiet}
+          onPress={()=>void refresh()}><Text accessible={false} style={styles.refresh}>↻</Text></Pressable>}
+      </View>
     </View>
     {state.kind==='idle'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Live data isn’t configured</Text><Text style={styles.body}>Use the separate sample replay in Preferences.</Text></View>}
     {state.kind==='loading'&&<Text accessibilityLiveRegion="polite" style={styles.body}>Checking the latest saved scan…</Text>}
     {state.kind==='error'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Couldn’t reach Juju research</Text><Text style={styles.body}>No current prices shown. Try Refresh.</Text></View>}
-    {state.kind==='ready'&&<View style={styles.wrap}>
+    {state.kind==='ready'&&<View style={styles.feed}>
+      {findings>0&&<View style={styles.results}><View style={styles.dot}/><Text style={styles.resultsText}>{findings} {findings===1?'finding':'findings'} to review</Text></View>}
       {!selected.length?<Text style={styles.body}>Select at least one sportsbook.</Text>:
        state.data.status==='unavailable'?<Text style={styles.body}>No scan for this market has been collected yet.</Text>:
        !matches.some(m=>m.offer)?<Text style={styles.body}>No verified current prices from your books.</Text>:
-       !findings?<Text style={styles.body}>No verified material changes to highlight from your books.</Text>:null}
+       !findings?<View style={styles.empty}><Text style={styles.emptyTitle}>No new findings</Text><Text style={styles.body}>No verified material changes from your books on the latest scan.</Text></View>:null}
       {display.map(({id,groups,move,holdout,offer,injury,pass,context})=>{
         const q=groups[0].rows[0], expanded=open===id;
         const watch=offer?watchFrom(offer,league,market):null;
@@ -102,34 +114,46 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
         const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,!!context||!!injury?.entries.length):null;
         const proof=context?.detail??(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={[styles.card,(holdout||move)&&styles.findingCard]}>
-          <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
+          <View style={styles.topline}>
+            <Text style={[styles.tag,holdout&&styles.tagGood]}>{holdout?'BETTER NUMBER':move?'LINE MOVE':'MARKET CHECK'}</Text>
+            <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
+          </View>
           <Text accessibilityRole="header" style={styles.subtitle}>{q.away} at {q.home}</Text>
           {holdout&&offer?<Text style={styles.finding}>{offer.book} still has {offer.selection} {fmt(offer.line)}. {holdout.peers.map(p=>`${p.book} moved to ${fmt(p.line)}`).join(' · ')}.</Text>:
             move&&offer?<Text style={styles.finding}>{move.selection} {move.kind==='spread'?
             `moved from ${fmt(move.fromLine)} to ${fmt(move.toLine)} at ${groups.flatMap(g=>g.rows).find(r=>r.bookKey===move.bookKey)?.book??move.bookKey}.`:
-            `stayed at ${fmt(move.toLine)}; ${groups.flatMap(g=>g.rows).find(r=>r.bookKey===move.bookKey)?.book??move.bookKey} moved the price from ${oddsLabel(move.fromOdds)} to ${oddsLabel(move.toOdds)}.`}</Text>:
-            <Text style={styles.body}>{pass?'Pass on this scan: no material change in comparable quotes.':offer?'No verified move to highlight.':'No verified current price.'}</Text>}
-          {offer&&<View style={styles.lead}>
-            <View style={styles.fill}><Text style={styles.book}>{offer.selection} {fmt(offer.line)}</Text><Text style={styles.body}>{offer.book} · {date(offer.providerUpdatedAt)}</Text></View>
-            <Text style={styles.price}>{oddsLabel(offer.odds)}</Text>
+            `stayed at ${fmt(move.toLine)}; the price moved from ${oddsLabel(move.fromOdds)} to ${oddsLabel(move.toOdds)}.`}</Text>:
+            <Text style={styles.body}>{pass?'No material change in comparable quotes.':offer?'No verified move to highlight.':'No verified current price.'}</Text>}
+          {offer&&<View style={[styles.lead,!(holdout||move)&&styles.leadPlain]}>
+            <View style={styles.fill}>
+              <Text style={[styles.quoteMeta,!(holdout||move)&&styles.quoteMetaPlain]}>{offer.book} · {date(offer.providerUpdatedAt)}</Text>
+              <Text style={[styles.quoteName,!(holdout||move)&&styles.quoteNamePlain]}>{offer.selection} {fmt(offer.line)}</Text>
+            </View>
+            <Text style={[styles.quotePrice,!(holdout||move)&&styles.quoteNamePlain]}>{oddsLabel(offer.odds)}</Text>
           </View>}
-          {(holdout||move)&&offer&&<View style={styles.wrap}>
-            <Text style={styles.body}>{proof?`Context: ${proof} It does not establish the cause of the move.`:'Market movement only. No verified context explaining it yet.'}</Text>
-            <Text style={styles.body}>{holdout?`Recheck if ${offer.book} loses this number, worsens the price or the quote goes stale.`:
-              'Recheck if the number changes, the price worsens, or the quote goes stale.'}</Text>
-            {!!score&&<Text style={styles.score}>Evidence confidence {score.score}/100 · not win probability</Text>}
+          {(holdout||move)&&offer&&<View style={styles.reason}>
+            <Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>{proof?'Context  ':'What we know  '}</Text>{proof?`${proof} Cause unverified.`:'Market movement only. No verified cause yet.'}</Text>
+            <Text style={styles.body}><Text style={styles.strong}>Recheck if  </Text>{`${offer.book} moves the number, worsens the price, or the quote goes stale.`}</Text>
           </View>}
-          {offer&&watch&&<View style={styles.actions}>
-            <Pressable accessibilityRole="button" accessibilityState={{selected:watching}} style={styles.button}
-              onPress={()=>toggleWatch(watch)}><Text style={styles.buttonText}>{watching?'Watching · Remove':'Watch this exact line'}</Text></Pressable>
-            {destination&&<Pressable accessibilityRole="link" style={styles.button}
+          <View style={styles.actions}>
+            <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary}
+              onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}>
+              <Text style={styles.primaryText}>{expanded?'Hide details':'Evidence & exact prices'}</Text>
+              <Text accessible={false} style={styles.primaryArrow}>{expanded?'−':'›'}</Text>
+            </Pressable>
+            {offer&&watch&&<Pressable accessibilityRole="button" accessibilityState={{selected:watching}}
+              accessibilityLabel={watching?'Watching · Remove':'Watch this exact line'} style={[styles.watch,watching&&styles.watchOn]}
+              onPress={()=>toggleWatch(watch)}><Text style={[styles.watchText,watching&&styles.watchTextOn]}>{watching?'✓ Watching':'+ Watch'}</Text></Pressable>}
+          </View>
+          {(destination||score)&&<View style={styles.after}>
+            {!!score&&<Text accessibilityLabel={`Evidence confidence ${score.score} out of 100. Not win probability.`} style={styles.score}>Evidence {score.score}/100</Text>}
+            {destination&&offer&&<Pressable accessibilityRole="link" style={styles.bookLink}
               onPress={()=>{setBookError(null);void Linking.openURL(destination.url).catch(()=>setBookError(id));}}>
-              <Text style={styles.buttonText}>{destination.game?`View game at ${offer.book}`:`Open ${offer.book} website`}</Text>
+              <Text style={styles.bookLinkText}>{destination.game?`View game at ${offer.book}`:`Open ${offer.book} website`}</Text>
+              <Text accessible={false} style={styles.bookLinkText}>↗</Text>
             </Pressable>}
           </View>}
           {bookError===id&&<Text style={styles.body}>Couldn’t open the sportsbook. Recheck the line in your book.</Text>}
-          <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.button}
-            onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}><Text style={styles.buttonText}>{expanded?'Hide details':'Evidence & exact prices'}</Text></Pressable>
           {expanded&&<View style={styles.wrap}>
             {!!score&&<Text style={styles.body}>Score breakdown: quote recency {score.fresh}/35 · market confirmation {score.confirmation}/40 · sourced context {score.context}/25. A transparent evidence rubric, not a calibrated model or an edge.</Text>}
             <GameResearch key={id+String(state.data.ingestedAt)} origin={researchOrigin}
@@ -157,21 +181,45 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
       {matches.length>5&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>setShowAll(v=>!v)}><Text style={styles.buttonText}>{showAll?'Show fewer games':`Show all ${matches.length} games`}</Text></Pressable>}
       {!!olderCount&&<Pressable accessibilityRole="button" accessibilityState={{expanded:includeOther}} style={styles.button} onPress={()=>{setIncludeOther(v=>!v);setShowAll(false);}}><Text style={styles.buttonText}>{includeOther?'Hide older or unverified quotes':`Show ${olderCount} older or unverified quotes`}</Text></Pressable>}
     </View>}
-    {league!=='nfl'&&<Text style={styles.body}>Basketball beta · manual scans only.</Text>}
-    <Text style={styles.body}>Pregame research, not picks. Refresh checks the saved scan and doesn’t spend provider credits.</Text>
+    {league!=='nfl'&&<Text style={styles.caption}>Basketball beta · manual scans</Text>}
   </View>;
 }
 const styles=StyleSheet.create({
- league:{flex:1,alignItems:'center',paddingHorizontal:4},leagueSelected:{backgroundColor:'#10367E',borderColor:'#10367E'},leagueSelectedText:{color:'#FFFFFF'},
- score:{fontWeight:'800',fontSize:13,color:'#10367E'},actions:{flexDirection:'row',flexWrap:'wrap',gap:8},
- wrap:{gap:10},fill:{flex:1,minWidth:0},headingRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
- kicker:{color:'#355787',fontSize:11,fontWeight:'800'},title:{color:'#102340',fontSize:30,fontWeight:'900',letterSpacing:-.9},
- subtitle:{color:'#102340',fontSize:17,fontWeight:'800'},body:{fontSize:13,lineHeight:19,color:'#415675'},
- finding:{color:'#10367E',fontSize:16,fontWeight:'800',lineHeight:22},findingCard:{borderColor:'#B9D1F6'},
- lead:{flexDirection:'row',alignItems:'center',gap:8,padding:9,backgroundColor:'#E7F0FF',borderRadius:7},
- card:{backgroundColor:'#FFFFFF',borderColor:'#D9E3F1',borderWidth:1,borderRadius:9,padding:11,gap:6},
- offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:'#E1E9F3',paddingVertical:7,gap:8},
- book:{color:'#102340',fontSize:14,fontWeight:'700'},price:{color:'#0B55BB',fontSize:20,fontWeight:'900',fontVariant:['tabular-nums']},old:{color:'#526787'},
- button:{borderWidth:1,borderColor:'#B9D1F6',borderRadius:6,minHeight:44,paddingHorizontal:10,alignSelf:'flex-start',justifyContent:'center',backgroundColor:'#F8FBFF'},
- buttonText:{color:'#0B55BB',fontSize:13,fontWeight:'800'},
+ page:{gap:15},filterArea:{gap:7},sportTabs:{flexDirection:'row',borderBottomWidth:1,borderColor:ui.stroke,gap:8},
+ sportTab:{flex:1,minHeight:43,borderBottomWidth:2,borderColor:'transparent',alignItems:'center',justifyContent:'center',paddingHorizontal:3},
+ sportActive:{borderColor:ui.blue},sportLabel:{color:ui.muted,fontSize:14,fontWeight:'700',textAlign:'center'},sportActiveLabel:{color:ui.blue,fontWeight:'900'},
+ segments:{flexDirection:'row',alignSelf:'flex-start',alignItems:'center',padding:2,borderRadius:11,backgroundColor:ui.stroke,gap:2},
+ segment:{minHeight:40,minWidth:86,alignItems:'center',justifyContent:'center',borderRadius:9,paddingHorizontal:11},
+ segmentActive:{backgroundColor:ui.paper},segmentLabel:{color:ui.muted,fontSize:13,fontWeight:'700'},segmentActiveLabel:{color:ui.ink,fontWeight:'900'},
+ intro:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},controls:{flexDirection:'row',gap:6,alignItems:'center'},
+ quiet:{minHeight:44,minWidth:44,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:11,backgroundColor:ui.paper,borderWidth:1,borderColor:ui.stroke},
+ quietText:{color:ui.blue,fontSize:12,fontWeight:'800'},refresh:{color:ui.blue,fontSize:22,fontWeight:'700',lineHeight:26},
+ wrap:{gap:11},feed:{gap:12},fill:{flex:1,minWidth:0},caption:{color:ui.muted,fontSize:12,marginTop:1},
+ kicker:{color:ui.muted,fontSize:11,fontWeight:'700',flexShrink:1,textAlign:'right'},title:{color:ui.ink,fontSize:30,lineHeight:34,fontWeight:'900',letterSpacing:-.8},
+ subtitle:{color:ui.ink,fontSize:19,fontWeight:'900',letterSpacing:-.35},body:{fontSize:13,lineHeight:18,color:ui.muted},strong:{color:ui.ink,fontWeight:'900'},
+ results:{flexDirection:'row',gap:7,alignItems:'center',paddingLeft:1},dot:{width:7,height:7,borderRadius:4,backgroundColor:ui.blue},
+ resultsText:{color:ui.blue,fontSize:12,fontWeight:'800'},
+ card:{backgroundColor:ui.paper,borderColor:ui.stroke,borderWidth:1,borderRadius:17,padding:13,gap:8},
+ findingCard:{borderColor:'#CBDCF4',shadowColor:'#11264A',shadowOpacity:.07,shadowOffset:{width:0,height:4},shadowRadius:12,elevation:2},
+ topline:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},
+ tag:{fontSize:10,lineHeight:15,letterSpacing:.65,color:ui.blue,backgroundColor:ui.blueLight,borderRadius:6,paddingVertical:3,paddingHorizontal:7,fontWeight:'900'},
+ tagGood:{color:ui.green,backgroundColor:ui.greenBg},finding:{color:ui.navy,fontSize:15,fontWeight:'800',lineHeight:21},
+ lead:{flexDirection:'row',alignItems:'center',gap:8,padding:11,backgroundColor:ui.navy,borderRadius:11},
+ leadPlain:{backgroundColor:ui.blueLight},quoteName:{color:ui.paper,fontSize:16,fontWeight:'900',marginTop:1},
+ quoteNamePlain:{color:ui.ink},quoteMeta:{color:'#C9DCF9',fontSize:11,fontWeight:'700'},quoteMetaPlain:{color:ui.muted},
+ quotePrice:{color:ui.paper,fontSize:25,lineHeight:28,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.75},
+ reason:{gap:4},actions:{flexDirection:'row',alignItems:'stretch',gap:7},
+ primary:{flex:1,minHeight:44,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:4,paddingHorizontal:10,borderRadius:10,backgroundColor:ui.blue},
+ primaryText:{color:ui.paper,fontSize:13,fontWeight:'900',flexShrink:1},primaryArrow:{fontSize:21,color:ui.paper,fontWeight:'700'},
+ watch:{minHeight:44,minWidth:87,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:10,backgroundColor:ui.blueLight},
+ watchOn:{backgroundColor:ui.greenBg},watchText:{color:ui.blue,fontSize:12,fontWeight:'900'},watchTextOn:{color:ui.green},
+ after:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:7,minHeight:44},
+ score:{fontWeight:'900',fontSize:11,color:ui.navy,backgroundColor:ui.soft,paddingHorizontal:7,paddingVertical:4,borderRadius:6},
+ bookLink:{flexDirection:'row',alignItems:'center',gap:4,minHeight:44,marginLeft:'auto',flexShrink:1,justifyContent:'flex-end'},
+ bookLinkText:{fontSize:12,fontWeight:'800',color:ui.blue,flexShrink:1},
+ offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:ui.stroke,paddingVertical:8,gap:8},
+ book:{color:ui.ink,fontSize:14,fontWeight:'800'},price:{color:ui.blue,fontSize:20,fontWeight:'900',fontVariant:['tabular-nums']},old:{color:ui.muted},
+ button:{borderWidth:1,borderColor:ui.stroke,borderRadius:10,minHeight:44,paddingHorizontal:10,alignSelf:'flex-start',justifyContent:'center',backgroundColor:ui.paper},
+ buttonText:{color:ui.blue,fontSize:13,fontWeight:'800'},
+ empty:{borderRadius:15,padding:13,backgroundColor:ui.blueLight,gap:3},emptyTitle:{fontSize:15,fontWeight:'900',color:ui.ink},
 });

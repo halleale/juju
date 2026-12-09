@@ -5,6 +5,7 @@ import type {ProviderQuote} from './liveSlate';
 import {watchState} from './bettorFlow';
 import type {Watch} from './bettorFlow';
 import {oddsLabel} from './odds';
+import {ui} from './visual';
 
 const scope=(w:Watch)=>w.league+':'+w.market;
 export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];origin:string;remove:(id:string)=>void}){
@@ -38,14 +39,25 @@ export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];o
   },[origin,watches]);
   return <View style={s.wrap}>
     <Text style={s.text}>Saved on this device. Juju checks the saved quote while this view is open. No push alerts yet.</Text>
-    {!watches.length&&<Text style={s.text}>No live watches. Open a current line in the briefing to save it.</Text>}
-    {watches.map(w=><View style={s.card} key={w.id}>
-      <Text style={s.title}>{w.away} at {w.home}</Text>
-      <Text style={s.text}>{w.book} · {w.selection} {w.market==='spreads'&&w.line>0?'+'+w.line:w.line} at {oddsLabel(w.minimumOdds)} or better</Text>
-      <Text accessibilityLiveRegion="polite" style={s.title}>{watchState(w,state[scope(w)]??[],now,!!state[scope(w)])}</Text>
-      <Pressable accessibilityRole="button" onPress={()=>remove(w.id)} style={s.button}><Text style={s.text}>Remove watch</Text></Pressable>
-    </View>)}
+    {!watches.length&&<View style={s.empty}><Text style={s.title}>Nothing on watch</Text><Text style={s.text}>In Briefing, tap Watch on an exact line to track that number and price.</Text></View>}
+    {watches.map(w=>{
+      const status=watchState(w,state[scope(w)]??[],now,!!state[scope(w)]);
+      return <View style={s.card} key={w.id}>
+        <View style={s.top}><Text style={s.scope}>{w.league.toUpperCase()} · {w.market.toUpperCase()}</Text>
+          <Text accessibilityLiveRegion="polite" style={[s.status,status==='Target available'&&s.good,status==='Target not met'&&s.wait]}>{status}</Text></View>
+        <Text style={s.title}>{w.away} at {w.home}</Text>
+        <Text style={s.text}>{w.book} · {w.selection} {w.market==='spreads'&&w.line>0?'+'+w.line:w.line} at {oddsLabel(w.minimumOdds)} or better</Text>
+        <Pressable accessibilityRole="button" onPress={()=>remove(w.id)} style={s.button}><Text style={s.remove}>Remove watch</Text></Pressable>
+      </View>;
+    })}
   </View>;
 }
-const s=StyleSheet.create({wrap:{gap:10},card:{padding:12,gap:5,borderRadius:8,backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#D9E3F1'},
-  title:{fontSize:15,fontWeight:'800',color:'#102340'},text:{fontSize:14,color:'#415675'},button:{minHeight:44,justifyContent:'center',alignSelf:'flex-start',paddingHorizontal:7}});
+const s=StyleSheet.create({
+ wrap:{gap:10,paddingTop:8},card:{padding:13,gap:6,borderRadius:15,backgroundColor:ui.paper,borderWidth:1,borderColor:ui.stroke},
+ title:{fontSize:16,fontWeight:'900',color:ui.ink},text:{fontSize:13,lineHeight:19,color:ui.muted},
+ top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},scope:{fontSize:10,fontWeight:'900',letterSpacing:.55,color:ui.blue},
+ status:{backgroundColor:ui.soft,color:ui.muted,paddingHorizontal:7,paddingVertical:4,borderRadius:7,fontSize:11,fontWeight:'900'},
+ good:{backgroundColor:ui.greenBg,color:ui.green},wait:{backgroundColor:ui.amberBg,color:ui.amber},
+ button:{minHeight:44,justifyContent:'center',alignSelf:'flex-start',paddingHorizontal:2},
+ remove:{color:ui.blue,fontWeight:'800',fontSize:12},empty:{borderRadius:14,backgroundColor:ui.blueLight,padding:14,gap:4},
+});

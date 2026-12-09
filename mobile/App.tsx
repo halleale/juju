@@ -10,6 +10,7 @@ import LiveWatchlist from './LiveWatchlist';
 import {defaultProfile,storedProfile} from './bettorFlow';
 import type {Profile,Watch} from './bettorFlow';
 import LiveBriefing,{researchOrigin} from './LiveBriefing';
+import {ui} from './visual';
 
 const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
@@ -116,7 +117,7 @@ function Screen(){
     </View>;
   }
   return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
-    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
+    <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>PREGAME</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
       {tab==='Briefing'&&mode==='Live research'&&(profileReady?<LiveBriefing selected={selected}
         league={profile.league} market={profile.market} watches={profile.watches} toggleWatch={toggleLiveWatch}
@@ -155,21 +156,21 @@ function Screen(){
       </>}
       <Text style={s.footer}>{mode==='Demo replay'?'Sample data only. Juju does not place bets.':'Research only. Juju does not place bets.'}</Text>
     </ScrollView>
-    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&!!(mode==='Live research'?profile.watches.length:watches.length)?' · '+(mode==='Live research'?profile.watches.length:watches.length):''}</Text></Pressable>)}</View></View>
+    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><View style={[s.tabIcon,t===tab&&s.tabIconActive]}><Text accessible={false} style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','⚙︎'][i]}</Text></View><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&!!(mode==='Live research'?profile.watches.length:watches.length)?' · '+(mode==='Live research'?profile.watches.length:watches.length):''}</Text></Pressable>)}</View></View>
   </SafeAreaView>;
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}
 const s=StyleSheet.create({
  modeSelector:{flexDirection:'row',gap:2,backgroundColor:'#E4EBF5',borderRadius:8,padding:3,marginBottom:13},modeChoice:{flex:1,minHeight:43,justifyContent:'center',alignItems:'center',borderRadius:6},modeActive:{backgroundColor:c.panel},modeLabel:{color:c.muted,fontSize:13,fontWeight:'700'},modeActiveLabel:{color:c.brandDeep,fontWeight:'900'},
- safe:{flex:1,backgroundColor:c.bg},header:{backgroundColor:c.brandDeep},
- innerHeader:{width:'100%',maxWidth:920,alignSelf:'center',paddingHorizontal:20,paddingVertical:13,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
- container:{width:'100%',maxWidth:920,alignSelf:'center',paddingTop:18,paddingBottom:22},
+ safe:{flex:1,backgroundColor:ui.bg},header:{backgroundColor:ui.navyDark},
+ innerHeader:{width:'100%',maxWidth:920,alignSelf:'center',paddingHorizontal:18,paddingVertical:9,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ container:{width:'100%',maxWidth:920,alignSelf:'center',paddingTop:10,paddingBottom:19},
  row:{flexDirection:'row',alignItems:'center',gap:10,flexShrink:1},
  rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},flex:{flex:1,minWidth:0},
  wordmark:{color:c.white,fontSize:29,lineHeight:33,letterSpacing:-1.7,fontWeight:'900'},
  headerRule:{height:16,width:1,backgroundColor:'#6583BB',marginHorizontal:3},
- wordMeta:{color:'#E6EFFF',fontSize:14,fontWeight:'700'},
- headerBadge:{borderWidth:1,borderColor:'#7995CD',borderRadius:5,paddingHorizontal:7,paddingVertical:4},
+ wordMeta:{color:'#C5D6F4',fontSize:10,fontWeight:'800',letterSpacing:1.15},
+ headerBadge:{backgroundColor:'#243E6A',borderRadius:6,paddingHorizontal:7,paddingVertical:4},
  headerBadgeText:{fontSize:10,letterSpacing:.85,fontWeight:'800',color:'#F1F5FC'},
  kickerRow:{flexDirection:'row',alignItems:'center',gap:9,marginBottom:7},
  leagueChip:{borderRadius:5,backgroundColor:'#E1EDFF',paddingHorizontal:7,paddingVertical:4},
@@ -183,7 +184,7 @@ const s=StyleSheet.create({
  scanSeparator:{color:c.dim,fontSize:12},scanText:{color:c.muted,fontSize:12,fontWeight:'600'},
  h2:{fontSize:22,lineHeight:28,fontWeight:'900',color:c.text,letterSpacing:-.5},
  sectionTop:{flexDirection:'row',alignItems:'center',gap:8,justifyContent:'space-between',marginBottom:4},
- card:{backgroundColor:c.panel,borderColor:c.border,borderWidth:1,borderRadius:10,padding:13,marginTop:8,gap:8},
+ card:{backgroundColor:c.panel,borderColor:c.border,borderWidth:1,borderRadius:15,padding:13,marginTop:8,gap:8},
  cardMint:{borderColor:'#8CB5EF',borderTopWidth:3,borderTopColor:c.brand},
  body:{fontSize:14,color:c.muted,lineHeight:21},caption:{color:c.dim,fontSize:12,lineHeight:18},
  match:{color:c.text,fontWeight:'800',fontSize:15},team:{height:33,minWidth:35,borderRadius:6,alignItems:'center',justifyContent:'center',backgroundColor:'#E6EFFE'},
@@ -220,9 +221,9 @@ const s=StyleSheet.create({
  notice:{marginTop:7,marginBottom:3,padding:10,borderRadius:7,borderColor:'#A0BEF0',borderWidth:1,backgroundColor:'#E7F0FF'},
  noticeText:{color:c.brandDeep,fontSize:13,fontWeight:'700',lineHeight:18},
  nav:{borderTopWidth:1,borderColor:c.border,backgroundColor:c.white},
- navInner:{width:'100%',maxWidth:920,alignSelf:'center',flexDirection:'row',gap:4,paddingHorizontal:12,paddingVertical:4},
- tab:{flex:1,alignItems:'center',justifyContent:'center',gap:1,paddingVertical:4,paddingHorizontal:4,minHeight:50,borderTopWidth:2,borderColor:'transparent'},
- tabActive:{borderColor:c.brand},tabNum:{fontSize:17,lineHeight:19,color:c.dim,fontWeight:'700'},
+ navInner:{width:'100%',maxWidth:920,alignSelf:'center',flexDirection:'row',gap:4,paddingHorizontal:12,paddingVertical:5},
+ tab:{flex:1,alignItems:'center',justifyContent:'center',gap:1,paddingVertical:4,paddingHorizontal:4,minHeight:49,borderRadius:12},
+ tabActive:{backgroundColor:ui.soft},tabIcon:{width:32,height:21,alignItems:'center',justifyContent:'center',borderRadius:7},tabIconActive:{backgroundColor:ui.blueLight},tabNum:{fontSize:17,lineHeight:19,color:c.dim,fontWeight:'700'},
  tabText:{fontSize:11,lineHeight:16,color:c.muted,fontWeight:'700'},activeColor:{color:c.blue},
  footer:{color:c.dim,fontSize:11,marginTop:18,marginBottom:6},
 });

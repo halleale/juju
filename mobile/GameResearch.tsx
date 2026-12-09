@@ -3,6 +3,7 @@ import {Linking,Pressable,StyleSheet,Text,View} from 'react-native';
 import {oddsLabel} from './odds';
 import {endpoint,freshness} from './liveSlate';
 import type {LiveLeague,LiveMarket,ProviderQuote} from './liveSlate';
+import {ui} from './visual';
 
 type Tick={line:number;odds:number;at:string};
 type Offer=Tick&{book:string;bookKey:string;selection:string;history:Tick[];lag:(Tick&{book:string})[];
@@ -94,9 +95,9 @@ export default function GameResearch({origin,event,league,market,quotes,now}:{
 }
 
 const s=StyleSheet.create({
- box:{padding:12,gap:8,borderRadius:8,backgroundColor:'#F2F6FD'},title:{color:'#102340',fontWeight:'900',fontSize:17},
- text:{color:'#415675',fontSize:13,lineHeight:19},strong:{color:'#102340',fontWeight:'800',fontSize:14},
- options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:5,borderWidth:1,borderColor:'#B9D1F6'},
- on:{backgroundColor:'#E1EDFF',borderColor:'#0B55BB'},signal:{padding:9,gap:4,borderRadius:6,backgroundColor:'#E7F0FF'},note:{gap:3},
- link:{color:'#0B55BB',fontWeight:'700'},
+ box:{padding:12,gap:10,borderRadius:12,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},title:{color:ui.ink,fontWeight:'900',fontSize:17},
+ text:{color:ui.muted,fontSize:13,lineHeight:19},strong:{color:ui.ink,fontWeight:'800',fontSize:14},
+ options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:9,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
+ on:{backgroundColor:ui.blueLight,borderColor:ui.blue},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
+ link:{color:ui.blue,fontWeight:'700'},
 });
