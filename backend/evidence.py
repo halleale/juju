@@ -24,7 +24,7 @@ def source(value):
         raise ValueError('Use a public HTTPS source URL without tracking or credentials.')
     if not any(s.hostname == root or s.hostname.endswith('.'+root) for root in (
         'nfl.com','patriots.com','gillettestadium.com','nba.com','ncaa.com','kenpom.com','espn.com','weather.gov','noaa.gov','vsin.com','github.com','draftkings.com','fanduel.com','betmgm.com',
-        'nflverse.com','circasports.com','ncaa.org'
+        'nflverse.com','circasports.com','ncaa.org','secsports.com'
     )):
         raise ValueError('Use an approved source domain; add new source domains after review.')
     return s.geturl()

@@ -67,3 +67,44 @@ class ResearchCutTest(unittest.TestCase):
             conn.execute('INSERT INTO pregame_briefings VALUES(?,?,?,?,?,?)', (
                 sid, None, self.at.isoformat(), (self.at+timedelta(seconds=15)).isoformat(), 'test',json.dumps(body)))
         self.assertEqual(self.cut()['context'], [])
+
+    def test_college_total_replay_is_isolated_by_league_and_market(self):
+        from backend.evidence import source
+        self.save(self.quotes())
+        q = [{**r, 'market':'Total', 'selection':'Over' if r['selection']=='H' else 'Under',
+              'line':147.5} for r in self.quotes()]
+        self.db.save('odds','ncaab:totals',{'quotes':q},self.at)
+        for league in ('nfl','ncaab'):
+            self.db.save('verified-context',f'{league}:x',
+                         {'teams':['A','H'], 'kickoff':self.kickoff,
+                          'entries':[{'kind':'availability','detail':league,
+                                      'observedAt':self.at.isoformat(), 'validThrough':self.kickoff}]},self.at)
+        result = read_cut(self.path,'x',self.at,'ncaab','totals')
+        self.assertEqual(result['scope'],'ncaab:totals')
+        self.assertEqual(result['status'],'usable')
+        self.assertEqual({x['selection'] for x in result['quotes']},{'Over','Under'})
+        self.assertEqual([x['detail'] for x in result['context']], ['ncaab'])
+        self.assertEqual(read_cut(self.path,'x',self.at,'nba','totals')['status'],'no_saved_scan')
+        self.assertEqual(source('https://www.secsports.com/reports'),'https://www.secsports.com/reports')
+        with self.assertRaises(ValueError):
+            source('https://secsports.com.fake.example/reports')
+
+    def test_nba_availability_only_after_ingestion_and_scope_is_explicit(self):
+        self.at = datetime(2026,12,9,1,15,tzinfo=timezone.utc)
+        self.kickoff = '2026-12-09T02:30:00+00:00'
+        away, home = 'San Antonio Spurs', 'Memphis Grizzlies'
+        q = [{**r,'away':away,'home':home,'selection':home if r['selection']=='H' else away} for r in self.quotes()]
+        self.db.save('odds','nba:spreads', {'quotes':q},self.at)
+        data = {'publishedAt':'2026-12-09T01:00:00Z','url':'https://www.nba.com/players/injury-report',
+                'rows':[{'gameDate':'2026-12-08','wallTime':'09:30','matchup':'SAS@MEM',
+                         'team':away,'player':'Player, Example','status':'Questionable','reason':''}]}
+        self.db.save('nba-official','injuries',data,self.at+timedelta(seconds=1))
+        before = read_cut(self.path,'x',self.at,'nba')
+        self.assertEqual(before['nbaReportCoverage']['scope'],'unverified')
+        self.assertEqual(before['context'],[])
+        after = read_cut(self.path,'x',self.at+timedelta(seconds=2),'nba')
+        self.assertEqual(after['nbaReportCoverage']['teamsWithListedStatus'],[away])
+        self.assertEqual(after['nbaReportCoverage']['scope'],'listed_players_only')
+        self.assertIn('Questionable',after['context'][0]['detail'])
+        self.assertFalse(after['publishPicks'])
+        self.assertEqual(read_cut(self.path,'x',self.at+timedelta(minutes=50),'nba')['nbaReportCoverage']['scope'],'unverified')

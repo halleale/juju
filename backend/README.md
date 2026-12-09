@@ -191,5 +191,7 @@ First run: 617 held-out games. The challenger underperformed the closing market 
 
 ### Reconstruct a historical decision (private research)
 
-`python -m backend.research_cut --db /path/to/research.sqlite --event EVENT_ID --at 2026-12-09T03:00:00Z`
-reads saved NFL spread research without calling providers, spending credits or writing to the database. It excludes quotes not verifiably fresh at the cutoff and evidence ingested later, even if the evidence's payload uses an earlier timestamp. A benchmark requires at least two other books' fresh, paired odds at the identical half-point line. No published predictions, opening or closing-line inference, or historical paid backfill. Old snapshots can have no benchmark; do not fill gaps. Keep raw exports internal unless data rights are verified.
+`python -m backend.research_cut --db /path/to/research.sqlite --event EVENT_ID --at 2026-12-09T03:00:00Z --league nba --market spreads`
+reads saved NFL, NBA or men’s college basketball spread/total research without calling providers, spending credits or writing to the database. It excludes quotes not verifiably fresh at the cutoff and evidence ingested later, even if the evidence's payload uses an earlier timestamp. A benchmark requires at least two other books' fresh, paired odds at the identical half-point line. No published predictions, opening or closing-line inference, or historical paid backfill. Old snapshots can have no benchmark; do not fill gaps. Keep raw exports internal unless data rights are verified.
+
+NBA replay includes an official report only if Juju had stored it by the cutoff. It records which teams actually have listed players; neither absent teams nor unlisted players imply healthy or available. Curated SEC availability links are allowed in reviewed college evidence imports; no automatic SEC feed is claimed.

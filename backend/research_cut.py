@@ -1,4 +1,4 @@
-"""Reconstruct one historical NFL spread decision from saved data. Read-only."""
+"""Reconstruct one historical pregame decision from saved data. Read-only."""
 import argparse
 import json
 import math
@@ -11,9 +11,12 @@ from statistics import median
 from .analysis import paired_quote
 from .briefing import break_even, MAX_INJURY_AGE
 from .providers import quote_status, timestamp
+from .nba_injuries import for_game as nba_for_game, report_coverage
 from .store import utcnow
 
-SCOPE = 'nfl:spreads'
+SCOPE = 'nfl:spreads'  # Legacy default for earlier replay workflows.
+LEAGUES = ('nfl', 'nba', 'ncaab')
+MARKETS = {'spreads':'Spread', 'totals':'Total'}
 
 
 def snapshot_at(db, provider, target, at):
@@ -27,15 +30,17 @@ def snapshot_at(db, provider, target, at):
     return None
 
 
-def known_context(db, event, teams, kickoff, at, snapshot_id):
-    snap = snapshot_at(db, 'verified-context', 'nfl:'+event, at)
+def known_context(db, event, teams, kickoff, at, snapshot_id, league, market):
+    snap = snapshot_at(db, 'verified-context', f'{league}:{event}', at)
     observations = []
     if snap and snap['data'].get('teams') == teams and timestamp(snap['data'].get('kickoff')) == kickoff:
         for row in snap['data']['entries']:
             observed, valid = timestamp(row.get('observedAt')), timestamp(row.get('validThrough'))
             if observed and valid and observed <= snap['at'] <= at < valid <= kickoff:
-                if row.get('market') in (None, 'spreads'):
+                if row.get('market') in (None, market):
                     observations.append({**row, 'recordedAt': snap['at'].isoformat(), 'sourceSnapshotId': snap['id']})
+    if league != 'nfl':
+        return observations
     official = db.execute('''SELECT published_at,body FROM pregame_briefings
         WHERE snapshot_id=?''', (snapshot_id,)).fetchone()
     published = timestamp(official[0]) if official else None
@@ -51,10 +56,13 @@ def known_context(db, event, teams, kickoff, at, snapshot_id):
     return observations
 
 
-def reconstruct(db, event, at):
-    response = {'schema': 1, 'eventId': event, 'cutoff': at.isoformat(), 'scope': SCOPE,
+def reconstruct(db, event, at, league='nfl', market='spreads'):
+    if league not in LEAGUES or market not in MARKETS:
+        raise ValueError('Unsupported research league or market')
+    scope = f'{league}:{market}'
+    response = {'schema': 2, 'eventId': event, 'cutoff': at.isoformat(), 'scope': scope,
                 'publishPicks': False, 'quotes': [], 'context': []}
-    snap = snapshot_at(db, 'odds', SCOPE, at)
+    snap = snapshot_at(db, 'odds', scope, at)
     if snap is None:
         return {**response, 'status': 'no_saved_scan'}
     q_all = [q for q in snap['data']['quotes'] if q['eventId'] == event]
@@ -69,11 +77,20 @@ def reconstruct(db, event, at):
     if not kickoff or at >= kickoff:
         return {**response, 'status': 'not_pregame'}
     response['teams'], response['kickoff'] = [away, home], kickoff.isoformat()
-    response['context'] = known_context(db, event, [away, home], kickoff, at, snap['id'])
+    response['context'] = known_context(db, event, [away, home], kickoff, at, snap['id'], league, market)
+    if league == 'nba':
+        nba = snapshot_at(db, 'nba-official', 'injuries', at)
+        source = nba['data'] if nba and (published := timestamp(nba['data'].get('publishedAt'))) and published <= nba['at'] else None
+        coverage = report_coverage(source, q_all[0], at)
+        response['nbaReportCoverage'] = coverage
+        if coverage['teamsWithListedStatus']:
+            response['context'].extend({**row, 'recordedAt': nba['at'].isoformat(), 'sourceSnapshotId': nba['id']}
+                                       for row in nba_for_game(source, q_all[0], at))
     book = {}
     duplicates = set()
     for q in q_all:
-        if (q['market'] != 'Spread' or q['selection'] not in (home, away)
+        if (q['market'] != MARKETS[market]
+                or q['selection'] not in ((home, away) if market == 'spreads' else ('Over', 'Under'))
                 or quote_status(q, at) != 'current'
                 or timestamp(q['providerUpdatedAt']) > snap['at']):
             continue
@@ -107,23 +124,25 @@ def reconstruct(db, event, at):
     return response
 
 
-def read_cut(path, event, at):
+def read_cut(path, event, at, league='nfl', market='spreads'):
     # Always open a read-only connection, not Store(), which initializes tables.
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
-        return reconstruct(db, event, at)
+        return reconstruct(db, event, at, league, market)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', required=True, type=Path)
     parser.add_argument('--event', required=True)
+    parser.add_argument('--league', choices=LEAGUES, default='nfl')
+    parser.add_argument('--market', choices=MARKETS, default='spreads')
     parser.add_argument('--at', required=True, help='Explicit ISO-8601 cutoff with timezone')
     args = parser.parse_args()
     at = timestamp(args.at)
     if not at or at > utcnow():
         parser.error('Use an explicit cutoff in the past, with timezone.')
     try:
-        output = read_cut(args.db, args.event, at)
+        output = read_cut(args.db, args.event, at, args.league, args.market)
     except sqlite3.Error:
         parser.exit(1, 'Could not read a Juju research database.\n')
     print(json.dumps(output, indent=2, allow_nan=False))

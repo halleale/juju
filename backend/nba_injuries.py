@@ -113,26 +113,41 @@ TEAMS=dict(zip(
      'NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS')))
 
 
-def for_game(result,q,now):
+def matched_report(result,q,now):
     h,a=TEAMS.get(q['home']),TEAMS.get(q['away'])
     kickoff=timestamp(q['kickoff'])
     if not result or not h or not a or not kickoff or now>=kickoff:
-        return []
+        return None, []
     published=timestamp(result['publishedAt'])
     if not published or not timedelta(0)<=now-published<timedelta(minutes=60) or published>=kickoff:
-        return []
-    evidence=[]
+        return None, []
     local=kickoff.astimezone(ET)
+    matching=[]
     for row in result['rows']:
         legacy=timestamp(row.get('kickoff'))
         game_date=row.get('gameDate') or (legacy.astimezone(ET).date().isoformat() if legacy else None)
         clock=row.get('wallTime') or (legacy.astimezone(ET).strftime('%I:%M') if legacy else None)
-        # The PDF uses an ambiguous 12-hour tip time without AM/PM.
-        # Match the published local date, wall time and exact ordered matchup;
-        # use the odds event for the unambiguous kickoff and freshness gate.
-        if (row['matchup']!=f'{a}@{h}' or game_date!=local.date().isoformat() or clock!=local.strftime('%I:%M')
-                or TEAMS.get(row['team']) not in (a,h)):
-            continue
+        # The PDF uses a local 12-hour time without AM/PM. Match the local
+        # date, wall time and exact ordered matchup before using the quote kickoff.
+        if (row['matchup']==f'{a}@{h}' and game_date==local.date().isoformat()
+                and clock==local.strftime('%I:%M') and TEAMS.get(row['team']) in (a,h)):
+            matching.append(row)
+    return published, matching
+
+
+def report_coverage(result,q,now):
+    published, rows=matched_report(result,q,now)
+    teams=[name for name in (q['away'],q['home']) if any(row['status'] in STATE
+           and TEAMS.get(row['team'])==TEAMS.get(name) for row in rows)]
+    return {'teamsWithListedStatus': teams, 'publishedAt': published.isoformat() if rows else None,
+            'scope': 'listed_players_only' if teams else 'unverified'}
+
+
+def for_game(result,q,now):
+    published, rows=matched_report(result,q,now)
+    kickoff=timestamp(q['kickoff'])
+    evidence=[]
+    for row in rows:
         if row['status'] in {'Out','Doubtful','Questionable','Probable'}:
             reason=f" · {row['reason']}" if row['reason'] else ''
             evidence.append({'kind':'availability','title':'Official NBA injury report','detail':f"{row['player']} ({row['team']}) · {row['status']}{reason}",
