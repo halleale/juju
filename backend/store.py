@@ -17,6 +17,10 @@ class Store:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
+                CREATE TABLE IF NOT EXISTS pregame_briefings (
+                    snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
+                    ruleset TEXT NOT NULL, body TEXT NOT NULL);
             ''')
 
     @contextmanager
@@ -56,6 +60,23 @@ class Store:
     def save(self, provider, target, data, now):
         with self.connect() as db:
             db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)', (provider, target, now.isoformat(), json.dumps(data)))
+
+    def save_briefing(self, snapshot, prior, version, rows, published_at):
+        with self.connect() as db:
+            db.execute('INSERT OR IGNORE INTO pregame_briefings VALUES(?,?,?,?,?,?)', (
+                snapshot['snapshotId'], prior['snapshotId'] if prior else None,
+                snapshot['ingestedAt'], published_at.isoformat(), version, json.dumps(rows)))
+
+    def briefing(self, snapshot_id):
+        with self.connect() as db:
+            row = db.execute('SELECT body FROM pregame_briefings WHERE snapshot_id=?', (snapshot_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def recent(self, provider, target, limit=40):
+        with self.connect() as db:
+            rows = db.execute('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?',
+                              (provider, target, limit)).fetchall()
+        return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
         with self.connect() as db:
