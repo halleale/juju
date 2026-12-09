@@ -10,7 +10,7 @@ import type {Watch} from './bettorFlow';
 import {type,ui} from './visual';
 import Matchup from './Matchup';
 import {friendlyContext} from './matchup';
-import {briefingDecision} from './decision';
+import {briefingDecision,matchupVerdict} from './decision';
 import {contextQuality} from './researchDesk';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
@@ -109,11 +109,12 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
       {!selected.length?<Text style={styles.body}>Select at least one sportsbook.</Text>:
        state.data.status==='unavailable'?<Text style={styles.body}>No scan for this market has been collected yet.</Text>:
        !matches.some(m=>m.offer)?<Text style={styles.body}>No verified current prices from your books.</Text>:
-       !findings?<View style={styles.empty}><Text style={styles.emptyTitle}>No new findings</Text><Text style={styles.body}>No verified material changes from your books on the latest scan.</Text></View>:null}
+       !findings?<View style={styles.empty}><Text style={styles.emptyTitle}>No new market moves</Text><Text style={styles.body}>No verified material changes from your books on the latest scan.</Text></View>:null}
       {display.map(({id,groups,move,holdout,offer,injury,pass,context})=>{
         const q=groups[0].rows[0], expanded=open===id;
         const call=briefingDecision(offer,holdout,move,pass,market,now);
         const flagged=call.status==='look';
+        const verdict=matchupVerdict(league,market);
         const watch=offer&&(flagged||call.status==='watch')?watchFrom(offer,league,market):null;
         const watching=!!watch&&watches.some(w=>w.id===watch.id);
         const destination=offer&&flagged?gameDestination(offer.bookKey,offer.gameUrl):null;
@@ -123,24 +124,24 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
         const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={[styles.card,flagged&&styles.findingCard]}>
           <View style={styles.topline}>
-            <Text style={[styles.tag,flagged&&styles.tagGood]}>{`JUJU’S CALL · ${call.label.toUpperCase()}`}</Text>
+            <Text style={styles.tag}>{`MATCHUP TAKE · ${verdict.label.toUpperCase()}`}</Text>
             <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
           </View>
           <Matchup away={q.away} home={q.home}/>
+          <Text style={styles.finding}>{verdict.reason}</Text>
           {call.offer&&offer&&<View style={styles.lead}
-            accessibilityLabel={`${flagged?'Offer to review':'Current offer, not a pick'}: ${call.offer} at ${call.price} on ${call.book}`}>
+            accessibilityLabel={`${flagged?'Better number, not a pick':'Current offer, not a pick'}: ${call.offer} at ${call.price} on ${call.book}`}>
             <View style={styles.fill}>
-              <Text style={styles.offerLabel}>{flagged?'OFFER TO REVIEW':'CURRENT QUOTE · NOT A PICK'}</Text>
+              <Text style={styles.offerLabel}>{flagged?'BETTER NUMBER · NOT A PICK':'CURRENT QUOTE · NOT A PICK'}</Text>
               <Text style={styles.quoteName}>{call.offer}</Text>
               <Text style={styles.quoteMeta}>{call.book} · checked {date(offer.providerUpdatedAt)}</Text>
             </View>
             <Text style={styles.quotePrice}>{call.price}</Text>
           </View>}
           <View style={styles.reason}>
-            <Text style={styles.finding}><Text style={styles.strong}>{flagged?'Why this offer  ':call.status==='watch'?'Why wait  ':call.status==='pass'?'Why pass  ':''}</Text>{call.reason}</Text>
-            {!!call.limit&&<Text style={styles.body}><Text style={styles.strong}>Pass if  </Text>{call.limit}</Text>}
+            <Text style={styles.finding}><Text style={styles.strong}>{flagged?'Price comparison  ':call.status==='watch'?'Market movement  ':''}</Text>{call.reason}</Text>
+            {!!call.limit&&<Text style={styles.body}><Text style={styles.strong}>Price comparison expires if  </Text>{call.limit}</Text>}
             {!!proof&&(flagged||call.status==='watch')&&<Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>Context  </Text>{proof}</Text>}
-            {flagged&&<Text style={styles.caption}>Better than the other offers we checked. Not a prediction.</Text>}
           </View>
           <View style={styles.actions}>
             <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary} accessibilityLabel={expanded?'Hide research':'View research case'}

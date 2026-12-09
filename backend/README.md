@@ -182,3 +182,9 @@ distinguishes sourced, unverified or not applicable and links available source
 records. Exact-number market estimates remain market comparisons, not a
 calibrated win forecast. Context confidence gives partial credit for the
 verified relevant categories rather than treating one note as complete research.
+
+### NFL spread research (offline only)
+
+Run `python -m backend.spread_replay /path/to/games.csv` with the [nflverse schedule archive](https://github.com/nflverse/nfldata/blob/master/data/games.csv). The report compares the margin-adjusted closing market to a simple challenger that adds recent score margins and rest. It ignores whole-point lines, rejects bad price pairs, and uses prior scores only. The 2022–2025 holdout is separate from training; metrics are lower-is-better.
+
+First run: 617 held-out games. The challenger underperformed the closing market (Brier 0.25017 vs 0.24950; log loss 0.69348 vs 0.69215) and remains offline. Archive SHA-256: `088c89615544391e4f17a9904979f0f731fcdcc06697c17d8c6dd1239815b32c`. These were archived prices, not verified earlier quotes. Injury, weather and other news were not scored as predictive features. A future production forecast needs point-in-time evaluation against the market available at the decision, plus calibration and live shadow testing on unseen games. Better-number observations are not recommendations.

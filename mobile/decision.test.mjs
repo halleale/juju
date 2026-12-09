@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {briefingDecision} from './decision.ts';
+import {briefingDecision,matchupVerdict} from './decision.ts';
 const now=Date.parse('2026-12-09T00:01:00Z');
 const at='2026-12-09T00:00:45Z';
 const q={eventId:'x',bookKey:'draftkings',book:'DraftKings',selection:'Under',line:223.5,odds:-110,
   providerUpdatedAt:at,kickoff:'2026-12-09T00:40:00Z',status:'current',timestampScope:'market'};
 const h={eventId:'x',bookKey:'draftkings',selection:'Under',line:223.5,odds:-110,at,peers:[
   {book:'FanDuel',line:222.5,odds:-110,at},{book:'BetMGM',line:221.5,odds:-110,at}]};
-test('two better-number comparisons support a look, with exact offer and limits',()=>{
+test('two better-number comparisons support a price comparison, with exact offer and limits',()=>{
  const x=briefingDecision(q,h,undefined,true,'totals',now);
- assert.equal(x.label,'Worth a look');assert.equal(x.offer,'Under 223.5');assert.equal(x.price,'-110');
+ assert.equal(x.label,'Better number');assert.equal(x.offer,'Under 223.5');assert.equal(x.price,'-110');
  assert.match(x.reason,/FanDuel moved to 222.5 and BetMGM to 221.5/);
  assert.match(x.limit,/worse than -110/);
 });
@@ -32,4 +32,12 @@ test('totals compare over downward, spreads compare higher with signed numbers',
  const sq={...q,selection:'Bills',line:3.5}; const sh={...h,selection:'Bills',line:3.5,
   peers:[{...h.peers[0],line:2.5},{...h.peers[1],line:3}]};
  assert.equal(briefingDecision(sq,sh,undefined,true,'spreads',now).offer,'Bills +3.5');
+});
+
+test('all live markets abstain from a matchup pick, independently of price findings',()=>{
+ for(const league of ['nfl','nba','ncaab']) for(const market of ['spreads','totals']) {
+  assert.equal(matchupVerdict(league,market).label,'No pick');
+ }
+ assert.equal(briefingDecision(q,h,undefined,true,'totals',now).label,'Better number');
+ assert.match(matchupVerdict('nfl','spreads').reason,/testing/);
 });

@@ -7,6 +7,7 @@ import {type,ui} from './visual';
 import {compareBenchmark,researchCoverage} from './researchDesk';
 import type {AngleKind} from './researchDesk';
 import {friendlyContext} from './matchup';
+import {matchupVerdict} from './decision';
 
 type Tick={line:number;odds:number;at:string};
 type Offer=Tick&{book:string;bookKey:string;selection:string;history:Tick[];lag:(Tick&{book:string})[];
@@ -72,23 +73,25 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
   const open=(url:string)=>{if(safe(url))void Linking.openURL(url).catch(()=>setLinkError(true));};
   return <View style={s.box}>
     <Text accessibilityRole="header" style={s.title}>The research case</Text>
+    <Text style={s.strong}>Matchup take: no pick</Text>
+    <Text style={s.text}>{matchupVerdict(league,market).reason}</Text>
+    {!!lineupGap&&<Text style={s.text}>Lineup uncertainty: {lineupGap.detail}. Juju hasn’t measured the player’s impact on this line.</Text>}
     {!offer?<Text style={s.text}>No exact offer is current enough to assess.</Text>:<>
       <View style={s.signal}>
         <Text style={s.strong}>{offer.selection} {of(offer)} · {offer.book}</Text>
-        <Text style={s.text}>{lag.length>=2?'Worth a look at this number.':'No verified better-number call at this price.'}</Text>
+        <Text style={s.text}>{lag.length>=2?'Better number than the books tracked. Not a side recommendation.':'No verified price advantage at this number.'}</Text>
         {offer===preferred&&confidence!==undefined&&<Text style={s.text}>Evidence confidence {confidence}/100. Measures the quality of this case, not the chance of winning.</Text>}
       </View>
       <View style={s.section}>
-        <Text style={s.strong}>Case for this side</Text>
+        <Text style={s.strong}>What the market did</Text>
         {lag.length>=2?<Text style={s.text}>{lag.map(p=>`${p.book} moved to ${of(p)} at ${time(p.at)}`).join('; ')}. {offer.book} kept the better number without a worse payout.</Text>:
           <Text style={s.text}>No verified advantage versus two moving books. A move alone isn’t a reason to take the side.</Text>}
         <Text style={s.text}>Quote last verified {time(offer.at)} · The Odds API.</Text>
       </View>
       <View style={s.section}>
-        <Text style={s.strong}>Strongest reason to pass</Text>
+        <Text style={s.strong}>What the price tells us</Text>
         <Text style={s.text}>{benchmark?.summary}</Text>
-        {!!lineupGap&&<Text style={s.text}>Another uncertainty: {lineupGap.detail}. Juju hasn’t measured the player’s impact on this line.</Text>}
-        {lag.length>=2&&<Text style={s.text}>Pass if the book worsens the number or price. The case is about this offer, not the matchup at any price.</Text>}
+        {lag.length>=2&&<Text style={s.text}>This comparison expires if the book worsens the number or price.</Text>}
       </View>
       <View style={s.section}>
         <Text style={s.strong}>What about the other side?</Text>
