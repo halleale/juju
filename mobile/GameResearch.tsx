@@ -164,7 +164,7 @@ const s=StyleSheet.create({
  historyAt:{flex:1,fontFamily:type.family,color:ui.muted,fontSize:12},historyValue:{minWidth:50,textAlign:'right',fontFamily:type.family,color:ui.ink,fontSize:13,fontVariant:['tabular-nums']},
 
  box:{gap:13},
- text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'600',fontSize:14},
+ text:{fontFamily:type.family,color:ui.muted,fontSize:14,lineHeight:22},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'600',fontSize:14},
  options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:6,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
  on:{backgroundColor:ui.soft,borderColor:ui.weak},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
  section:{gap:6,borderTopWidth:1,borderColor:ui.stroke,paddingTop:10},angleHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},
