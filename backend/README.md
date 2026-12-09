@@ -95,3 +95,14 @@ within ten seconds. Separately, freeze comparisons before kickoff and keep
 future slates untouched for an odds-only vs. evidence-enhanced evaluation when
 a scoring model exists. Report coverage, uncertainty, and calibration; one
 window validates the workflow, not a betting edge.
+
+### Basketball research (manual beta)
+Run `python -m backend.cli briefing --league nba` or
+`python -m backend.cli briefing --league ncaab` for a shared US pregame spreads
+snapshot. Both use the existing shared daily and monthly credit caps. These
+are manual-only; NFL's scheduled kickoff collector is unchanged. The app
+reads `/v1/slate?league=nba&market=spreads` or
+`/v1/slate?league=ncaab&market=spreads` without calling the provider. Each league
+has independent snapshots; the same movement rules are preliminary, and NFL
+key margins and NFL injury context are not used for basketball. See the
+[multisport pilot plan](../mobile/MULTISPORT_PILOT.md).

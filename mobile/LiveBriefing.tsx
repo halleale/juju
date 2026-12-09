@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {AppState,Linking,Pressable,StyleSheet,Text,View} from 'react-native';
 import type {Book} from './briefing';
 import {decodeSlate,endpoint,freshness,groupMatchups} from './liveSlate';
-import type {ProviderSlate,QuoteStatus} from './liveSlate';
+import type {LiveLeague,ProviderSlate,QuoteStatus} from './liveSlate';
 import {oddsLabel} from './odds';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
@@ -14,7 +14,19 @@ const line=(n:number)=>n>0?'+'+n:String(n);
 const keyMargins=(a:number,b:number)=>[3,7].filter(n=>[n,-n].some(x=>Math.min(a,b)<=x&&x<=Math.max(a,b)));
 type LoadState={kind:'loading'|'idle'|'error';data:null}|{kind:'ready';data:ProviderSlate};
 
+const leagues:Record<LiveLeague,string>={nfl:'NFL',nba:'NBA',ncaab:'Men’s college'};
 export default function LiveBriefing({selected,onPreferences}:{selected:Book[];onPreferences:()=>void}){
+  const [league,setLeague]=useState<LiveLeague>('nfl');
+  return <>
+    <View style={styles.headingRow}>{(Object.keys(leagues) as LiveLeague[]).map(id=>
+      <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
+        style={[styles.button,styles.league,league===id&&styles.leagueSelected]} onPress={()=>setLeague(id)}>
+        <Text style={[styles.buttonText,league===id&&styles.leagueSelectedText]}>{leagues[id]}</Text>
+      </Pressable>)}</View>
+    <LeagueBriefing key={league} league={league} selected={selected} onPreferences={onPreferences}/>
+  </>;
+}
+function LeagueBriefing({league,selected,onPreferences}:{league:LiveLeague;selected:Book[];onPreferences:()=>void}){
   const [state,setState]=useState<LoadState>({kind:researchOrigin?'loading':'idle',data:null});
   const [now,setNow]=useState(Date.now);
   const [includeOther,setIncludeOther]=useState(false);
@@ -30,9 +42,9 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
     setState(prev=>prev.kind==='ready'?prev:{kind:'loading',data:null});
     const timeout=setTimeout(()=>{request.abort();if(controller.current===request)setState({kind:'error',data:null});},8000);
     try{
-      const response=await fetch(endpoint(researchOrigin),{signal:request.signal,headers:{Accept:'application/json'}});
+      const response=await fetch(endpoint(researchOrigin,league),{signal:request.signal,headers:{Accept:'application/json'}});
       if(!response.ok)throw new Error('Backend unavailable');
-      const data=decodeSlate(await response.json());
+      const data=decodeSlate(await response.json(),league);
       if(controller.current===request&&!request.signal.aborted){
         setNow(Date.now());
         setState({kind:'ready',data});
@@ -40,7 +52,7 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
     }catch{
       if(controller.current===request&&!request.signal.aborted)setState({kind:'error',data:null});
     }finally{clearTimeout(timeout);if(controller.current===request)controller.current=null;}
-  },[]);
+  },[league]);
   useEffect(()=>{
     const first=setTimeout(()=>void refresh(),0);
     const timer=setInterval(()=>setNow(Date.now()),15000);
@@ -56,7 +68,7 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
   const display=showAll?matches:matches.slice(0,5);
   return <View style={styles.wrap}>
     <View style={styles.headingRow}><View style={styles.fill}>
-      <Text style={styles.kicker}>NFL  /  PREGAME SPREADS</Text>
+      <Text style={styles.kicker}>{leagues[league].toUpperCase()}  /  PREGAME SPREADS</Text>
       <Text accessibilityRole="header" style={styles.title}>Juju briefing</Text>
     </View>{researchOrigin&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>void refresh()}><Text style={styles.buttonText}>Refresh</Text></Pressable>}</View>
     <View style={styles.headingRow}>
@@ -84,15 +96,15 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
             <View style={styles.fill}><Text style={styles.book}>{offer.selection} {line(offer.line)}</Text><Text style={styles.body}>{offer.book} · {date(offer.providerUpdatedAt)}</Text></View>
             <Text style={styles.price}>{oddsLabel(offer.odds)}</Text>
           </View>}
-          {move&&<Text style={styles.body}>{injury?.entries.length?
+          {move&&<Text style={styles.body}>{league!=='nfl'?'Market movement only. Basketball injury context is not connected yet.':injury?.entries.length?
             `NFL report: ${injury.entries[0].player} listed ${injury.entries[0].status.toLowerCase()}. Cause of the move unverified.`:
             injury?'NFL report checked; no listed game designation found. Cause unverified.':'Current NFL injury context unverified. Cause of the move unknown.'}</Text>}
           <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.button}
             onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}><Text style={styles.buttonText}>{expanded?'Hide details':'Evidence & exact prices'}</Text></Pressable>
           {expanded&&<View style={styles.wrap}>
             {move&&<Text style={styles.body}>The Odds API · {line(move.fromLine)} ({oddsLabel(move.fromOdds)}) at {date(move.fromUpdatedAt)} → {line(move.toLine)} ({oddsLabel(move.toOdds)}) at {date(move.toUpdatedAt)}. A price change, loss of freshness, or a new exact spread changes this comparison.</Text>}
-            {move?.keyNumber&&<Text style={styles.body}>Why the exact number matters: a {keyMargins(move.fromLine,move.toLine).join(' or ')}-point margin can settle these spreads differently.</Text>}
-            {injury&&<View style={styles.wrap}>
+            {league==='nfl'&&move?.keyNumber&&<Text style={styles.body}>Why the exact number matters: a {keyMargins(move.fromLine,move.toLine).join(' or ')}-point margin can settle these spreads differently.</Text>}
+            {league==='nfl'&&injury&&<View style={styles.wrap}>
               <Pressable accessibilityRole="link" style={styles.button} onPress={()=>{void Linking.openURL('https://www.nfl.com/injuries/').catch(()=>setLinkError(true));}}>
                 <Text style={styles.buttonText}>Official NFL injury report</Text>
               </Pressable>
@@ -113,10 +125,12 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
       {matches.length>5&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>setShowAll(v=>!v)}><Text style={styles.buttonText}>{showAll?'Show fewer games':`Show all ${matches.length} games`}</Text></Pressable>}
       {!!olderCount&&<Pressable accessibilityRole="button" accessibilityState={{expanded:includeOther}} style={styles.button} onPress={()=>{setIncludeOther(v=>!v);setShowAll(false);}}><Text style={styles.buttonText}>{includeOther?'Hide older or unverified quotes':`Show ${olderCount} older or unverified quotes`}</Text></Pressable>}
     </View>}
+    {league!=='nfl'&&<Text style={styles.body}>Basketball beta · manual scans only.</Text>}
     <Text style={styles.body}>Pregame research, not picks. Refresh checks the saved scan and doesn’t spend provider credits.</Text>
   </View>;
 }
 const styles=StyleSheet.create({
+ league:{flex:1,alignItems:'center',paddingHorizontal:4},leagueSelected:{backgroundColor:'#10367E',borderColor:'#10367E'},leagueSelectedText:{color:'#FFFFFF'},
  wrap:{gap:10},fill:{flex:1,minWidth:0},headingRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  kicker:{color:'#355787',fontSize:11,fontWeight:'800'},title:{color:'#102340',fontSize:30,fontWeight:'900',letterSpacing:-.9},
  subtitle:{color:'#102340',fontSize:17,fontWeight:'800'},body:{fontSize:13,lineHeight:19,color:'#415675'},

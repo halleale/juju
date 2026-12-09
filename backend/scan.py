@@ -3,16 +3,16 @@ import fcntl
 import time
 from datetime import timedelta
 
-from .briefing import TARGET, build_findings, publish_briefing
+from .briefing import build_findings, publish_briefing
 from .injuries import InjuryReader
 from .providers import timestamp
 
 MINUTES = [*range(75, 19, -5), *range(15, 0, -1)]
 
 
-def scan(client, injuries, event_id=None, kickoff=None):
-    prior = client.store.latest('odds', TARGET)
-    snapshot = client.odds('nfl', 'spreads')
+def scan(client, injuries, event_id=None, kickoff=None, league='nfl'):
+    prior = client.store.latest('odds', f'{league}:spreads')
+    snapshot = client.odds(league, 'spreads')
     if prior and prior['snapshotId'] == snapshot['snapshotId']:
         return None
     if kickoff is not None:
@@ -20,19 +20,21 @@ def scan(client, injuries, event_id=None, kickoff=None):
         if seen and any(timestamp(q['kickoff']) != kickoff for q in seen):
             raise ValueError('Provider kickoff changed; window stopped.')
     candidates = {
-        row['eventId'] for row in build_findings(snapshot, prior, {})
+        row['eventId'] for row in build_findings(snapshot, prior, {}, league)
         if row['state'] == 'change' and (event_id is None or row['eventId'] == event_id)
     }
     checks = {}
     for q in snapshot['data']['quotes']:
         event = q['eventId']
-        if event in candidates and event not in checks and client.clock() < timestamp(q['kickoff']):
+        if league == 'nfl' and event in candidates and event not in checks and client.clock() < timestamp(q['kickoff']):
             checks[event] = injuries.check(q)
-    publish_briefing(client.store, snapshot, prior, checks, client.clock(), event_id)
+    publish_briefing(client.store, snapshot, prior, checks, client.clock(), event_id, league)
     return snapshot
 
 
-def collect(client, event_id=None, kickoff=None, sleep=time.sleep):
+def collect(client, event_id=None, kickoff=None, sleep=time.sleep, league='nfl'):
+    if league not in ('nfl', 'nba', 'ncaab') or (league != 'nfl' and kickoff is not None):
+        raise ValueError('Use one manual spreads scan for basketball. Scheduled windows are NFL-only.')
     """No catch-up calls, no retries, no polling at/after kickoff."""
     with open(client.store.path + '.briefing.lock', 'a', encoding='utf-8') as lock:
         try:
@@ -41,7 +43,7 @@ def collect(client, event_id=None, kickoff=None, sleep=time.sleep):
             raise ValueError('Another briefing collector is already running.') from None
         injuries = InjuryReader(client.clock)
         if kickoff is None:
-            return int(scan(client, injuries) is not None)
+            return int(scan(client, injuries, league=league) is not None)
         now = client.clock()
         if not event_id or not timedelta(0) < kickoff - now <= timedelta(minutes=77):
             raise ValueError('Start the window no earlier than 77 minutes before the verified kickoff.')
@@ -56,5 +58,5 @@ def collect(client, event_id=None, kickoff=None, sleep=time.sleep):
             if (client.clock() - due).total_seconds() > 15:
                 continue
             # Propagate quota or upstream errors; do not retry.
-            count += scan(client, injuries, event_id, kickoff) is not None
+            count += scan(client, injuries, event_id, kickoff, league) is not None
         return count

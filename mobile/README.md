@@ -21,8 +21,12 @@ This version ranks simulated pregame candidates by market-implied expected retur
 
 The research case demonstrates an evidence order: line movement and injuries drive the replay decision; splits, weather and historical analogues add context and carry explicit limitations. Each simulated observation displays its source and time. This replay uses sample data and does not train a model.
 
-## Live research (NFL pregame spreads only)
+## Live research (pregame spreads)
 
 Start the existing FastAPI service with a server-side key and run the guarded briefing collector as described in [backend setup](../backend/README.md). Set `EXPO_PUBLIC_RESEARCH_API_URL` to the service's non-secret origin before starting Expo. On an iPhone this needs a reachable private development server; never embed the provider key in the app. Without a backend origin, Live research explains the gap and Demo replay remains explicitly separate.
 
 One card per matchup leads with a verified move when available, the exact number and price, and official NFL game status if the report matches. Evidence expands to show both timestamps and the exact offers by side and spread. Quotes without fresh market timestamps are hidden by default. The live screen refreshes the existing snapshot while open, not the provider. Live research never falls back to demo data. Switch to the sample replay in Preferences. No live picks, validated edge, weather, or notifications are enabled.
+
+Use the league selector to switch between NFL, NBA, and men's college
+basketball. Basketball uses manual pregame spread snapshots, without the NFL's
+injury summaries or key-margin callouts. See [the rollout and research plan](MULTISPORT_PILOT.md).

@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .briefing import TARGET, public_findings
+from .briefing import public_findings
 from .providers import quote_status
 from .store import Store, utcnow
 
@@ -25,14 +25,14 @@ def health():
 def providers():
     db = store()
     return {'monthlyBudgetUsd': 100, 'billingEnforced': False, 'recommendationsEnabled': False, 'providers': [
-        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf'], 'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), 'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), **db.usage('odds', utcnow())},
+        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf', 'nba', 'ncaab'], 'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), 'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), **db.usage('odds', utcnow())},
         {'id': 'cfbd', 'name': 'CollegeFootballData', 'configured': bool(os.getenv('CFBD_API_KEY')), 'leagues': ['ncaaf'], 'dailyLimit': int(os.getenv('CFBD_DAILY_REQUEST_LIMIT', '10')), 'monthlyLimit': int(os.getenv('CFBD_MONTHLY_REQUEST_LIMIT', '50')), **db.usage('cfbd', utcnow())},
         {'id': 'nflverse', 'name': 'nflverse schedules/results', 'configured': True, 'leagues': ['nfl'], 'dailyLimit': 1, 'monthlyLimit': 31, **db.usage('nflverse', utcnow())},
     ]}
 
 
 @app.get('/v1/slate')
-def slate(league: Literal['nfl', 'ncaaf'] = 'nfl', market: Literal['all', 'spreads'] = 'all'):
+def slate(league: Literal['nfl', 'ncaaf', 'nba', 'ncaab'] = 'nfl', market: Literal['all', 'spreads'] = 'all'):
     target = league if market == 'all' else f'{league}:spreads'
     db = store()
     snapshot = db.latest('odds', target)
@@ -40,7 +40,7 @@ def slate(league: Literal['nfl', 'ncaaf'] = 'nfl', market: Literal['all', 'sprea
         return {'league': league, 'status': 'unavailable', 'quotes': [], 'recommendationsEnabled': False, 'message': 'No provider snapshot has been collected. No sample quotes are substituted.'}
     now = utcnow()
     quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == 'Spread']
-    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'findings': public_findings(db, snapshot, now) if target == TARGET else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
+    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'findings': public_findings(db, snapshot, now) if market == 'spreads' else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
 
 
 @app.get('/v1/research')

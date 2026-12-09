@@ -65,3 +65,11 @@ test('invalid, future or nonmatching evidence is not promoted',()=>{
   const future=decodeSlate({...response,findings:[{...f,injuries:{...f.injuries,checkedAt:'2026-12-08T16:30:00Z'}}]});
   assert.equal(groupMatchups(future,['draftkings'],now,false)[0].injury,null);
 });
+test('basketball uses dedicated read-only slates and rejects other leagues',()=>{
+  for(const league of ['nba','ncaab']){
+    const payload={...response,league,quotes:[{...q,league},q]};
+    assert.equal(decodeSlate(payload,league).quotes.length,1);
+    assert.throws(()=>decodeSlate(payload,'nfl'));
+    assert.equal(endpoint('https://beta.example.org',league),`https://beta.example.org/v1/slate?league=${league}&market=spreads`);
+  }
+});

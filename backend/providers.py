@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 
 from .store import BudgetExceeded, Store, utcnow
 
-SPORTS = {'nfl': 'americanfootball_nfl', 'ncaaf': 'americanfootball_ncaaf'}
+SPORTS = {'nfl': 'americanfootball_nfl', 'ncaaf': 'americanfootball_ncaaf',
+          'nba': 'basketball_nba', 'ncaab': 'basketball_ncaab'}
 MARKETS = {'h2h': 'Moneyline', 'spreads': 'Spread', 'totals': 'Total'}
 BOOKS = {'draftkings', 'fanduel', 'betmgm'}
 

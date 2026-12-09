@@ -25,7 +25,7 @@ def break_even(odds):
     return -odds / (100 - odds) if odds < 0 else 100 / (100 + odds)
 
 
-def build_findings(snapshot, prior, injury_checks):
+def build_findings(snapshot, prior, injury_checks, league='nfl'):
     at = timestamp(snapshot['ingestedAt'])
     old_at = timestamp(prior['ingestedAt']) if prior else None
     eligible = old_at is not None and timedelta(0) < at - old_at <= MAX_GAP
@@ -53,7 +53,7 @@ def build_findings(snapshot, prior, injury_checks):
         kind = 'spread' if delta >= .5 else 'price' if delta == 0 and price_delta >= .02 else None
         if kind:
             enters_or_clears_key = any(min(q['line'], before['line']) <= n <= max(q['line'], before['line'])
-                                       for n in (-7, -3, 3, 7)) and kind == 'spread'
+                                       for n in (-7, -3, 3, 7)) and kind == 'spread' and league == 'nfl'
             moves[q['eventId']].append({
                 'kind': kind, 'eventId': q['eventId'], 'selection': q['selection'],
                 'bookKey': q['bookKey'], 'fromLine': before['line'], 'toLine': q['line'],
@@ -77,11 +77,11 @@ def build_findings(snapshot, prior, injury_checks):
     return results
 
 
-def publish_briefing(db, snapshot, prior, injury_checks, published_at, event_id=None):
-    rows = [r for r in build_findings(snapshot, prior, injury_checks) if published_at < timestamp(r['kickoff'])]
+def publish_briefing(db, snapshot, prior, injury_checks, published_at, event_id=None, league='nfl'):
+    rows = [r for r in build_findings(snapshot, prior, injury_checks, league) if published_at < timestamp(r['kickoff'])]
     if event_id is not None:
         rows = [row for row in rows if row['eventId'] == event_id]
-    db.save_briefing(snapshot, prior, RULESET, rows, published_at)
+    db.save_briefing(snapshot, prior, RULESET if league == 'nfl' else f'{league}_spread_movement_v1', rows, published_at)
 
 
 def public_findings(db, snapshot, now):
