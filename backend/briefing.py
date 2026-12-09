@@ -15,7 +15,8 @@ def active_quotes(snapshot, now):
         return {}
     buckets = defaultdict(list)
     for q in snapshot['data']['quotes']:
-        if q['selection'] in (q['home'], q['away']) and quote_status(q, now) == 'current':
+        if (q['market'] == 'Spread' and q['selection'] in (q['home'], q['away']) or
+                q['market'] == 'Total' and q['selection'] in ('Over', 'Under')) and quote_status(q, now) == 'current':
             buckets[q['eventId'], q['bookKey'], q['selection']].append(q)
     # Ambiguous duplicates/alternate lines cannot be treated as a main-line move.
     return {key: rows[0] for key, rows in buckets.items() if len(rows) == 1}
@@ -53,7 +54,7 @@ def build_findings(snapshot, prior, injury_checks, league='nfl'):
         kind = 'spread' if delta >= .5 else 'price' if delta == 0 and price_delta >= .02 else None
         if kind:
             enters_or_clears_key = any(min(q['line'], before['line']) <= n <= max(q['line'], before['line'])
-                                       for n in (-7, -3, 3, 7)) and kind == 'spread' and league == 'nfl'
+                                       for n in (-7, -3, 3, 7)) and kind == 'spread' and league == 'nfl' and q['market'] == 'Spread'
             moves[q['eventId']].append({
                 'kind': kind, 'eventId': q['eventId'], 'selection': q['selection'],
                 'bookKey': q['bookKey'], 'fromLine': before['line'], 'toLine': q['line'],
@@ -77,11 +78,11 @@ def build_findings(snapshot, prior, injury_checks, league='nfl'):
     return results
 
 
-def publish_briefing(db, snapshot, prior, injury_checks, published_at, event_id=None, league='nfl'):
+def publish_briefing(db, snapshot, prior, injury_checks, published_at, event_id=None, league='nfl', market='spreads'):
     rows = [r for r in build_findings(snapshot, prior, injury_checks, league) if published_at < timestamp(r['kickoff'])]
     if event_id is not None:
         rows = [row for row in rows if row['eventId'] == event_id]
-    db.save_briefing(snapshot, prior, RULESET if league == 'nfl' else f'{league}_spread_movement_v1', rows, published_at)
+    db.save_briefing(snapshot, prior, RULESET if (league,market) == ('nfl','spreads') else f'{league}_{market}_movement_v1', rows, published_at)
 
 
 def public_findings(db, snapshot, now):

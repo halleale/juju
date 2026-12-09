@@ -30,3 +30,8 @@ One card per matchup leads with a verified move when available, the exact number
 Use the league selector to switch between NFL, NBA, and men's college
 basketball. Basketball uses manual pregame spread snapshots, without the NFL's
 injury summaries or key-margin callouts. See [the rollout and research plan](MULTISPORT_PILOT.md).
+
+NFL, NBA and men's college basketball each have separate **Spreads** and **Totals**
+views. Open **Evidence & exact prices** to see timestamped saved observations
+when available, an exact-number benchmark, and sourced situational context.
+Gaps are shown explicitly. Totals are collected manually in the private beta.

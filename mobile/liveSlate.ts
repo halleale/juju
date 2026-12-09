@@ -1,3 +1,4 @@
+export type LiveMarket='spreads'|'totals';
 export type LiveLeague='nfl'|'nba'|'ncaab';
 export type QuoteStatus='current'|'book_timestamp_only'|'stale'|'expired'|'unavailable';
 export type ProviderQuote={
@@ -9,25 +10,27 @@ export type Move={kind:'spread'|'price';eventId:string;selection:string;bookKey:
   fromOdds:number;toOdds:number;fromUpdatedAt:string;toUpdatedAt:string;keyNumber:boolean};
 export type Injuries={checkedAt:string;entries:{player:string;team:string;position:string;status:string}[]};
 export type Finding={eventId:string;state:'change'|'pass'|'insufficient';moves:Move[];injuries:Injuries|null};
-export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[]};
+export type Holdout={eventId:string;bookKey:string;selection:string;line:number;odds:number;at:string;
+  peers:{book:string;line:number;odds:number;at:string}[]};
+export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[];holdouts:Holdout[]};
 const statuses=['current','book_timestamp_only','stale','expired','unavailable'];
 const scopes=['market','book','unknown'];
 const markets=['draftkings','fanduel','betmgm'];
-export function decodeSlate(payload:unknown,league:LiveLeague='nfl'):ProviderSlate{
+export function decodeSlate(payload:unknown,league:LiveLeague='nfl',market:LiveMarket='spreads'):ProviderSlate{
   if(!payload||typeof payload!=='object') throw new Error('Invalid response');
   const root=payload as Record<string,unknown>;
   const status=root.status;
   if(root.league!==league||root.recommendationsEnabled!==false||!Array.isArray(root.quotes)||
-    (status!=='available'&&status!=='empty'&&status!=='unavailable')||(status==='available'&&root.marketScope!=='spreads')){
+    (status!=='available'&&status!=='empty'&&status!=='unavailable')||(status==='available'&&root.marketScope!==market)){
     throw new Error('Invalid research response');
   }
   const quotes:ProviderQuote[]=[];
   for(const value of status==='available'?root.quotes:[]){
     if(!value||typeof value!=='object')continue;
     const q=value as Record<string,unknown>;
-    if(q.market!=='Spread'||q.league!==league||q.period!=='full_game'||q.provider!=='The Odds API'||q.recommendationEnabled!==false||
+    if(q.market!==(market==='spreads'?'Spread':'Total')||q.league!==league||q.period!=='full_game'||q.provider!=='The Odds API'||q.recommendationEnabled!==false||
        typeof q.eventId!=='string'||!q.eventId||typeof q.home!=='string'||!q.home||typeof q.away!=='string'||!q.away||q.home===q.away||
-       typeof q.selection!=='string'||![q.home,q.away].includes(q.selection)||typeof q.kickoff!=='string'||!Number.isFinite(Date.parse(q.kickoff))||
+       typeof q.selection!=='string'||!(market==='spreads'?[q.home,q.away]:['Over','Under']).includes(q.selection)||typeof q.kickoff!=='string'||!Number.isFinite(Date.parse(q.kickoff))||
        typeof q.line!=='number'||!Number.isFinite(q.line)||typeof q.odds!=='number'||!Number.isInteger(q.odds)||Math.abs(q.odds)<100||
        typeof q.bookKey!=='string'||!markets.includes(q.bookKey)||typeof q.book!=='string'||!q.book||
        typeof q.status!=='string'||!statuses.includes(q.status)||typeof q.timestampScope!=='string'||!scopes.includes(q.timestampScope))continue;
@@ -35,7 +38,11 @@ export function decodeSlate(payload:unknown,league:LiveLeague='nfl'):ProviderSla
       bookKey:q.bookKey,book:q.book,status:q.status as QuoteStatus,timestampScope:q.timestampScope as ProviderQuote['timestampScope'],
       providerUpdatedAt:typeof q.providerUpdatedAt==='string'?q.providerUpdatedAt:null});
   }
-  return {status,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
+  const holdouts:Holdout[]=Array.isArray(root.holdouts)?root.holdouts.filter((o:unknown):o is Holdout=>
+    isObject(o)&&typeof o.eventId==='string'&&typeof o.bookKey==='string'&&markets.includes(o.bookKey)&&typeof o.selection==='string'&&
+    isLine(o.line)&&isOdds(o.odds)&&isTime(o.at)&&Array.isArray(o.peers)&&o.peers.length>=2&&o.peers.every((p:unknown)=>
+      isObject(p)&&typeof p.book==='string'&&isLine(p.line)&&isOdds(p.odds)&&isTime(p.at))):[];
+  return {status,holdouts,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
 }
 function isObject(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==='object';}
 function isTime(v:unknown):v is string{return typeof v==='string'&&Number.isFinite(Date.parse(v));}
@@ -105,19 +112,24 @@ export function groupMatchups(slate:ProviderSlate,selected:string[],now:number,i
     const move=signal?.state==='change'?signal.moves.find(m=>offers.some(q=>
       q.selection===m.selection&&q.bookKey===m.bookKey&&q.line===m.toLine&&q.odds===m.toOdds&&
       q.providerUpdatedAt===m.toUpdatedAt&&freshness(q,now)==='current')):undefined;
-    const offer=move?offers.find(q=>q.selection===move.selection&&q.bookKey===move.bookKey&&q.line===move.toLine):
+    const kick=Date.parse(groups[0].rows[0].kickoff);
+    const fresh=(at:string)=>now-Date.parse(at)<=(kick-now<=3600_000?120_000:300_000)&&Date.parse(at)<=now;
+    const holdout=slate.holdouts.find(h=>h.eventId===id&&h.peers.every(p=>fresh(p.at))&&offers.some(q=>
+      q.bookKey===h.bookKey&&q.selection===h.selection&&q.line===h.line&&q.odds===h.odds&&q.providerUpdatedAt===h.at&&freshness(q,now)==='current'));
+    const offer=holdout?offers.find(q=>q.bookKey===holdout.bookKey&&q.selection===holdout.selection&&q.line===holdout.line):
+      move?offers.find(q=>q.selection===move.selection&&q.bookKey===move.bookKey&&q.line===move.toLine):
       offers.find(q=>freshness(q,now)==='current');
     const check=move?signal?.injuries:null;
     const checked=check?Date.parse(check.checkedAt):NaN;
     const injury=check&&checked<=now&&now-checked<=900_000?check:null;
     const pass=Boolean(offer&&signal?.state==='pass'&&selected.length===markets.length);
-    return {id,groups,move,offer,injury,pass,kickoff:groups[0].rows[0].kickoff};
-  }).sort((a,b)=>Number(!!b.move)-Number(!!a.move)||Number(!!b.offer)-Number(!!a.offer)||
+    return {id,groups,move,holdout,offer,injury,pass,kickoff:groups[0].rows[0].kickoff};
+  }).sort((a,b)=>Number(!!b.holdout)-Number(!!a.holdout)||Number(!!b.move)-Number(!!a.move)||Number(!!b.offer)-Number(!!a.offer)||
     Date.parse(a.kickoff)-Date.parse(b.kickoff));
 }
-export function endpoint(base:string,league:LiveLeague='nfl'){
+export function endpoint(base:string,league:LiveLeague='nfl',market:LiveMarket='spreads'){
   const url=new URL(base);
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||
      (url.pathname!=='/'&&url.pathname!=='')) throw new Error('Invalid backend origin');
-  return new URL(`/v1/slate?league=${league}&market=spreads`,url.origin).toString();
+  return new URL(`/v1/slate?league=${league}&market=${market}`,url.origin).toString();
 }

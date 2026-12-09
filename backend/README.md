@@ -106,3 +106,46 @@ reads `/v1/slate?league=nba&market=spreads` or
 has independent snapshots; the same movement rules are preliminary, and NFL
 key margins and NFL injury context are not used for basketball. See the
 [multisport pilot plan](../mobile/MULTISPORT_PILOT.md).
+
+### Evidence briefing: NFL, NBA and men's college basketball
+
+- Collect individually with `python -m backend.cli briefing --league nba --market totals`
+  (or `nfl` / `ncaab`, `spreads` / `totals`). Each is separately cached and
+  uses the existing shared credit caps. No new automatic jobs; the existing
+  scheduled pilot stays NFL spreads only.
+- **Evidence & exact prices** opens saved game analysis without making a
+  provider call. It shows the same bookmaker/side over at most 40 snapshots
+  from the last 72 hours, not a claimed opening line. The app only flags
+  an observed holdout if two other current books previously had the same
+  number, both moved at least half a point away, and the remaining quote is
+  no worse on payout. Missing or stale inputs don't count as movement.
+- Market probability is a margin-adjusted comparison using at least two
+  other books with matched two-sided quotes at the identical half-point
+  number. Compare it with the exact offer's break-even rate. Do not interpret
+  it as a game model. Whole-line pushes are not modeled.
+- For reviewed evidence, run `python -m backend.cli context --league nba --event ID --file VERIFIED.json`.
+  The file is an array of records with `kind,url,observedAt,validThrough`. Add
+  `team,player,status` for `availability`; `homeHours,awayHours` for `rest`
+  (elapsed hours between scheduled starts); `site,venue` for `venue`; or
+  `team,market,book,ticketsPct,handlePct,rightsVerified:true` for permissioned
+  `splits`. Use real source timestamps and proper production-use rights;
+  no unverified or league-wide inference. Each file replaces the active
+  reviewed bundle and older bundles remain internal for review.
+- Optional NFL outdoor forecast:
+  `python -m backend.cli weather --league nfl --event ID --file VENUE.json`.
+  Config: exact `home,away,kickoff` from the odds snapshot, verified
+  `latitude,longitude,roof:outdoor|open,roofUrl`. Reads only NWS grid data
+  valid at kickoff; both sustained wind and gusts plus a separate venue
+  source are mandatory. A repeated check can compare saved gust forecasts.
+  No weather claim is shown when the venue or forecast is unknown.
+- NFL official injury checks remain available on flagged moves. NBA and NCAA
+  injury/schedule notes are reviewed imports in this version, not automatic
+  feeds. No commercial ratings or money-splits subscription is included.
+  Exposure, schedule, availability, and splits do not quantify causation
+  or imply a recommendation.
+
+For pilot evaluation, log candidates and passes at the quote actually
+observed, then compare market-only with one signal added at a time on unseen
+slates. Start with NBA rest differential, NFL venue wind at totals, and NCAA
+neutral site. Keep user usefulness and predictive accuracy separate. The
+backend remains private; no picks or bet placement.

@@ -72,6 +72,12 @@ class Store:
             row = db.execute('SELECT body FROM pregame_briefings WHERE snapshot_id=?', (snapshot_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def recent(self, provider, target, limit=40):
+        with self.connect() as db:
+            rows = db.execute('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?',
+                              (provider, target, limit)).fetchall()
+        return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
+
     def latest(self, provider, target=None):
         with self.connect() as db:
             row = db.execute('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1', (provider,)).fetchone() if target is None else db.execute('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT 1', (provider, target)).fetchone()

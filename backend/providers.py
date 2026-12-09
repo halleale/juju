@@ -102,10 +102,10 @@ class Providers:
     def odds(self, league, market='all'):
         if league not in SPORTS:
             raise ValueError('Unsupported league')
-        if market not in ('all', 'spreads'):
+        if market not in ('all', 'spreads', 'totals'):
             raise ValueError('Unsupported market scope')
-        target = league if market == 'all' else f'{league}:spreads'
-        markets = 'h2h,spreads,totals' if market == 'all' else 'spreads'
+        target = league if market == 'all' else f'{league}:{market}'
+        markets = 'h2h,spreads,totals' if market == 'all' else market
         credits = 3 if market == 'all' else 1
         previous = self.cached('odds', target, ttl=300 if market == 'all' else 60)
         if previous:
@@ -135,8 +135,8 @@ class Providers:
         except (ValueError, TypeError):
             raise ProviderError('Provider returned invalid JSON.') from None
         quotes = normalize_odds(raw, league, self.clock().isoformat())
-        if market == 'spreads':
-            quotes = [q for q in quotes if q['market'] == 'Spread']
+        if market != 'all':
+            quotes = [q for q in quotes if q['market'] == MARKETS[market]]
         data = {'quotes': quotes, 'marketScope': market, 'providerQuota': {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}}
         self.store.save('odds', target, data, self.clock())
         return self.store.latest('odds', target)

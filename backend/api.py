@@ -4,6 +4,7 @@ from typing import Literal
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .analysis import analysis, holdouts
 from .briefing import public_findings
 from .providers import quote_status
 from .store import Store, utcnow
@@ -32,18 +33,33 @@ def providers():
 
 
 @app.get('/v1/slate')
-def slate(league: Literal['nfl', 'ncaaf', 'nba', 'ncaab'] = 'nfl', market: Literal['all', 'spreads'] = 'all'):
-    target = league if market == 'all' else f'{league}:spreads'
+def slate(league: Literal['nfl', 'ncaaf', 'nba', 'ncaab'] = 'nfl', market: Literal['all', 'spreads', 'totals'] = 'all'):
+    target = league if market == 'all' else f'{league}:{market}'
     db = store()
-    snapshot = db.latest('odds', target)
+    snaps = db.recent('odds',target,limit=2)
+    snapshot = snaps[0] if snaps else None
     if not snapshot:
         return {'league': league, 'status': 'unavailable', 'quotes': [], 'recommendationsEnabled': False, 'message': 'No provider snapshot has been collected. No sample quotes are substituted.'}
     now = utcnow()
-    quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == 'Spread']
-    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'findings': public_findings(db, snapshot, now) if market == 'spreads' else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
+    quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == ('Spread' if market == 'spreads' else 'Total')]
+    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'holdouts': holdouts(snaps,now) if market!='all' else [], 'findings': public_findings(db, snapshot, now) if market != 'all' else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
 
 
 @app.get('/v1/research')
 def research(league: Literal['nfl', 'ncaaf'], year: int, week: int = 1):
     snapshot = store().latest('cfbd', f'{year}-{week}') if league == 'ncaaf' else store().latest('nflverse', str(year))
     return {'league': league, 'status': 'available' if snapshot else 'unavailable', 'snapshot': snapshot, 'historicalAvailabilityVerified': False, 'recommendationsEnabled': False}
+
+
+@app.get('/v1/game-analysis')
+def game_analysis(event: str, league: Literal['nfl', 'nba', 'ncaab'] = 'nfl',
+                  market: Literal['spreads', 'totals'] = 'spreads'):
+    db = store()
+    snapshots = db.recent('odds', f'{league}:{market}')
+    context = db.latest('verified-context', f'{league}:{event}')
+    candidate = next((q for q in snapshots[0]['data']['quotes'] if q['eventId']==event),None) if snapshots else None
+    entries = []
+    if context and candidate and [candidate['away'],candidate['home']]==context['data']['teams'] and candidate['kickoff']==context['data']['kickoff']:
+        entries = [row for row in context['data']['entries'] if row['market'] in (None,market)]
+    result = analysis(snapshots, event, utcnow(), entries)
+    return {'league': league, 'market':market, 'eventId':event, 'recommendationsEnabled':False, **result}

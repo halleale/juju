@@ -73,3 +73,11 @@ test('basketball uses dedicated read-only slates and rejects other leagues',()=>
     assert.equal(endpoint('https://beta.example.org',league),`https://beta.example.org/v1/slate?league=${league}&market=spreads`);
   }
 });
+test('totals validate as their own market and preserve the threshold',()=>{
+  const t={...q,market:'Total',selection:'Under',line:43.5};
+  const payload={...response,marketScope:'totals',quotes:[t,q]};
+  assert.equal(decodeSlate(payload,'nfl','totals').quotes[0].line,43.5);
+  assert.equal(decodeSlate(payload,'nfl','totals').quotes.length,1);
+  assert.throws(()=>decodeSlate(payload,'nfl','spreads'));
+  assert.equal(endpoint('https://beta.example.org','ncaab','totals'),'https://beta.example.org/v1/slate?league=ncaab&market=totals');
+});
