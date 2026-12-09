@@ -56,3 +56,9 @@ initials for unavailable or unconfigured marks. Team-logo assets are not shipped
 in this source repository. Only point `EXPO_PUBLIC_TEAM_MARKS_ORIGIN` to an
 approved HTTPS asset host when the rights to use the marks have been verified.
 The owner-only phone demo uses a separate six-team artwork pack.
+
+Each matchup starts with **Juju’s call**: Worth a look (a verified better number
+at no worse a price), Watch only (a move without a verified better offer),
+Pass for now, or No current call. A flagged offer shows side, line, book, price,
+the two comparison books, and when the comparison no longer applies. This is
+observed line-shopping evidence, not a win prediction or a validated edge.

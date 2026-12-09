@@ -10,6 +10,7 @@ import type {Watch} from './bettorFlow';
 import {type,ui} from './visual';
 import Matchup from './Matchup';
 import {friendlyContext} from './matchup';
+import {briefingDecision} from './decision';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
@@ -110,33 +111,34 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
        !findings?<View style={styles.empty}><Text style={styles.emptyTitle}>No new findings</Text><Text style={styles.body}>No verified material changes from your books on the latest scan.</Text></View>:null}
       {display.map(({id,groups,move,holdout,offer,injury,pass,context})=>{
         const q=groups[0].rows[0], expanded=open===id;
-        const watch=offer?watchFrom(offer,league,market):null;
+        const call=briefingDecision(offer,holdout,move,pass,market,now);
+        const flagged=call.status==='look';
+        const watch=offer&&(flagged||call.status==='watch')?watchFrom(offer,league,market):null;
         const watching=!!watch&&watches.some(w=>w.id===watch.id);
-        const destination=offer?gameDestination(offer.bookKey,offer.gameUrl):null;
+        const destination=offer&&flagged?gameDestination(offer.bookKey,offer.gameUrl):null;
         const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,!!context||!!injury?.entries.length):null;
         const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
-        return <View key={id} style={[styles.card,(holdout||move)&&styles.findingCard]}>
+        return <View key={id} style={[styles.card,flagged&&styles.findingCard]}>
           <View style={styles.topline}>
-            <Text style={[styles.tag,holdout&&styles.tagGood]}>{holdout?'BETTER NUMBER':move?'LINE MOVE':'MARKET CHECK'}</Text>
+            <Text style={[styles.tag,flagged&&styles.tagGood]}>{`JUJU’S CALL · ${call.label.toUpperCase()}`}</Text>
             <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
           </View>
           <Matchup away={q.away} home={q.home}/>
-          {offer&&<View style={[styles.lead,!(holdout||move)&&styles.leadPlain]}>
+          {call.offer&&offer&&<View style={styles.lead}
+            accessibilityLabel={`${flagged?'Offer to review':'Current offer, not a pick'}: ${call.offer} at ${call.price} on ${call.book}`}>
             <View style={styles.fill}>
-              <Text style={styles.quoteName}>{offer.selection} {fmt(offer.line)}</Text>
-              <Text style={styles.quoteMeta}>{offer.book} · {date(offer.providerUpdatedAt)}</Text>
+              <Text style={styles.offerLabel}>{flagged?'OFFER TO REVIEW':'CURRENT QUOTE · NOT A PICK'}</Text>
+              <Text style={styles.quoteName}>{call.offer}</Text>
+              <Text style={styles.quoteMeta}>{call.book} · checked {date(offer.providerUpdatedAt)}</Text>
             </View>
-            <Text style={styles.quotePrice}>{oddsLabel(offer.odds)}</Text>
+            <Text style={styles.quotePrice}>{call.price}</Text>
           </View>}
-          {holdout&&offer?<Text style={styles.finding}><Text style={styles.strong}>Others moved  </Text>{holdout.peers.map(p=>`${p.book} ${fmt(p.line)}`).join(' · ')}.</Text>:
-            move&&offer?<Text style={styles.finding}><Text style={styles.strong}>What moved  </Text>{move.selection} {move.kind==='spread'?
-            `${fmt(move.fromLine)} → ${fmt(move.toLine)} at ${groups.flatMap(g=>g.rows).find(r=>r.bookKey===move.bookKey)?.book??move.bookKey}.`:
-            `at ${fmt(move.toLine)}: ${oddsLabel(move.fromOdds)} → ${oddsLabel(move.toOdds)}.`}</Text>:
-            <Text style={styles.body}>{pass?'No material change in comparable quotes.':offer?'No verified move to highlight.':'No verified current price.'}</Text>}
-          {(holdout||move)&&offer&&<View style={styles.reason}>
-            <Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>{proof?'Context  ':'What we know  '}</Text>{proof?proof:'We can see the market moved, but not why.'}</Text>
-            <Text style={styles.body}><Text style={styles.strong}>Recheck if  </Text>{`${offer.book} moves the number, worsens the price, or the quote goes stale.`}</Text>
-          </View>}
+          <View style={styles.reason}>
+            <Text style={styles.finding}><Text style={styles.strong}>{flagged?'Why this offer  ':call.status==='watch'?'Why wait  ':call.status==='pass'?'Why pass  ':''}</Text>{call.reason}</Text>
+            {!!call.limit&&<Text style={styles.body}><Text style={styles.strong}>Pass if  </Text>{call.limit}</Text>}
+            {!!proof&&(flagged||call.status==='watch')&&<Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>Context  </Text>{proof}</Text>}
+            {flagged&&<Text style={styles.caption}>Better than the other offers we checked. Not a prediction.</Text>}
+          </View>
           <View style={styles.actions}>
             <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary} accessibilityLabel={expanded?'Hide evidence':'View evidence'}
               onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}>
@@ -205,7 +207,7 @@ const styles=StyleSheet.create({
  tag:{fontFamily:type.family,fontSize:10,lineHeight:14,letterSpacing:1.3,color:ui.muted,fontWeight:'800'},
  tagGood:{color:ui.green},finding:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},
  lead:{flexDirection:'row',alignItems:'center',gap:9,padding:11,backgroundColor:ui.soft,borderRadius:7},
- leadPlain:{backgroundColor:ui.soft},quoteName:{fontFamily:type.family,color:ui.ink,fontSize:17,fontWeight:'800',lineHeight:23,letterSpacing:-.3},
+ offerLabel:{fontFamily:type.family,color:ui.green,fontSize:9,fontWeight:'800',letterSpacing:.9,marginBottom:2},quoteName:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'800',lineHeight:23,letterSpacing:-.3},
  quoteMeta:{fontFamily:type.family,color:ui.muted,fontSize:11,marginTop:1},quotePrice:{fontFamily:type.family,color:ui.ink,fontSize:24,lineHeight:29,fontWeight:'700',fontVariant:['tabular-nums'],letterSpacing:-.7},
  reason:{gap:4},actions:{flexDirection:'row',alignItems:'stretch',gap:8,paddingTop:2},
  primary:{flex:1,minHeight:44,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:5,paddingHorizontal:11,borderRadius:6,backgroundColor:ui.white},
