@@ -1,6 +1,7 @@
 export const ui={
-  paper:'#FFFFFF', bg:'#F3F6FC', ink:'#11264A', muted:'#465977',
-  navy:'#102D63', navyDark:'#0D254F', blue:'#1054C0', blueLight:'#EAF2FF',
-  stroke:'#DCE5F2', soft:'#F7F9FD', green:'#0F674F', greenBg:'#E8F7F0',
-  amber:'#80510B', amberBg:'#FFF4DD', weak:'#A9BFE7',
+  paper:'#191A18', bg:'#111210', ink:'#F5F5F0', muted:'#B3B6AB',
+  navy:'#232623', navyDark:'#111210', blue:'#D8F1AA', blueLight:'#283126',
+  stroke:'#353830', soft:'#1F211E', green:'#D8F1AA', greenBg:'#273321',
+  amber:'#EFCE92', amberBg:'#322A1E', weak:'#9EA298',
+  inverse:'#191B16', white:'#F3F3EA', black:'#10110F',
 } as const;

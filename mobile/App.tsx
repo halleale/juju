@@ -12,7 +12,8 @@ import type {Profile,Watch} from './bettorFlow';
 import LiveBriefing,{researchOrigin} from './LiveBriefing';
 import {ui} from './visual';
 
-const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
+const c={bg:ui.bg,panel:ui.paper,panel2:ui.soft,border:ui.stroke,text:ui.ink,muted:ui.muted,mint:ui.green,green:ui.greenBg,
+ gold:ui.amber,amber:ui.amberBg,blue:ui.blue,dim:ui.muted,brand:ui.white,brandDeep:ui.ink,white:ui.white};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
 const signedPercent=(n:number)=>(n>0?'+':'')+percent(n);
 const spread=(n:number)=>n>0?'+'+n:String(n);
@@ -116,7 +117,7 @@ function Screen(){
       </View>}
     </View>;
   }
-  return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
+  return <SafeAreaView style={s.safe}><StatusBar barStyle="light-content"/>
     <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>PREGAME</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
       {tab==='Briefing'&&mode==='Live research'&&(profileReady?<LiveBriefing selected={selected}
@@ -161,19 +162,19 @@ function Screen(){
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}
 const s=StyleSheet.create({
- modeSelector:{flexDirection:'row',gap:2,backgroundColor:'#E4EBF5',borderRadius:8,padding:3,marginBottom:13},modeChoice:{flex:1,minHeight:43,justifyContent:'center',alignItems:'center',borderRadius:6},modeActive:{backgroundColor:c.panel},modeLabel:{color:c.muted,fontSize:13,fontWeight:'700'},modeActiveLabel:{color:c.brandDeep,fontWeight:'900'},
+ modeSelector:{flexDirection:'row',gap:2,backgroundColor:ui.soft,borderRadius:8,padding:3,marginBottom:13},modeChoice:{flex:1,minHeight:43,justifyContent:'center',alignItems:'center',borderRadius:6},modeActive:{backgroundColor:c.panel},modeLabel:{color:c.muted,fontSize:13,fontWeight:'700'},modeActiveLabel:{color:c.brandDeep,fontWeight:'900'},
  safe:{flex:1,backgroundColor:ui.bg},header:{backgroundColor:ui.navyDark},
  innerHeader:{width:'100%',maxWidth:920,alignSelf:'center',paddingHorizontal:18,paddingVertical:9,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  container:{width:'100%',maxWidth:920,alignSelf:'center',paddingTop:10,paddingBottom:19},
  row:{flexDirection:'row',alignItems:'center',gap:10,flexShrink:1},
  rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},flex:{flex:1,minWidth:0},
  wordmark:{color:c.white,fontSize:29,lineHeight:33,letterSpacing:-1.7,fontWeight:'900'},
- headerRule:{height:16,width:1,backgroundColor:'#6583BB',marginHorizontal:3},
- wordMeta:{color:'#C5D6F4',fontSize:10,fontWeight:'800',letterSpacing:1.15},
- headerBadge:{backgroundColor:'#243E6A',borderRadius:6,paddingHorizontal:7,paddingVertical:4},
- headerBadgeText:{fontSize:10,letterSpacing:.85,fontWeight:'800',color:'#F1F5FC'},
+ headerRule:{height:16,width:1,backgroundColor:ui.stroke,marginHorizontal:3},
+ wordMeta:{color:ui.muted,fontSize:10,fontWeight:'800',letterSpacing:1.15},
+ headerBadge:{backgroundColor:ui.soft,borderRadius:6,paddingHorizontal:7,paddingVertical:4},
+ headerBadgeText:{fontSize:10,letterSpacing:.85,fontWeight:'800',color:ui.ink},
  kickerRow:{flexDirection:'row',alignItems:'center',gap:9,marginBottom:7},
- leagueChip:{borderRadius:5,backgroundColor:'#E1EDFF',paddingHorizontal:7,paddingVertical:4},
+ leagueChip:{borderRadius:5,backgroundColor:ui.soft,paddingHorizontal:7,paddingVertical:4},
  leagueText:{fontSize:11,fontWeight:'900',letterSpacing:.75,color:c.blue},
  h1:{color:c.text,fontWeight:'900',letterSpacing:-1.1},
  heroText:{color:c.muted,fontSize:14,lineHeight:21,marginTop:5},
@@ -185,15 +186,15 @@ const s=StyleSheet.create({
  h2:{fontSize:22,lineHeight:28,fontWeight:'900',color:c.text,letterSpacing:-.5},
  sectionTop:{flexDirection:'row',alignItems:'center',gap:8,justifyContent:'space-between',marginBottom:4},
  card:{backgroundColor:c.panel,borderColor:c.border,borderWidth:1,borderRadius:15,padding:13,marginTop:8,gap:8},
- cardMint:{borderColor:'#8CB5EF',borderTopWidth:3,borderTopColor:c.brand},
+ cardMint:{borderColor:ui.stroke,borderTopWidth:3,borderTopColor:c.brand},
  body:{fontSize:14,color:c.muted,lineHeight:21},caption:{color:c.dim,fontSize:12,lineHeight:18},
- match:{color:c.text,fontWeight:'800',fontSize:15},team:{height:33,minWidth:35,borderRadius:6,alignItems:'center',justifyContent:'center',backgroundColor:'#E6EFFE'},
+ match:{color:c.text,fontWeight:'800',fontSize:15},team:{height:33,minWidth:35,borderRadius:6,alignItems:'center',justifyContent:'center',backgroundColor:ui.blueLight},
  teamText:{color:c.brandDeep,fontSize:10,fontWeight:'900'},
  marketRow:{flexDirection:'row',alignItems:'stretch',gap:7,marginVertical:2},
  betCell:{flex:1.35,minWidth:0,backgroundColor:c.bg,borderRadius:6,justifyContent:'center',padding:9,gap:3},
- offerCell:{flex:.9,minWidth:76,backgroundColor:'#E7F0FF',borderColor:'#BDD5FC',borderWidth:1,borderRadius:6,justifyContent:'center',padding:8,gap:2},
+ offerCell:{flex:.9,minWidth:76,backgroundColor:ui.soft,borderColor:ui.stroke,borderWidth:1,borderRadius:6,justifyContent:'center',padding:8,gap:2},
  edgeCell:{flex:.72,minWidth:67,borderLeftWidth:1,borderColor:c.border,justifyContent:'center',paddingLeft:8,gap:3},
- offerLabel:{color:'#224778',fontSize:11,fontWeight:'700'},
+ offerLabel:{color:ui.muted,fontSize:11,fontWeight:'700'},
  offerNumber:{color:c.blue,fontSize:22,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.6},
  price:{color:c.text,fontSize:17,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.25},
  edgeValue:{fontSize:22,fontWeight:'900',fontVariant:['tabular-nums'],letterSpacing:-.55},
@@ -203,27 +204,27 @@ const s=StyleSheet.create({
  pill:{flexDirection:'row',alignItems:'center',paddingHorizontal:7,paddingVertical:4,borderRadius:5,backgroundColor:c.panel2,gap:4,alignSelf:'flex-start'},
  pillGreen:{backgroundColor:c.green},pillGold:{backgroundColor:c.amber},
  pillText:{fontSize:10,fontWeight:'800'},dot:{width:4,height:4,borderRadius:2},
- button:{minHeight:44,borderRadius:6,borderWidth:1,borderColor:'#B9D1F6',paddingHorizontal:11,justifyContent:'center',backgroundColor:'#F6FAFF',alignSelf:'flex-start'},
- buttonText:{color:c.blue,fontSize:13,fontWeight:'800'},primary:{backgroundColor:c.brand,borderColor:c.brand},primaryText:{color:c.white},pressed:{opacity:.74},
+ button:{minHeight:44,borderRadius:6,borderWidth:1,borderColor:ui.stroke,paddingHorizontal:11,justifyContent:'center',backgroundColor:ui.soft,alignSelf:'flex-start'},
+ buttonText:{color:c.blue,fontSize:13,fontWeight:'800'},primary:{backgroundColor:c.brand,borderColor:c.brand},primaryText:{color:ui.inverse},pressed:{opacity:.74},
  actions:{flexDirection:'row',flexWrap:'wrap',gap:7,marginTop:3},
- evidence:{backgroundColor:'#F4F7FC',borderRadius:8,padding:11,marginTop:3,gap:8},
+ evidence:{backgroundColor:ui.soft,borderRadius:8,padding:11,marginTop:3,gap:8},
  researchHeadline:{color:c.text,fontSize:14,lineHeight:20,fontWeight:'700'},
- researchLead:{backgroundColor:'#E8F0FD',borderColor:'#C0D5FA',borderWidth:1,borderRadius:7,padding:11,gap:6},
+ researchLead:{backgroundColor:ui.soft,borderColor:ui.stroke,borderWidth:1,borderRadius:7,padding:11,gap:6},
  researchTitle:{fontSize:20,lineHeight:25,fontWeight:'900',color:c.text},
  researchRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.border,borderRadius:7,padding:9,gap:4},
  researchCategory:{color:c.brandDeep,fontSize:13,fontWeight:'800'},
- researchRole:{color:c.dim,backgroundColor:'#EDF3FC',paddingVertical:3,paddingHorizontal:6,borderRadius:4,fontSize:10,fontWeight:'800'},
- researchDecisive:{backgroundColor:'#E2EEFF',color:c.blue},
+ researchRole:{color:c.dim,backgroundColor:ui.soft,paddingVertical:3,paddingHorizontal:6,borderRadius:4,fontSize:10,fontWeight:'800'},
+ researchDecisive:{backgroundColor:ui.greenBg,color:c.blue},
  researchCaution:{backgroundColor:c.amber,color:c.gold},
  subheading:{fontSize:17,color:c.text,fontWeight:'900'},
  evidenceRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingVertical:9,borderBottomWidth:1,borderColor:c.border},
  strong:{color:c.text,fontWeight:'800'},checked:{color:c.mint,fontWeight:'800'},
- notice:{marginTop:7,marginBottom:3,padding:10,borderRadius:7,borderColor:'#A0BEF0',borderWidth:1,backgroundColor:'#E7F0FF'},
+ notice:{marginTop:7,marginBottom:3,padding:10,borderRadius:7,borderColor:ui.stroke,borderWidth:1,backgroundColor:ui.soft},
  noticeText:{color:c.brandDeep,fontSize:13,fontWeight:'700',lineHeight:18},
- nav:{borderTopWidth:1,borderColor:c.border,backgroundColor:c.white},
+ nav:{borderTopWidth:1,borderColor:c.border,backgroundColor:ui.bg},
  navInner:{width:'100%',maxWidth:920,alignSelf:'center',flexDirection:'row',gap:4,paddingHorizontal:12,paddingVertical:5},
  tab:{flex:1,alignItems:'center',justifyContent:'center',gap:1,paddingVertical:4,paddingHorizontal:4,minHeight:49,borderRadius:12},
- tabActive:{backgroundColor:ui.soft},tabIcon:{width:32,height:21,alignItems:'center',justifyContent:'center',borderRadius:7},tabIconActive:{backgroundColor:ui.blueLight},tabNum:{fontSize:17,lineHeight:19,color:c.dim,fontWeight:'700'},
- tabText:{fontSize:11,lineHeight:16,color:c.muted,fontWeight:'700'},activeColor:{color:c.blue},
+ tabActive:{backgroundColor:'transparent'},tabIcon:{width:32,height:21,alignItems:'center',justifyContent:'center',borderRadius:7},tabIconActive:{backgroundColor:ui.soft},tabNum:{fontSize:17,lineHeight:19,color:c.dim,fontWeight:'700'},
+ tabText:{fontSize:11,lineHeight:16,color:c.muted,fontWeight:'700'},activeColor:{color:ui.ink},
  footer:{color:c.dim,fontSize:11,marginTop:18,marginBottom:6},
 });

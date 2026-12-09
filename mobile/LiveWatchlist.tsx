@@ -53,11 +53,11 @@ export default function LiveWatchlist({watches,origin,remove}:{watches:Watch[];o
   </View>;
 }
 const s=StyleSheet.create({
- wrap:{gap:10,paddingTop:8},card:{padding:13,gap:6,borderRadius:15,backgroundColor:ui.paper,borderWidth:1,borderColor:ui.stroke},
+ wrap:{gap:10,paddingTop:8},card:{padding:13,gap:6,borderRadius:10,backgroundColor:ui.paper,borderWidth:1,borderColor:ui.stroke},
  title:{fontSize:16,fontWeight:'900',color:ui.ink},text:{fontSize:13,lineHeight:19,color:ui.muted},
  top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},scope:{fontSize:10,fontWeight:'900',letterSpacing:.55,color:ui.blue},
  status:{backgroundColor:ui.soft,color:ui.muted,paddingHorizontal:7,paddingVertical:4,borderRadius:7,fontSize:11,fontWeight:'900'},
  good:{backgroundColor:ui.greenBg,color:ui.green},wait:{backgroundColor:ui.amberBg,color:ui.amber},
  button:{minHeight:44,justifyContent:'center',alignSelf:'flex-start',paddingHorizontal:2},
- remove:{color:ui.blue,fontWeight:'800',fontSize:12},empty:{borderRadius:14,backgroundColor:ui.blueLight,padding:14,gap:4},
+ remove:{color:ui.ink,fontWeight:'800',fontSize:12},empty:{borderRadius:14,backgroundColor:ui.blueLight,padding:14,gap:4},
 });
