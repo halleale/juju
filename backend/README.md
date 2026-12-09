@@ -165,3 +165,20 @@ referral parameter, embedded credentials, or bet-slip route. Otherwise
 the app offers a clearly labeled official sportsbook homepage instead of
 claiming an exact game link. Juju does not add wagers to slips, place bets,
 or verify the offer after leaving Juju.
+
+### Official NBA status and the research case
+The NBA manual briefing collector also checks the latest linked
+[official NBA injury report](https://www.nba.com/players/injury-report), or
+refresh it separately with `python -m backend.cli nba-report`.
+Install Poppler's `pdftotext` in the private backend runtime. It ingests only
+official report links, checks link and PDF timestamps, caches the report for
+10 minutes, and attaches recent rows only to a matching ordered matchup and
+local tip. An unlisted player or a report without a match stays unknown. This
+check spends no Odds API credits and doesn't change the pinned NFL pilot.
+
+The evidence drawer leads with the case for an exact side, the strongest
+price/coverage limitation, and any matching opposite-side offer. Each angle
+distinguishes sourced, unverified or not applicable and links available source
+records. Exact-number market estimates remain market comparisons, not a
+calibrated win forecast. Context confidence gives partial credit for the
+verified relevant categories rather than treating one note as complete research.

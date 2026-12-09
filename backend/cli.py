@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 
 from .evidence import ingest
+from .nba_injuries import collect_report
 from .providers import ProviderError, Providers, timestamp
 from .scan import collect
 from .weather import collect_weather
@@ -12,7 +13,7 @@ from .store import BudgetExceeded, Store, utcnow
 
 def main():
     parser = argparse.ArgumentParser(description='Collect shared football research snapshots; keys stay on the server.')
-    parser.add_argument('provider', choices=['odds', 'cfbd', 'nflverse', 'briefing', 'context', 'weather'])
+    parser.add_argument('provider', choices=['odds', 'cfbd', 'nflverse', 'briefing', 'context', 'weather', 'nba-report'])
     parser.add_argument('--league', choices=['nfl', 'ncaaf', 'nba', 'ncaab'], default='nfl')
     parser.add_argument('--market', choices=['all', 'spreads', 'totals'], default='all')
     parser.add_argument('--year', type=int)
@@ -23,6 +24,10 @@ def main():
     args = parser.parse_args()
     client = Providers(Store(os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite')))
     try:
+        if args.provider == 'nba-report':
+            report=collect_report(client.store,utcnow())
+            print(f"Official NBA report saved: {len(report['rows'])} listed status rows. No odds credits used.")
+            return
         if args.provider in ('context','weather'):
             if not args.file or not args.event or args.league not in ('nfl','nba','ncaab'):
                 parser.error('context/weather requires --file, --event, and league nfl, nba or ncaab')
@@ -40,7 +45,14 @@ def main():
             kickoff = timestamp(args.kickoff)
             if bool(args.event) != bool(args.kickoff) or (args.kickoff and not kickoff):
                 parser.error('a window requires both --event and a valid --kickoff with timezone')
-            print(f'{collect(client, args.event, kickoff, league=args.league, market='spreads' if args.market == 'all' else args.market)} new briefing snapshots recorded. No recommendations enabled.')
+            count=collect(client,args.event,kickoff,league=args.league,market='spreads' if args.market=='all' else args.market)
+            if args.league=='nba':
+                try:
+                    collect_report(client.store,utcnow())
+                    print('Official NBA injury status checked; no odds credits used for that check.')
+                except (ProviderError, ValueError, OSError):
+                    print('Official NBA injury status could not be verified. Odds briefing remains available.')
+            print(f'{count} new briefing snapshots recorded. No recommendations enabled.')
             return
         if args.provider == 'odds':
             snapshot = client.odds(args.league, args.market)

@@ -33,12 +33,12 @@ export function storedProfile(value:string|null):Profile{
     return {league:p.league,market:p.market,books:[...new Set(p.books.filter(b=>DEFAULT_BOOKS.includes(b)))],watches:watches.slice(0,30)};
   }catch{return defaultProfile;}
 }
-export function scoreEvidence(q:ProviderQuote,now:number,peerCount:number,hasMove:boolean,hasContext:boolean){
+export function scoreEvidence(q:ProviderQuote,now:number,peerCount:number,hasMove:boolean,hasContext:boolean|number){
   if(freshness(q,now)!=='current'||(!hasMove&&peerCount<2))return null;
   const age=now-Date.parse(q.providerUpdatedAt??'');
   const fresh=age<=60_000?35:20;
   const confirmation=peerCount>=2?40:20;
-  const context=hasContext?25:0;
+  const context=typeof hasContext==='number'?Math.max(0,Math.min(25,hasContext)):hasContext?25:0;
   return {score:fresh+confirmation+context,fresh,confirmation,context};
 }
 const home:Record<string,string>={

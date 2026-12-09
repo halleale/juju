@@ -12,7 +12,7 @@ export type Injuries={checkedAt:string;entries:{player:string;team:string;positi
 export type Finding={eventId:string;state:'change'|'pass'|'insufficient';moves:Move[];injuries:Injuries|null};
 export type Holdout={eventId:string;bookKey:string;selection:string;line:number;odds:number;at:string;
   peers:{book:string;line:number;odds:number;at:string}[]};
-export type ContextPreview={eventId:string;title:string;detail:string;url:string;observedAt:string;validThrough:string};
+export type ContextPreview={eventId:string;kinds?:string[];title:string;detail:string;url:string;observedAt:string;validThrough:string};
 export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[];holdouts:Holdout[];contextPreviews:ContextPreview[]};
 const statuses=['current','book_timestamp_only','stale','expired','unavailable'];
 const scopes=['market','book','unknown'];
@@ -45,6 +45,7 @@ export function decodeSlate(payload:unknown,league:LiveLeague='nfl',market:LiveM
       isObject(p)&&typeof p.book==='string'&&isLine(p.line)&&isOdds(p.odds)&&isTime(p.at))):[];
   const contextPreviews:ContextPreview[]=Array.isArray(root.contextPreviews)?root.contextPreviews.filter((row:unknown):row is ContextPreview=>
     isObject(row)&&typeof row.eventId==='string'&&typeof row.title==='string'&&typeof row.detail==='string'&&typeof row.url==='string'&&
+    (row.kinds===undefined||Array.isArray(row.kinds)&&row.kinds.every(x=>typeof x==='string'))&&
     isTime(row.observedAt)&&isTime(row.validThrough)):[];
   return {status,holdouts,contextPreviews,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
 }

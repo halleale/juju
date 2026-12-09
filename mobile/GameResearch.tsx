@@ -4,12 +4,14 @@ import {oddsLabel} from './odds';
 import {endpoint,freshness} from './liveSlate';
 import type {LiveLeague,LiveMarket,ProviderQuote} from './liveSlate';
 import {type,ui} from './visual';
+import {compareBenchmark,researchCoverage} from './researchDesk';
+import type {AngleKind} from './researchDesk';
 import {friendlyContext} from './matchup';
 
 type Tick={line:number;odds:number;at:string};
 type Offer=Tick&{book:string;bookKey:string;selection:string;history:Tick[];lag:(Tick&{book:string})[];
   marketProbability:number|null;breakEven:number;references:{book:string;forOdds:number;againstOdds:number;fair:number;at:string}[]};
-type Context={title:string;detail:string;url:string;secondaryUrl:string|null;observedAt:string;validThrough:string};
+type Context={kind?:AngleKind;title:string;detail:string;url:string;secondaryUrl:string|null;observedAt:string;validThrough:string};
 type Result={offers:Offer[];contexts:Context[]};
 const percent=(n:number)=>(n*100).toFixed(1)+'%';
 const time=(s:string)=>new Date(s).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
@@ -30,8 +32,8 @@ function parse(s:unknown,league:LiveLeague,market:LiveMarket,event:string):Resul
     contexts:r.contexts.filter(c=>c&&typeof c.title==='string'&&typeof c.detail==='string'&&safe(c.url)&&ts(c.observedAt)&&ts(c.validThrough)),
   };
 }
-export default function GameResearch({origin,event,league,market,quotes,now}:{
-  origin:string;event:string;league:LiveLeague;market:LiveMarket;quotes:ProviderQuote[];now:number;
+export default function GameResearch({origin,event,league,market,quotes,now,focus,confidence}:{
+  origin:string;event:string;league:LiveLeague;market:LiveMarket;quotes:ProviderQuote[];now:number;focus?:ProviderQuote;confidence?:number;
 }){
   const [data,setData]=useState<Result|null>(null);
   const [failed,setFailed]=useState(false);
@@ -52,7 +54,8 @@ export default function GameResearch({origin,event,league,market,quotes,now}:{
   if(!data)return <Text style={s.text}>{failed?'Couldn’t load the game analysis.':'Loading saved game analysis…'}</Text>;
   const current=data.offers.filter(o=>quotes.some(q=>q.bookKey===o.bookKey&&q.selection===o.selection&&q.line===o.line&&q.odds===o.odds&&q.providerUpdatedAt===o.at&&freshness(q,now)==='current'));
   const id=(o:Offer)=>JSON.stringify([o.bookKey,o.selection,o.line,o.odds]);
-  const offer=current.find(o=>id(o)===choice)??current.find(o=>o.lag.length>=2)??current[0];
+  const preferred=focus?current.find(o=>o.bookKey===focus.bookKey&&o.selection===focus.selection&&o.line===focus.line&&o.odds===focus.odds):null;
+  const offer=current.find(o=>id(o)===choice)??preferred??current.find(o=>o.lag.length>=2)??current[0];
   const kickoff=Date.parse(quotes[0]?.kickoff);
   const fresh=(at:string)=>now<kickoff&&now>=Date.parse(at)&&now-Date.parse(at)<=(kickoff-now<=3600_000?120_000:300_000);
   const lag=offer?.lag.filter(x=>fresh(x.at))??[];
@@ -61,37 +64,71 @@ export default function GameResearch({origin,event,league,market,quotes,now}:{
   const fmt=(n:number)=>market==='spreads'&&n>0?'+'+n:String(n);
   const of=(v:Tick)=>`${fmt(v.line)} (${oddsLabel(v.odds)})`;
   const notes=data.contexts.filter(c=>Date.parse(c.observedAt)<=now&&now<Date.parse(c.validThrough));
+  const coverage=researchCoverage(league,market,new Set(notes.map(r=>r.kind??(r.title==='Rest and schedule'?'rest':'unknown'))));
+  const other=offer?current.find(o=>o.selection!==offer.selection&&o.bookKey===offer.bookKey&&
+    (market==='totals'?o.line===offer.line:o.line===-offer.line)):undefined;
+  const benchmark=offer?compareBenchmark(estimate,offer.breakEven):null;
+  const lineupGap=notes.find(n=>n.kind==='availability'&&/\b(?:Questionable|Doubtful)\b/i.test(n.detail));
   const open=(url:string)=>{if(safe(url))void Linking.openURL(url).catch(()=>setLinkError(true));};
   return <View style={s.box}>
-    <Text accessibilityRole="header" style={s.title}>{lag.length>=2?'Why this number stands out':'Check this exact price'}</Text>
+    <Text accessibilityRole="header" style={s.title}>The research case</Text>
     {!offer?<Text style={s.text}>No exact offer is current enough to assess.</Text>:<>
+      <View style={s.signal}>
+        <Text style={s.strong}>{offer.selection} {of(offer)} · {offer.book}</Text>
+        <Text style={s.text}>{lag.length>=2?'Worth a look at this number.':'No verified better-number call at this price.'}</Text>
+        {offer===preferred&&confidence!==undefined&&<Text style={s.text}>Evidence confidence {confidence}/100. Measures the quality of this case, not the chance of winning.</Text>}
+      </View>
+      <View style={s.section}>
+        <Text style={s.strong}>Case for this side</Text>
+        {lag.length>=2?<Text style={s.text}>{lag.map(p=>`${p.book} moved to ${of(p)} at ${time(p.at)}`).join('; ')}. {offer.book} kept the better number without a worse payout.</Text>:
+          <Text style={s.text}>No verified advantage versus two moving books. A move alone isn’t a reason to take the side.</Text>}
+        <Text style={s.text}>Quote last verified {time(offer.at)} · The Odds API.</Text>
+      </View>
+      <View style={s.section}>
+        <Text style={s.strong}>Strongest reason to pass</Text>
+        <Text style={s.text}>{benchmark?.summary}</Text>
+        {!!lineupGap&&<Text style={s.text}>Another uncertainty: {lineupGap.detail}. Juju hasn’t measured the player’s impact on this line.</Text>}
+        {lag.length>=2&&<Text style={s.text}>Pass if the book worsens the number or price. The case is about this offer, not the matchup at any price.</Text>}
+      </View>
+      <View style={s.section}>
+        <Text style={s.strong}>What about the other side?</Text>
+        <Text style={s.text}>{other?`${offer.book} lists ${other.selection} ${of(other)} on the same line. That’s the opposing offer, not a recommendation.`:
+          'No fresh opposite-side quote at this exact number in the selected book. Juju won’t compare different lines as if they were the same.'}</Text>
+      </View>
+    </>}
+    <View style={s.section}>
+      <Text style={s.strong}>Angles Juju checked</Text>
+      {coverage.map(a=>{
+        const rows=notes.filter(n=>n.kind===a.id||(!n.kind&&n.title==='Rest and schedule'&&a.id==='rest'));
+        return <View key={a.id} style={s.note}>
+          <View style={s.angleHead}><Text style={s.strong}>{a.title}</Text><Text style={[s.badge,a.state==='sourced'&&s.good]}>{a.state==='sourced'?'Sourced':a.state==='not-applicable'?'Not used':'Not verified'}</Text></View>
+          {a.state==='not-applicable'?<Text style={s.text}>Not part of this market’s evaluation.</Text>:rows.length?rows.map((row,i)=>
+            <View style={s.source} key={row.url+row.detail+i}>
+              <Text style={s.text}>{friendlyContext(row.title,row.detail)}</Text>
+              {row.title==='Rest and schedule'&&<Text style={s.text}>{row.detail}</Text>}
+              <Text style={s.caption}>{row.title} · {time(row.observedAt)}. Context alone does not show what caused the move.</Text>
+              <View style={s.options}>
+                <Pressable accessibilityRole="link" onPress={()=>open(row.url)} style={s.chip}><Text style={s.link}>View source</Text></Pressable>
+                {!!row.secondaryUrl&&safe(row.secondaryUrl)&&<Pressable accessibilityRole="link" onPress={()=>open(row.secondaryUrl!)} style={s.chip}><Text style={s.link}>Venue source</Text></Pressable>}
+              </View>
+            </View>):<Text style={s.text}>{a.missing}</Text>}
+        </View>;
+      })}
+    </View>
+    {offer&&<View style={s.section}>
+      <Text style={s.strong}>Compare offers and line history</Text>
       <View style={s.options}>
         {current.map(o=><Pressable key={id(o)} accessibilityRole="button" accessibilityState={{selected:o===offer}}
           onPress={()=>setChoice(id(o))} style={[s.chip,o===offer&&s.on]}><Text style={s.text}>{o.selection} {fmt(o.line)} · {o.book}</Text></Pressable>)}
       </View>
-      {lag.length>=2?<View style={s.signal}>
-        <Text style={s.strong}>{offer.book} still shows {offer.selection} {of(offer)}.</Text>
-        <Text style={s.text}>{lag.map(p=>`${p.book} ${of(p)} at ${time(p.at)}`).join(' · ')} moved off the old number. The difference disappears if {offer.book} moves to match. This is an observed price difference, not a proven edge.</Text>
-      </View>:<Text style={s.text}>No verified better number versus two moving books at comparable prices.</Text>}
       <Text style={s.strong}>Saved line history · {offer.book}</Text>
       {offer.history.length>1?offer.history.map((x,i)=><Text key={x.at} style={s.text}>{i===0?'First in saved window · ':i===offer.history.length-1?'Latest · ':''}{time(x.at)} · {of(x)}</Text>):
-        <Text style={s.text}>Not enough reliable observations for a timeline. First observed is not the opening line.</Text>}
+        <Text style={s.text}>Not enough reliable observations. First observed is not the opening line.</Text>}
       <Text style={s.strong}>At this exact price</Text>
       <Text style={s.text}>{percent(offer.breakEven)} break-even{Number.isInteger(offer.line)?' on decisions, excluding pushes':''}. {estimate===null?'No independent exact-number benchmark yet.':
         `Other books imply ${percent(estimate)} after removing their margin. This is a market comparison, not Juju’s forecast.`}</Text>
       {(estimate===null?[]:refs).map(ref=><Text key={ref.book} style={s.text}>{ref.book}: {oddsLabel(ref.forOdds)} / {oddsLabel(ref.againstOdds)} → {percent(ref.fair)}</Text>)}
-    </>}
-    <Text style={s.strong}>What could explain it?</Text>
-    {!notes.length?<Text style={s.text}>No additional verified context for this game yet.</Text>:notes.map((row,i)=>
-      <View key={row.title+i} style={s.note}>
-        <Text style={s.strong}>{row.title}</Text><Text style={s.text}>{friendlyContext(row.title,row.detail)}</Text>
-        {row.title==='Rest and schedule'&&<Text style={s.text}>{row.detail}</Text>}
-        <Text style={s.text}>Observed {time(row.observedAt)}. Context does not establish why the line moved.</Text>
-        <View style={s.options}>
-          <Pressable accessibilityRole="link" onPress={()=>open(row.url)} style={s.chip}><Text style={s.link}>View source</Text></Pressable>
-          {!!row.secondaryUrl&&safe(row.secondaryUrl)&&<Pressable accessibilityRole="link" onPress={()=>open(row.secondaryUrl!)} style={s.chip}><Text style={s.link}>Venue source</Text></Pressable>}
-        </View>
-      </View>)}
+    </View>}
     {linkError&&<Text style={s.text}>Couldn’t open the evidence source.</Text>}
   </View>;
 }
@@ -101,5 +138,8 @@ const s=StyleSheet.create({
  text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'800',fontSize:14},
  options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:6,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
  on:{backgroundColor:ui.soft,borderColor:ui.weak},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
+ section:{gap:6,borderTopWidth:1,borderColor:ui.stroke,paddingTop:10},angleHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},
+ badge:{fontFamily:type.family,fontSize:10,fontWeight:'700',color:ui.muted,backgroundColor:ui.paper,paddingHorizontal:6,paddingVertical:3,borderRadius:4},good:{color:ui.green,backgroundColor:ui.greenBg},
+ source:{gap:4,paddingVertical:3},caption:{fontFamily:type.family,fontSize:11,lineHeight:16,color:ui.muted},
  link:{color:ui.ink,fontWeight:'700'},
 });

@@ -11,6 +11,7 @@ import {type,ui} from './visual';
 import Matchup from './Matchup';
 import {friendlyContext} from './matchup';
 import {briefingDecision} from './decision';
+import {contextQuality} from './researchDesk';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
@@ -116,7 +117,9 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
         const watch=offer&&(flagged||call.status==='watch')?watchFrom(offer,league,market):null;
         const watching=!!watch&&watches.some(w=>w.id===watch.id);
         const destination=offer&&flagged?gameDestination(offer.bookKey,offer.gameUrl):null;
-        const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,!!context||!!injury?.entries.length):null;
+        const kinds=new Set(context?.kinds??(context?.title==='Rest and schedule'?['rest']:[]));
+        if(injury?.entries.length)kinds.add('availability');
+        const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,contextQuality(league,market,kinds)):null;
         const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={[styles.card,flagged&&styles.findingCard]}>
           <View style={styles.topline}>
@@ -140,9 +143,9 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
             {flagged&&<Text style={styles.caption}>Better than the other offers we checked. Not a prediction.</Text>}
           </View>
           <View style={styles.actions}>
-            <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary} accessibilityLabel={expanded?'Hide evidence':'View evidence'}
+            <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary} accessibilityLabel={expanded?'Hide research':'View research case'}
               onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}>
-              <Text style={styles.primaryText}>{expanded?'Hide evidence':'View evidence'}</Text>
+              <Text style={styles.primaryText}>{expanded?'Hide research':'View research case'}</Text>
               <Text accessible={false} style={styles.primaryArrow}>{expanded?'−':'›'}</Text>
             </Pressable>
             {offer&&watch&&<Pressable accessibilityRole="button" accessibilityState={{selected:watching}}
@@ -161,7 +164,7 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
           {expanded&&<View style={styles.wrap}>
             {!!score&&<Text style={styles.body}>Score breakdown: quote recency {score.fresh}/35 · market confirmation {score.confirmation}/40 · sourced context {score.context}/25. A transparent evidence rubric, not a calibrated model or an edge.</Text>}
             <GameResearch key={id+String(state.data.ingestedAt)} origin={researchOrigin}
-              event={id} league={league} market={market} quotes={groups.flatMap(g=>g.rows)} now={now}/>
+              event={id} league={league} market={market} quotes={groups.flatMap(g=>g.rows)} now={now} focus={offer} confidence={score?.score}/>
             {move&&<Text style={styles.body}>The Odds API · {fmt(move.fromLine)} ({oddsLabel(move.fromOdds)}) at {date(move.fromUpdatedAt)} → {fmt(move.toLine)} ({oddsLabel(move.toOdds)}) at {date(move.toUpdatedAt)}. A price change, loss of freshness, or a new exact number changes this comparison.</Text>}
             {league==='nfl'&&market==='spreads'&&move?.keyNumber&&<Text style={styles.body}>Why the exact number matters: a {keyMargins(move.fromLine,move.toLine).join(' or ')}-point margin can settle these spreads differently.</Text>}
             {league==='nfl'&&injury&&<View style={styles.wrap}>
