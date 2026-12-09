@@ -24,5 +24,5 @@ const s=StyleSheet.create({
  block:{gap:5,paddingVertical:1},row:{flexDirection:'row',gap:9,alignItems:'center',minHeight:29},
  mark:{width:29,height:29,borderRadius:6,backgroundColor:'#ECEFE8',alignItems:'center',justifyContent:'center',flexShrink:0},
  image:{width:24,height:24},initial:{backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},
- initialText:{fontFamily:type.family,fontSize:9,fontWeight:'800',color:ui.muted},name:{fontFamily:type.family,fontSize:16,lineHeight:22,fontWeight:'700',color:ui.ink,flex:1},
+ initialText:{fontFamily:type.family,fontSize:9,fontWeight:'600',color:ui.muted},name:{fontFamily:type.family,fontSize:16,lineHeight:22,fontWeight:'600',color:ui.ink,flex:1},
 });

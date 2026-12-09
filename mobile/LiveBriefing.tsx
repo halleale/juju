@@ -15,6 +15,7 @@ import {briefingDecision,matchupVerdict} from './decision';
 import {contextQuality} from './researchDesk';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
+const bookTitles:Record<string,string>={draftkings:'DraftKings',fanduel:'FanDuel',betmgm:'BetMGM'};
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
 const labels:Record<QuoteStatus,string>={current:'Current',book_timestamp_only:'Book timestamp only',stale:'Stale',unavailable:'Unverified',expired:'Expired'};
 const date=(s:string|null)=>s?new Date(s).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',timeZoneName:'short'}):'Not known';
@@ -135,19 +136,41 @@ function LeagueBriefing({league,market,selected,watches,toggleWatch,nav,filters,
         const kinds=new Set(context?.kinds??(context?.title==='Rest and schedule'?['rest']:[]));
         if(injury?.entries.length)kinds.add('availability');
         const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,contextQuality(league,market,kinds)):null;
+        const movement=move?{book:bookTitles[move.bookKey]??move.bookKey,  before:move.kind==='price'?oddsLabel(move.fromOdds):fmt(move.fromLine),
+          after:move.kind==='price'?oddsLabel(move.toOdds):fmt(move.toLine)}:null;
         const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={styles.card}>
           <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
           <Matchup away={q.away} home={q.home}/>
           <View style={styles.verdict}>
             <Text accessibilityRole="header" style={styles.verdictTitle}>{verdict.label}</Text>
-            <Text style={styles.finding}>{verdict.reason}</Text>
+            <Text style={styles.finding}>{league==='nfl'&&market==='spreads'?'NFL spread model still in testing.':'No validated forecast for this market.'}</Text>
           </View>
-          {flagged&&call.offer&&offer&&<View style={styles.quietOffer}
-            accessibilityLabel={`Better price, not a pick: ${call.offer} at ${call.price} on ${call.book}`}>
-            <Text style={styles.offerLabel}>Better price, not a pick</Text>
-            <Text style={styles.quoteMeta}>{call.offer} · {call.price} at {call.book}</Text>
-          </View>}
+          <View style={styles.evidence}>
+            <Text style={styles.evidenceTitle}>At a glance</Text>
+            {movement&&move?<View style={styles.evidenceRow}>
+              <View style={styles.tileIcon}><Text accessible={false} style={styles.glyph}>↗</Text></View>
+              <View style={styles.fill}>
+                <Text style={styles.evidenceCaption}>{move.kind==='price'?'Price move':'Line move'} · {movement.book}</Text>
+                <Text style={styles.moveLabel}>{movement.before} <Text style={styles.movementArrow}>→</Text> {movement.after} <Text style={styles.evidenceCaption}>· {move.selection}</Text></Text>
+              </View>
+            </View>:<View style={styles.evidenceRow}>
+              <View style={styles.tileIcon}><Text accessible={false} style={styles.glyph}>↔</Text></View>
+              <Text style={styles.evidenceCaption}>{flagged?'A better number is available':'No verified move in this scan'}</Text>
+            </View>}
+            {!!proof&&<View style={styles.evidenceRow}>
+              <View style={styles.tileIcon}><Text accessible={false} style={styles.glyph}>•</Text></View>
+              <View style={styles.fill}>
+                <Text style={styles.evidenceCaption}>{context?.title??'Player availability'}</Text>
+                <Text style={styles.evidenceCopy} numberOfLines={2}>{proof}</Text>
+              </View>
+            </View>}
+            {flagged&&call.offer&&offer&&<View style={styles.quietOffer}
+              accessibilityLabel={`Better price, not a pick: ${call.offer} at ${call.price} on ${call.book}`}>
+              <Text style={styles.offerLabel}>Better price · not a pick</Text>
+              <Text style={styles.quoteMeta}>{call.offer} · {call.price} at {call.book}</Text>
+            </View>}
+          </View>
           <View style={styles.actions}>
             <Pressable accessibilityRole="button" style={styles.primary} accessibilityLabel="View research"
               onPress={()=>{setOpen(id);setLinkError(false);}}>
@@ -212,8 +235,18 @@ function LeagueBriefing({league,market,selected,watches,toggleWatch,nav,filters,
   </View>;
 }
 const styles=StyleSheet.create({
+ evidence:{borderTopWidth:1,borderTopColor:ui.stroke,paddingTop:12,gap:9},
+ evidenceTitle:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'600'},
+ evidenceRow:{flexDirection:'row',alignItems:'center',gap:9,minHeight:30},
+ tileIcon:{width:27,height:27,borderRadius:8,backgroundColor:ui.soft,justifyContent:'center',alignItems:'center'},
+ glyph:{color:ui.green,fontSize:15,fontWeight:'500'},
+ evidenceCaption:{color:ui.muted,fontFamily:type.family,fontSize:12,fontWeight:'400'},
+ evidenceCopy:{color:ui.ink,fontFamily:type.family,fontSize:13,lineHeight:18,fontWeight:'400'},
+ moveLabel:{color:ui.ink,fontFamily:type.family,fontSize:15,lineHeight:21,fontWeight:'600',fontVariant:['tabular-nums']},
+ movementArrow:{color:ui.green,fontWeight:'400'},
+
  filterPanel:{borderRadius:12,padding:12,gap:4,backgroundColor:ui.paper,alignItems:'flex-start'},
- verdict:{gap:4,paddingTop:3},verdictTitle:{fontFamily:type.family,color:ui.ink,fontSize:31,lineHeight:36,fontWeight:'800',letterSpacing:-.9},
+ verdict:{gap:4,paddingTop:3},verdictTitle:{fontFamily:type.family,color:ui.ink,fontSize:28,lineHeight:34,fontWeight:'600',letterSpacing:-.9},
  quietOffer:{borderTopColor:ui.stroke,borderTopWidth:1,paddingTop:10,gap:3},
  modal:{flex:1,backgroundColor:ui.bg},modalBar:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,borderBottomWidth:1,borderColor:ui.stroke},
  back:{fontFamily:type.family,color:ui.ink,fontSize:15,fontWeight:'700'},
@@ -227,10 +260,10 @@ const styles=StyleSheet.create({
  segmentActive:{backgroundColor:ui.soft},segmentLabel:{fontFamily:type.family,color:ui.muted,fontSize:13,fontWeight:'700'},segmentActiveLabel:{color:ui.ink,fontWeight:'700'},
  intro:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},controls:{flexDirection:'row',gap:4,alignItems:'center'},
  quiet:{minHeight:44,minWidth:44,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6},
- quietText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},refresh:{fontFamily:type.family,color:ui.ink,fontSize:22,fontWeight:'700',lineHeight:26},
+ quietText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'600'},refresh:{fontFamily:type.family,color:ui.ink,fontSize:22,fontWeight:'700',lineHeight:26},
  wrap:{gap:10},feed:{gap:13},fill:{flex:1,minWidth:0},caption:{fontFamily:type.family,color:ui.muted,fontSize:12,marginTop:2},
  kicker:{fontFamily:type.family,color:ui.muted,fontSize:12,fontWeight:'600',flexShrink:1},title:{fontFamily:type.family,color:ui.ink,fontSize:23,lineHeight:28,fontWeight:'700',letterSpacing:-.75},
- subtitle:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'800',letterSpacing:-.45,lineHeight:26},body:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'800'},
+ subtitle:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'600',letterSpacing:-.45,lineHeight:26},body:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'600'},
  card:{backgroundColor:ui.paper,borderRadius:16,padding:16,gap:13},
 
 
@@ -243,14 +276,14 @@ const styles=StyleSheet.create({
  primary:{flex:1,minHeight:44,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:5,paddingHorizontal:11,borderRadius:6,backgroundColor:ui.white},
  primaryText:{fontFamily:type.family,color:ui.inverse,fontSize:13,fontWeight:'700',flexShrink:1},primaryArrow:{fontFamily:type.family,fontSize:19,color:ui.inverse,fontWeight:'700'},
  watch:{minHeight:44,minWidth:89,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6,backgroundColor:'transparent'},
- watchOn:{backgroundColor:ui.greenBg},watchText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},watchTextOn:{color:ui.green},
+ watchOn:{backgroundColor:ui.greenBg},watchText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'600'},watchTextOn:{color:ui.green},
 
 
  bookLink:{flexDirection:'row',alignItems:'center',gap:4,minHeight:44,marginLeft:'auto',flexShrink:1,justifyContent:'flex-end'},
  bookLinkText:{fontFamily:type.family,fontSize:12,fontWeight:'700',color:ui.ink,flexShrink:1},
  offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:ui.stroke,paddingVertical:8,gap:8},
- book:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'800'},price:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'700',fontVariant:['tabular-nums']},old:{color:ui.muted},
+ book:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'600'},price:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'700',fontVariant:['tabular-nums']},old:{color:ui.muted},
  button:{borderWidth:1,borderColor:ui.stroke,borderRadius:7,minHeight:44,paddingHorizontal:10,alignSelf:'flex-start',justifyContent:'center',backgroundColor:ui.soft},
- buttonText:{fontFamily:type.family,color:ui.ink,fontSize:13,fontWeight:'800'},
+ buttonText:{fontFamily:type.family,color:ui.ink,fontSize:13,fontWeight:'600'},
  empty:{borderRadius:9,padding:13,backgroundColor:ui.soft,gap:4},emptyTitle:{fontFamily:type.family,fontSize:15,fontWeight:'700',color:ui.ink},
 });

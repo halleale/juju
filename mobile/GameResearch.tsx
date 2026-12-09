@@ -7,6 +7,8 @@ import {type,ui} from './visual';
 import {compareBenchmark,researchCoverage} from './researchDesk';
 import type {AngleKind} from './researchDesk';
 import {friendlyContext} from './matchup';
+import SavedTrend from './SavedTrend';
+import {savedTrend} from './trend';
 
 
 type Tick={line:number;odds:number;at:string};
@@ -58,6 +60,7 @@ export default function GameResearch({origin,event,league,market,quotes,now,scan
   const id=(o:Offer)=>JSON.stringify([o.bookKey,o.selection,o.line,o.odds]);
   const preferred=focus?current.find(o=>o.bookKey===focus.bookKey&&o.selection===focus.selection&&o.line===focus.line&&o.odds===focus.odds):null;
   const offer=current.find(o=>id(o)===choice)??preferred??current.find(o=>o.lag.length>=2)??current[0];
+  const history=offer?savedTrend(offer.history,now)?.rows??[]:[];
   const kickoff=Date.parse(quotes[0]?.kickoff);
   const fresh=(at:string)=>now<kickoff&&now>=Date.parse(at)&&now-Date.parse(at)<=(kickoff-now<=3600_000?120_000:300_000);
   const lag=offer?.lag.filter(x=>fresh(x.at))??[];
@@ -135,10 +138,11 @@ export default function GameResearch({origin,event,league,market,quotes,now,scan
           onPress={()=>setChoice(id(o))} style={[s.chip,o===offer&&s.on]}><Text style={s.text}>{o.selection} {fmt(o.line)} · {o.book}</Text></Pressable>)}
       </View>
       <Text style={s.strong}>Saved line history · {offer.book}</Text>
-      {offer.history.length>1?<View>
+      {history.length>1?<View>
+        <SavedTrend history={history} cutoff={now} format={fmt}/>
         <View style={s.historyRow}><Text style={s.historyAt}>Saved quote</Text><Text style={s.historyValue}>Line</Text><Text style={s.historyValue}>Price</Text></View>
-        {offer.history.map((x,i)=><View key={x.at} style={s.historyRow}>
-          <Text style={s.historyAt}>{i===0?'First observed · ':i===offer.history.length-1?'Latest · ':''}{time(x.at)}</Text>
+        {history.map((x,i)=><View key={x.at} style={s.historyRow}>
+          <Text style={s.historyAt}>{i===0?'First observed · ':i===history.length-1?'Latest · ':''}{time(x.at)}</Text>
           <Text style={s.historyValue}>{fmt(x.line)}</Text><Text style={s.historyValue}>{oddsLabel(x.odds)}</Text>
         </View>)}
         <Text style={s.caption}>First observed is not necessarily the opening line.</Text>
@@ -160,7 +164,7 @@ const s=StyleSheet.create({
  historyAt:{flex:1,fontFamily:type.family,color:ui.muted,fontSize:12},historyValue:{minWidth:50,textAlign:'right',fontFamily:type.family,color:ui.ink,fontSize:13,fontVariant:['tabular-nums']},
 
  box:{gap:13},
- text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'800',fontSize:14},
+ text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'600',fontSize:14},
  options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:6,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
  on:{backgroundColor:ui.soft,borderColor:ui.weak},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
  section:{gap:6,borderTopWidth:1,borderColor:ui.stroke,paddingTop:10},angleHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},
