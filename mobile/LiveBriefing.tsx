@@ -5,6 +5,8 @@ import {decodeSlate,endpoint,freshness,groupMatchups} from './liveSlate';
 import type {LiveLeague,LiveMarket,ProviderSlate,QuoteStatus} from './liveSlate';
 import {oddsLabel} from './odds';
 import GameResearch from './GameResearch';
+import {gameDestination,scoreEvidence,watchFrom} from './bettorFlow';
+import type {Watch} from './bettorFlow';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
@@ -16,9 +18,9 @@ const keyMargins=(a:number,b:number)=>[3,7].filter(n=>[n,-n].some(x=>Math.min(a,
 type LoadState={kind:'loading'|'idle'|'error';data:null}|{kind:'ready';data:ProviderSlate};
 
 const leagues:Record<LiveLeague,string>={nfl:'NFL',nba:'NBA',ncaab:'Men’s college'};
-export default function LiveBriefing({selected,onPreferences}:{selected:Book[];onPreferences:()=>void}){
-  const [league,setLeague]=useState<LiveLeague>('nfl');
-  const [market,setMarket]=useState<LiveMarket>('spreads');
+type Inputs={selected:Book[];onPreferences:()=>void;league:LiveLeague;market:LiveMarket;watches:Watch[];toggleWatch:(w:Watch)=>void};
+export default function LiveBriefing({selected,onPreferences,league,market,watches,toggleWatch,setLeague,setMarket}:
+  Inputs&{setLeague:(x:LiveLeague)=>void;setMarket:(x:LiveMarket)=>void}){
   return <>
     <View style={styles.headingRow}>{(Object.keys(leagues) as LiveLeague[]).map(id=>
       <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
@@ -30,16 +32,17 @@ export default function LiveBriefing({selected,onPreferences}:{selected:Book[];o
         style={[styles.button,styles.league,market===id&&styles.leagueSelected]} onPress={()=>setMarket(id)}>
         <Text style={[styles.buttonText,market===id&&styles.leagueSelectedText]}>{id==='spreads'?'Spreads':'Totals'}</Text>
       </Pressable>)}</View>
-    <LeagueBriefing key={league+market} league={league} market={market} selected={selected} onPreferences={onPreferences}/>
+    <LeagueBriefing key={league+market} league={league} market={market} selected={selected} onPreferences={onPreferences} watches={watches} toggleWatch={toggleWatch}/>
   </>;
 }
-function LeagueBriefing({league,market,selected,onPreferences}:{league:LiveLeague;market:LiveMarket;selected:Book[];onPreferences:()=>void}){
+function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatch}:Inputs){
   const [state,setState]=useState<LoadState>({kind:researchOrigin?'loading':'idle',data:null});
   const [now,setNow]=useState(Date.now);
   const [includeOther,setIncludeOther]=useState(false);
   const [showAll,setShowAll]=useState(false);
   const [open,setOpen]=useState<string|null>(null);
   const [linkError,setLinkError]=useState(false);
+  const [bookError,setBookError]=useState<string|null>(null);
   const controller=useRef<AbortController|null>(null);
   const refresh=useCallback(async()=>{
     if(!researchOrigin)return;
@@ -91,8 +94,13 @@ function LeagueBriefing({league,market,selected,onPreferences}:{league:LiveLeagu
        state.data.status==='unavailable'?<Text style={styles.body}>No scan for this market has been collected yet.</Text>:
        !matches.some(m=>m.offer)?<Text style={styles.body}>No verified current prices from your books.</Text>:
        !findings?<Text style={styles.body}>No verified material changes to highlight from your books.</Text>:null}
-      {display.map(({id,groups,move,holdout,offer,injury,pass})=>{
+      {display.map(({id,groups,move,holdout,offer,injury,pass,context})=>{
         const q=groups[0].rows[0], expanded=open===id;
+        const watch=offer?watchFrom(offer,league,market):null;
+        const watching=!!watch&&watches.some(w=>w.id===watch.id);
+        const destination=offer?gameDestination(offer.bookKey,offer.gameUrl):null;
+        const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,!!context||!!injury?.entries.length):null;
+        const proof=context?.detail??(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
         return <View key={id} style={[styles.card,(holdout||move)&&styles.findingCard]}>
           <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
           <Text accessibilityRole="header" style={styles.subtitle}>{q.away} at {q.home}</Text>
@@ -105,12 +113,25 @@ function LeagueBriefing({league,market,selected,onPreferences}:{league:LiveLeagu
             <View style={styles.fill}><Text style={styles.book}>{offer.selection} {fmt(offer.line)}</Text><Text style={styles.body}>{offer.book} · {date(offer.providerUpdatedAt)}</Text></View>
             <Text style={styles.price}>{oddsLabel(offer.odds)}</Text>
           </View>}
-          {move&&<Text style={styles.body}>{league!=='nfl'?'Market movement only. Check the evidence panel for verified basketball context.':injury?.entries.length?
-            `NFL report: ${injury.entries[0].player} listed ${injury.entries[0].status.toLowerCase()}. Cause of the move unverified.`:
-            injury?'NFL report checked; no listed game designation found. Cause unverified.':'Current NFL injury context unverified. Cause of the move unknown.'}</Text>}
+          {(holdout||move)&&offer&&<View style={styles.wrap}>
+            <Text style={styles.body}>{proof?`Context: ${proof} It does not establish the cause of the move.`:'Market movement only. No verified context explaining it yet.'}</Text>
+            <Text style={styles.body}>{holdout?`Recheck if ${offer.book} loses this number, worsens the price or the quote goes stale.`:
+              'Recheck if the number changes, the price worsens, or the quote goes stale.'}</Text>
+            {!!score&&<Text style={styles.score}>Evidence confidence {score.score}/100 · not win probability</Text>}
+          </View>}
+          {offer&&watch&&<View style={styles.actions}>
+            <Pressable accessibilityRole="button" accessibilityState={{selected:watching}} style={styles.button}
+              onPress={()=>toggleWatch(watch)}><Text style={styles.buttonText}>{watching?'Watching · Remove':'Watch this exact line'}</Text></Pressable>
+            {destination&&<Pressable accessibilityRole="link" style={styles.button}
+              onPress={()=>{setBookError(null);void Linking.openURL(destination.url).catch(()=>setBookError(id));}}>
+              <Text style={styles.buttonText}>{destination.game?`View game at ${offer.book}`:`Open ${offer.book} website`}</Text>
+            </Pressable>}
+          </View>}
+          {bookError===id&&<Text style={styles.body}>Couldn’t open the sportsbook. Recheck the line in your book.</Text>}
           <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.button}
             onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}><Text style={styles.buttonText}>{expanded?'Hide details':'Evidence & exact prices'}</Text></Pressable>
           {expanded&&<View style={styles.wrap}>
+            {!!score&&<Text style={styles.body}>Score breakdown: quote recency {score.fresh}/35 · market confirmation {score.confirmation}/40 · sourced context {score.context}/25. A transparent evidence rubric, not a calibrated model or an edge.</Text>}
             <GameResearch key={id+String(state.data.ingestedAt)} origin={researchOrigin}
               event={id} league={league} market={market} quotes={groups.flatMap(g=>g.rows)} now={now}/>
             {move&&<Text style={styles.body}>The Odds API · {fmt(move.fromLine)} ({oddsLabel(move.fromOdds)}) at {date(move.fromUpdatedAt)} → {fmt(move.toLine)} ({oddsLabel(move.toOdds)}) at {date(move.toUpdatedAt)}. A price change, loss of freshness, or a new exact number changes this comparison.</Text>}
@@ -142,6 +163,7 @@ function LeagueBriefing({league,market,selected,onPreferences}:{league:LiveLeagu
 }
 const styles=StyleSheet.create({
  league:{flex:1,alignItems:'center',paddingHorizontal:4},leagueSelected:{backgroundColor:'#10367E',borderColor:'#10367E'},leagueSelectedText:{color:'#FFFFFF'},
+ score:{fontWeight:'800',fontSize:13,color:'#10367E'},actions:{flexDirection:'row',flexWrap:'wrap',gap:8},
  wrap:{gap:10},fill:{flex:1,minWidth:0},headingRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  kicker:{color:'#355787',fontSize:11,fontWeight:'800'},title:{color:'#102340',fontSize:30,fontWeight:'900',letterSpacing:-.9},
  subtitle:{color:'#102340',fontSize:17,fontWeight:'800'},body:{fontSize:13,lineHeight:19,color:'#415675'},

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .analysis import analysis, holdouts
 from .briefing import public_findings
-from .providers import quote_status
+from .providers import quote_status, timestamp
 from .store import Store, utcnow
 
 app = FastAPI(title='juju research', version='0.1.0')
@@ -36,13 +36,34 @@ def providers():
 def slate(league: Literal['nfl', 'ncaaf', 'nba', 'ncaab'] = 'nfl', market: Literal['all', 'spreads', 'totals'] = 'all'):
     target = league if market == 'all' else f'{league}:{market}'
     db = store()
-    snaps = db.recent('odds',target,limit=2)
+    snaps = db.recent('odds',target,limit=24 if market!='all' else 1)
     snapshot = snaps[0] if snaps else None
     if not snapshot:
         return {'league': league, 'status': 'unavailable', 'quotes': [], 'recommendationsEnabled': False, 'message': 'No provider snapshot has been collected. No sample quotes are substituted.'}
     now = utcnow()
     quotes = [{**q, 'status': quote_status(q, now)} for q in snapshot['data']['quotes'] if market == 'all' or q['market'] == ('Spread' if market == 'spreads' else 'Total')]
-    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'holdouts': holdouts(snaps,now) if market!='all' else [], 'findings': public_findings(db, snapshot, now) if market != 'all' else [], 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
+    findings=public_findings(db,snapshot,now) if market!='all' else []
+    leads=holdouts(snaps,now) if market!='all' else []
+    flags={r['eventId'] for r in leads}|{row['eventId'] for row in findings if row['moves']}
+    context_previews=[]
+    examined=set()
+    for q in quotes:
+        event=q['eventId']
+        if event not in flags or event in examined or q['status']!='current':
+            continue
+        examined.add(event)
+        if len(examined)>12:
+            break
+        value=db.latest('verified-context',f'{league}:{event}')
+        if not value or value['data']['kickoff']!=q['kickoff'] or value['data']['teams']!=[q['away'],q['home']]:
+            continue
+        relevant={'availability','rest','venue'} | ({'weather'} if league=='nfl' and market=='totals' else set())
+        notes=[e for e in value['data']['entries'] if e['kind'] in relevant and timestamp(e['observedAt'])<=now<timestamp(e['validThrough'])]
+        notes.sort(key=lambda e:('availability','weather','rest','venue').index(e['kind']))
+        if notes:
+            note=notes[0]
+            context_previews.append({'eventId':event,**{k:note[k] for k in ('title','detail','url','observedAt','validThrough')}})
+    return {'league': league, 'status': 'available' if quotes else 'empty', 'marketScope': market, 'snapshotId': snapshot['snapshotId'], 'ingestedAt': snapshot['ingestedAt'], 'quotes': quotes, 'holdouts': leads, 'findings': findings, 'contextPreviews':context_previews, 'recommendationsEnabled': False, 'message': 'Provider research only. No validated model probabilities or recommendations.'}
 
 
 @app.get('/v1/research')

@@ -149,3 +149,19 @@ observed, then compare market-only with one signal added at a time on unseen
 slates. Start with NBA rest differential, NFL venue wind at totals, and NCAA
 neutral site. Keep user usefulness and predictive accuracy separate. The
 backend remains private; no picks or bet placement.
+
+### Decision-card lifecycle and sportsbook handoff
+
+A better-number finding survives an unchanged refresh when the quote and its
+two peer prices are still current and retained pregame observations support the
+earlier common number. The held quote must remain unchanged through the saved
+snapshots; an improved or changed price must establish a fresh comparison. The
+anchor is limited to the preceding 20 minutes. Never fall back to an expired
+or unverified price. In cases without a timestamped anchor, show no holdout.
+
+The odds request asks the provider for bookmaker links. Only allowlisted
+HTTPS bookmaker game-page paths are accepted, with no query, redirect,
+referral parameter, embedded credentials, or bet-slip route. Otherwise
+the app offers a clearly labeled official sportsbook homepage instead of
+claiming an exact game link. Juju does not add wagers to slips, place bets,
+or verify the offer after leaving Juju.

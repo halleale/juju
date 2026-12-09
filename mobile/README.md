@@ -35,3 +35,18 @@ NFL, NBA and men's college basketball each have separate **Spreads** and **Total
 views. Open **Evidence & exact prices** to see timestamped saved observations
 when available, an exact-number benchmark, and sourced situational context.
 Gaps are shown explicitly. Totals are collected manually in the private beta.
+
+### Decision cards and watches
+A current research finding shows its exact offer, matching market observation,
+sourced context when available, and a recheck condition. The **evidence
+confidence** score uses three visible components: quote recency (35 points),
+market confirmation (40), and verified situational context (25). It is an
+editorial evidence-quality rubric, not win probability, expected return,
+causality, or a validated model.
+
+League, market, books, and up to 30 exact-line watches persist on this device
+using AsyncStorage. A watch verifies the same event, side, line, book and a
+price at least as good as the target. It reads cached data only while visible;
+it never triggers provider scans, push alerts, or bets. Sportsbook links
+either open the allowlisted provider game page or explicitly label the
+official sportsbook homepage as the fallback. Always recheck price at the book.

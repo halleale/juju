@@ -4,7 +4,7 @@ export type QuoteStatus='current'|'book_timestamp_only'|'stale'|'expired'|'unava
 export type ProviderQuote={
   eventId:string; home:string; away:string; kickoff:string; selection:string;
   line:number; odds:number; bookKey:string; book:string; status:QuoteStatus;
-  providerUpdatedAt:string|null;timestampScope:'market'|'book'|'unknown';
+  gameUrl?:string|null;providerUpdatedAt:string|null;timestampScope:'market'|'book'|'unknown';
 };
 export type Move={kind:'spread'|'price';eventId:string;selection:string;bookKey:string;fromLine:number;toLine:number;
   fromOdds:number;toOdds:number;fromUpdatedAt:string;toUpdatedAt:string;keyNumber:boolean};
@@ -12,7 +12,8 @@ export type Injuries={checkedAt:string;entries:{player:string;team:string;positi
 export type Finding={eventId:string;state:'change'|'pass'|'insufficient';moves:Move[];injuries:Injuries|null};
 export type Holdout={eventId:string;bookKey:string;selection:string;line:number;odds:number;at:string;
   peers:{book:string;line:number;odds:number;at:string}[]};
-export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[];holdouts:Holdout[]};
+export type ContextPreview={eventId:string;title:string;detail:string;url:string;observedAt:string;validThrough:string};
+export type ProviderSlate={status:'available'|'empty'|'unavailable';ingestedAt:string|null;quotes:ProviderQuote[];findings:Finding[];holdouts:Holdout[];contextPreviews:ContextPreview[]};
 const statuses=['current','book_timestamp_only','stale','expired','unavailable'];
 const scopes=['market','book','unknown'];
 const markets=['draftkings','fanduel','betmgm'];
@@ -35,14 +36,17 @@ export function decodeSlate(payload:unknown,league:LiveLeague='nfl',market:LiveM
        typeof q.bookKey!=='string'||!markets.includes(q.bookKey)||typeof q.book!=='string'||!q.book||
        typeof q.status!=='string'||!statuses.includes(q.status)||typeof q.timestampScope!=='string'||!scopes.includes(q.timestampScope))continue;
     quotes.push({eventId:q.eventId,home:q.home,away:q.away,kickoff:q.kickoff,selection:q.selection,line:q.line,odds:q.odds,
-      bookKey:q.bookKey,book:q.book,status:q.status as QuoteStatus,timestampScope:q.timestampScope as ProviderQuote['timestampScope'],
+      bookKey:q.bookKey,book:q.book,gameUrl:typeof q.gameUrl==='string'?q.gameUrl:null,status:q.status as QuoteStatus,timestampScope:q.timestampScope as ProviderQuote['timestampScope'],
       providerUpdatedAt:typeof q.providerUpdatedAt==='string'?q.providerUpdatedAt:null});
   }
   const holdouts:Holdout[]=Array.isArray(root.holdouts)?root.holdouts.filter((o:unknown):o is Holdout=>
     isObject(o)&&typeof o.eventId==='string'&&typeof o.bookKey==='string'&&markets.includes(o.bookKey)&&typeof o.selection==='string'&&
     isLine(o.line)&&isOdds(o.odds)&&isTime(o.at)&&Array.isArray(o.peers)&&o.peers.length>=2&&o.peers.every((p:unknown)=>
       isObject(p)&&typeof p.book==='string'&&isLine(p.line)&&isOdds(p.odds)&&isTime(p.at))):[];
-  return {status,holdouts,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
+  const contextPreviews:ContextPreview[]=Array.isArray(root.contextPreviews)?root.contextPreviews.filter((row:unknown):row is ContextPreview=>
+    isObject(row)&&typeof row.eventId==='string'&&typeof row.title==='string'&&typeof row.detail==='string'&&typeof row.url==='string'&&
+    isTime(row.observedAt)&&isTime(row.validThrough)):[];
+  return {status,holdouts,contextPreviews,findings:decodeFindings(root.findings),ingestedAt:typeof root.ingestedAt==='string'&&Number.isFinite(Date.parse(root.ingestedAt))?root.ingestedAt:null,quotes};
 }
 function isObject(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==='object';}
 function isTime(v:unknown):v is string{return typeof v==='string'&&Number.isFinite(Date.parse(v));}
@@ -123,7 +127,8 @@ export function groupMatchups(slate:ProviderSlate,selected:string[],now:number,i
     const checked=check?Date.parse(check.checkedAt):NaN;
     const injury=check&&checked<=now&&now-checked<=900_000?check:null;
     const pass=Boolean(offer&&signal?.state==='pass'&&selected.length===markets.length);
-    return {id,groups,move,holdout,offer,injury,pass,kickoff:groups[0].rows[0].kickoff};
+    const context=slate.contextPreviews.find(r=>r.eventId===id&&Date.parse(r.observedAt)<=now&&now<Date.parse(r.validThrough));
+    return {id,groups,move,holdout,offer,injury,pass,context,kickoff:groups[0].rows[0].kickoff};
   }).sort((a,b)=>Number(!!b.holdout)-Number(!!a.holdout)||Number(!!b.move)-Number(!!a.move)||Number(!!b.offer)-Number(!!a.offer)||
     Date.parse(a.kickoff)-Date.parse(b.kickoff));
 }

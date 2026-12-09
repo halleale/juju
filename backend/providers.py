@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from .booklinks import game_link
 from .store import BudgetExceeded, Store, utcnow
 
 SPORTS = {'nfl': 'americanfootball_nfl', 'ncaaf': 'americanfootball_ncaaf',
@@ -74,7 +75,7 @@ def normalize_odds(events, league, ingested_at):
                         continue
                     if key != 'totals' and selection not in (event['home_team'], event['away_team'], 'Draw'):
                         continue
-                    rows.append({'eventId': event['id'], 'league': league, 'home': event['home_team'], 'away': event['away_team'], 'kickoff': event['commence_time'], 'period': 'full_game', 'market': MARKETS[key], 'selection': selection, 'line': line, 'odds': int(odds), 'book': book.get('title', book['key']), 'bookKey': book['key'], 'providerUpdatedAt': updated if timestamp(updated) else None, 'timestampScope': scope, 'bookUpdatedAt': book.get('last_update'), 'ingestedAt': ingested_at, 'provider': 'The Odds API', 'recommendationEnabled': False})
+                    rows.append({'eventId': event['id'], 'league': league, 'home': event['home_team'], 'away': event['away_team'], 'kickoff': event['commence_time'], 'period': 'full_game', 'market': MARKETS[key], 'selection': selection, 'line': line, 'odds': int(odds), 'book': book.get('title', book['key']), 'bookKey': book['key'], 'gameUrl': game_link(book['key'], book.get('link')), 'providerUpdatedAt': updated if timestamp(updated) else None, 'timestampScope': scope, 'bookUpdatedAt': book.get('last_update'), 'ingestedAt': ingested_at, 'provider': 'The Odds API', 'recommendationEnabled': False})
     return rows
 
 
@@ -122,7 +123,7 @@ class Providers:
             if remaining is not None and remaining < credits:
                 raise BudgetExceeded('Reported provider quota is insufficient; no request was sent. Recheck the allowance after a plan reset or change.')
         ticket = self.store.reserve('odds', credits, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), self.clock())
-        params = urllib.parse.urlencode({'apiKey': key, 'regions': 'us', 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso'})
+        params = urllib.parse.urlencode({'apiKey': key, 'regions': 'us', 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso', 'includeLinks': 'true'})
         body, headers = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/odds?{params}')
         headers = {k.lower(): v for k, v in headers.items()}
         try:

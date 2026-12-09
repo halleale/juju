@@ -1,10 +1,14 @@
-import React, {useState} from 'react';
+import React, {useEffect,useState} from 'react';
 import {Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {books,evaluate,snapshots,watchTransitions} from './briefing';
-import type {Book,Signal} from './briefing';
+import type {Signal} from './briefing';
 import {oddsLabel,impliedProbability} from './odds';
 import {researchCase} from './research';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import LiveWatchlist from './LiveWatchlist';
+import {defaultProfile,storedProfile} from './bettorFlow';
+import type {Profile,Watch} from './bettorFlow';
 import LiveBriefing,{researchOrigin} from './LiveBriefing';
 
 const c={bg:'#F3F6FB',panel:'#FFFFFF',panel2:'#EDF3FC',border:'#D9E3F1',text:'#102340',muted:'#415675',mint:'#086248',green:'#E7F5EF',gold:'#865100',amber:'#FFF2DA',blue:'#0B55BB',dim:'#526787',brand:'#0755CB',brandDeep:'#10367E',white:'#FFFFFF'};
@@ -25,7 +29,20 @@ function Screen(){
   const [tab,setTab]=useState<Tab>('Briefing');
   const [mode,setMode]=useState<'Live research'|'Demo replay'>(researchOrigin?'Live research':'Demo replay');
   const [step,setStep]=useState(0);
-  const [selected,setSelected]=useState<Book[]>([...books]);
+  const [profile,setProfile]=useState<Profile>(defaultProfile);
+  const [profileReady,setProfileReady]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    void AsyncStorage.getItem('juju-profile-v1').then(raw=>{if(live)setProfile(storedProfile(raw));}).catch(()=>{}).finally(()=>{if(live)setProfileReady(true);});
+    return ()=>{live=false;};
+  },[]);
+  useEffect(()=>{
+    if(profileReady)void AsyncStorage.setItem('juju-profile-v1',JSON.stringify(profile)).catch(()=>{});
+  },[profileReady,profile]);
+  const selected=profile.books;
+  const toggleLiveWatch=(w:Watch)=>setProfile(prev=>({...prev,watches:prev.watches.some(old=>old.id===w.id)?prev.watches.filter(old=>old.id!==w.id):
+    [w,...prev.watches].slice(0,30)}));
+  const removeWatch=(id:string)=>setProfile(prev=>({...prev,watches:prev.watches.filter(w=>w.id!==id)}));
   const [watches,setWatches]=useState<string[]>([]);
   const [open,setOpen]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
@@ -101,7 +118,10 @@ function Screen(){
   return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content"/>
     <View style={s.header}><View style={s.innerHeader}><View style={s.row}><Text style={s.wordmark}>juju.</Text><View style={s.headerRule}/><Text style={s.wordMeta}>Research</Text></View><View style={s.headerBadge}><Text style={s.headerBadgeText}>{mode==='Demo replay'?'SIMULATION':'RESEARCH ONLY'}</Text></View></View></View>
     <ScrollView key={tab} contentContainerStyle={[s.container,{paddingHorizontal:compact?18:32}]} keyboardShouldPersistTaps="handled">
-      {tab==='Briefing'&&mode==='Live research'&&<LiveBriefing selected={selected} onPreferences={()=>setTab('Preferences')}/>}
+      {tab==='Briefing'&&mode==='Live research'&&(profileReady?<LiveBriefing selected={selected}
+        league={profile.league} market={profile.market} watches={profile.watches} toggleWatch={toggleLiveWatch}
+        setLeague={league=>setProfile(prev=>({...prev,league}))} setMarket={market=>setProfile(prev=>({...prev,market}))}
+        onPreferences={()=>setTab('Preferences')}/>:<Text style={s.body}>Loading your briefing…</Text>)}
       {tab==='Briefing'&&mode==='Demo replay'&&<>
         <View style={s.kickerRow}><View style={s.leagueChip}><Text style={s.leagueText}>NFL</Text></View><Text style={s.caption}>Pregame spreads</Text></View>
         <View style={s.sectionTop}><View style={s.flex}>
@@ -120,7 +140,8 @@ function Screen(){
       </>}
       {tab==='Watchlist'&&<>
         <Text style={s.eyebrow}>YOUR CONDITIONS</Text><Text accessibilityRole="header" style={s.h2}>Watchlist</Text>
-        <Text style={s.heroText}>{mode==='Demo replay'?'Replay watches use sample data only. Run the next scan to see what changes.':'Live watches aren’t enabled yet. Juju won’t send notifications or use demo data here.'}</Text>
+        {mode==='Live research'?<LiveWatchlist watches={profile.watches} origin={researchOrigin} remove={removeWatch}/>:
+          <Text style={s.heroText}>Replay watches use sample data only. Run the next scan to see what changes.</Text>}
         {mode==='Demo replay'&&<><View style={s.actions}><Button label={step===snapshots.length-1?'Restart replay':'Run next scan'} onPress={scan} primary/></View>
         {notice&&<View style={s.notice}><Text accessibilityLiveRegion="polite" style={s.noticeText}>{notice}</Text></View>}
         {watches.length?sorted.filter(g=>watches.includes(g.id)).map(card):<View style={s.card}><Text style={s.subheading}>No watches yet</Text><Text style={s.body}>Add an exact line from your briefing, then run the next scan to see what changes.</Text><View style={s.actions}><Button label="Back to briefing" onPress={()=>setTab('Briefing')}/></View></View>}</>}
@@ -129,12 +150,12 @@ function Screen(){
         <Text style={s.eyebrow}>SCOPE OF COVERAGE</Text><Text accessibilityRole="header" style={s.h2}>Preferences</Text>
         <Text style={s.heroText}>Set where Juju looks. Book selection changes which prices qualify, not the underlying evidence or target.</Text>
               <View style={s.modeSelector}>{(['Live research','Demo replay'] as const).map(view=><Pressable key={view} accessibilityRole="button" accessibilityState={{selected:view===mode}} style={[s.modeChoice,view===mode&&s.modeActive]} onPress={()=>{setMode(view);setTab('Briefing');}}><Text style={[s.modeLabel,view===mode&&s.modeActiveLabel]}>{view}</Text></Pressable>)}</View>
-        <View style={s.card}><Text style={s.subheading}>Your sportsbooks</Text>{books.map(b=><Pressable accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(b)}} onPress={()=>setSelected(prev=>prev.includes(b)?prev.filter(x=>x!==b):[...prev,b])} key={b} style={s.evidenceRow}><Text style={s.body}>{b}</Text><Text style={selected.includes(b)?s.checked:s.caption}>{selected.includes(b)?'✓ Included':'Excluded'}</Text></Pressable>)}</View>
-        <View style={s.card}><Text style={s.subheading}>Markets and alerts</Text><Text style={s.body}>Live research supports pregame spreads and totals. Watches and updates are available only in the sample replay. Your settings apply for this session.</Text></View>
+        <View style={s.card}><Text style={s.subheading}>Your sportsbooks</Text>{books.map(b=><Pressable accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(b)}} onPress={()=>setProfile(prev=>({...prev,books:prev.books.includes(b)?prev.books.filter(x=>x!==b):[...prev.books,b]}))} key={b} style={s.evidenceRow}><Text style={s.body}>{b}</Text><Text style={selected.includes(b)?s.checked:s.caption}>{selected.includes(b)?'✓ Included':'Excluded'}</Text></Pressable>)}</View>
+        <View style={s.card}><Text style={s.subheading}>Markets and alerts</Text><Text style={s.body}>Live research supports pregame spreads and totals. League, market, books, and exact-line watches are saved on this device.</Text></View>
       </>}
       <Text style={s.footer}>{mode==='Demo replay'?'Sample data only. Juju does not place bets.':'Research only. Juju does not place bets.'}</Text>
     </ScrollView>
-    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&watches.length?' · '+watches.length:''}</Text></Pressable>)}</View></View>
+    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><Text style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','≡'][i]}</Text><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&!!(mode==='Live research'?profile.watches.length:watches.length)?' · '+(mode==='Live research'?profile.watches.length:watches.length):''}</Text></Pressable>)}</View></View>
   </SafeAreaView>;
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}

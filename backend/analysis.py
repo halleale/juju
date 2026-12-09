@@ -42,21 +42,49 @@ def lag_for(q, peers, earlier):
     return moved if len(moved)>=2 else []
 
 
+def anchors(snapshots, now):
+    indexed=[]
+    for snap in snapshots[1:]:
+        at=timestamp(snap['ingestedAt'])
+        if not at or not timedelta(0) <= now-at <= timedelta(minutes=20):
+            break
+        indexed.append(active_quotes(snap,at))
+    return indexed
+
+
+def retained_lag(q, peers, history):
+    key=(q['eventId'],q['bookKey'],q['selection'])
+    # Walk backward to the last common number, only while the original offer
+    # was continuously observed at the same point and price. Verify peers
+    # never became better than the held offer between the origin and now.
+    unbroken=list(peers)
+    for earlier in history:
+        old=earlier.get(key)
+        if (not old or not same_game(old,q) or (old['line'],old['odds'])!=(q['line'],q['odds']) or
+            timestamp(old['providerUpdatedAt'])>timestamp(q['providerUpdatedAt'])):
+            return []
+        unbroken=[p for p in unbroken if (prev:=earlier.get((q['eventId'],p['bookKey'],p['selection']))) and
+                  same_game(p,prev) and timestamp(prev['providerUpdatedAt'])<=timestamp(p['providerUpdatedAt']) and
+                  favorable(q['selection'],prev['line'])<=favorable(q['selection'],q['line'])]
+        if len(unbroken)<2:
+            return []
+        lag=lag_for(q,unbroken,earlier)
+        if lag:
+            return lag
+    return []
+
+
 def holdouts(snapshots, now):
-    if len(snapshots)<2:
+    history=anchors(snapshots,now)
+    if not history:
         return []
-    prior=snapshots[1]
-    at=timestamp(prior['ingestedAt'])
-    if not at or not timedelta(0) <= now-at <= timedelta(minutes=20):
-        return []
-    earlier=active_quotes(prior,at)
     groups={}
     for q in active_quotes(snapshots[0],now).values():
         groups.setdefault((q['eventId'],q['selection']),[]).append(q)
     found=[]
     for peers in groups.values():
         for q in peers:
-            lag=lag_for(q,[p for p in peers if p['bookKey']!=q['bookKey'] and same_game(p,q)],earlier)
+            lag=retained_lag(q,[p for p in peers if p['bookKey']!=q['bookKey'] and same_game(p,q)],history)
             if lag:
                 found.append({'eventId':q['eventId'],'bookKey':q['bookKey'],'selection':q['selection'],
                               'line':q['line'],'odds':q['odds'],'at':q['providerUpdatedAt'],'peers':lag})
@@ -73,7 +101,7 @@ def analysis(snapshots, event, now, contexts):
         observed = timestamp(snap['ingestedAt'])
         if observed and now - timedelta(hours=72) <= observed <= now:
             safe_history.append((observed, active_quotes(snap, observed)))
-    recent_prior = next(((at, rows) for at, rows in safe_history[1:] if now - at <= timedelta(minutes=20)), None)
+    recent_index = anchors(snapshots,now)
     cur_lookup = {(q['eventId'], q['bookKey'], q['selection']): q for q in current}
     offers = []
     for q in current:
@@ -89,7 +117,7 @@ def analysis(snapshots, event, now, contexts):
         if not points or points[-1]['at'] != q['providerUpdatedAt'] or points[-1]['line'] != q['line'] or points[-1]['odds'] != q['odds']:
             points = []  # conflicting timestamp history; don't attribute a move
         peers = [p for p in current if p['selection'] == q['selection'] and p['bookKey'] != q['bookKey'] and same_game(p,q)]
-        lag = lag_for(q,peers,recent_prior[1]) if recent_prior else []
+        lag = retained_lag(q,peers,recent_index)
         refs = []
         # Whole lines can push. Don't present a binary cover probability on those lines.
         if abs(q['line']) % 1 == .5:

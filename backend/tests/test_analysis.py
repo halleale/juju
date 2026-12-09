@@ -107,3 +107,24 @@ class ResearchTests(unittest.TestCase):
                 self.assertEqual(slate('nba','spreads')['quotes'][0]['line'],3.5)
             self.assertEqual(calls,['spreads','totals'])
             self.assertEqual(db.usage('odds',N)['dailyReservedCredits'],2)
+
+    def test_holdout_survives_fresh_unchanged_scan_and_drops_on_price_change(self):
+        from backend.analysis import holdouts
+        start=snap(T,[q(b,T) for b in BOOKS])
+        middle=snap(N,[q(BOOKS[0]),q(BOOKS[1],point=42.5),q(BOOKS[2],point=41.5)])
+        later=N+timedelta(seconds=35)
+        current=snap(later,[q(BOOKS[0],later),q(BOOKS[1],later,42.5),q(BOOKS[2],later,41.5)])
+        self.assertEqual(len(holdouts([current,middle,start],later)),1)
+        self.assertEqual(len(analysis([current,middle,start],'x',later,[])['offers'][0]['lag']),2)
+        current['data']['quotes'][0]['odds']=-115
+        self.assertEqual(holdouts([current,middle,start],later),[])
+        self.assertEqual(holdouts([middle,start],N+timedelta(minutes=3)),[])
+
+    def test_game_links_are_exact_https_game_routes_only(self):
+        from backend.booklinks import game_link
+        ok='https://sportsbook.draftkings.com/event/celtics-knicks/1823456'
+        self.assertEqual(game_link('draftkings',ok),ok)
+        for bad in (ok+'?addToBetSlip=1',ok.replace('https','http'),ok.replace('.com/','.com.evil.invalid/'),
+                    'https://sportsbook.draftkings.com/betslip/888',ok.replace('/event/','/event/%2F'),
+                    'https://sportsbook.fanduel.com/basketball/nba/celtics-1222'):
+            self.assertIsNone(game_link('draftkings',bad))
