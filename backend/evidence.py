@@ -1,4 +1,5 @@
 """Import editor-verified, timestamped evidence; do not turn it into an adjusted probability."""
+import json
 import math
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -24,7 +25,7 @@ def source(value):
         raise ValueError('Use a public HTTPS source URL without tracking or credentials.')
     if not any(s.hostname == root or s.hostname.endswith('.'+root) for root in (
         'nfl.com','patriots.com','gillettestadium.com','nba.com','ncaa.com','kenpom.com','espn.com','weather.gov','noaa.gov','vsin.com','github.com','draftkings.com','fanduel.com','betmgm.com',
-        'nflverse.com','circasports.com','ncaa.org','secsports.com'
+        'nflverse.com','circasports.com','ncaa.org','secsports.com','theacc.com'
     )):
         raise ValueError('Use an approved source domain; add new source domains after review.')
     return s.geturl()
@@ -41,9 +42,13 @@ def evidence(entry, teams, league, kickoff, now):
         raise ValueError('Evidence team must match the provider matchup.')
     if kind == 'availability':
         status = entry.get('status')
-        if team not in teams or status not in ('Out','Doubtful','Questionable','Probable','Available'):
+        allowed = {'Out','Doubtful','Questionable','Probable','Available'}
+        if league == 'ncaab':
+            allowed.add('Game Time Decision')
+        if team not in teams or not isinstance(status, str) or status not in allowed:
             raise ValueError('Invalid player, team, or game designation.')
-        detail=f"{text(entry.get('player'),70)} ({team}) · {status}."
+        player=text(entry.get('player'),70)
+        detail=f"{player} ({team}) · {status}."
         title='Player availability'
     elif kind == 'rest':
         a,b=(num(entry.get(k),0,240) for k in ('awayHours','homeHours'))
@@ -81,7 +86,8 @@ def evidence(entry, teams, league, kickoff, now):
     return {'kind': kind,'title':title,'detail':detail,'url':url,
             'secondaryUrl':entry.get('secondaryUrl') if kind=='weather' and entry.get('roof') in ('outdoor','open') else None,
             'market':entry.get('market') if kind=='splits' else None,
-            'observedAt':at.isoformat(),'validThrough':until.isoformat()}
+            'observedAt':at.isoformat(),'validThrough':until.isoformat(),
+            **({'team':team,'player':player,'status':status} if kind=='availability' else {})}
 
 
 def ingest(db, league, event, payload, now):
@@ -99,4 +105,56 @@ def ingest(db, league, event, payload, now):
     kickoff=timestamp(q['kickoff'])
     data={'kickoff':q['kickoff'],'teams':[q['away'],q['home']],
           'entries':[evidence(row,(q['away'],q['home']),league,kickoff,now) for row in payload]}
-    db.save('verified-context',f'{league}:{event}',data,now)
+    target=f'{league}:{event}'
+    if league == 'ncaab':
+        save_college_update(db,target,data,now)
+    else:
+        db.save('verified-context',target,data,now)
+
+
+def save_college_update(db,target,data,now):
+    def key(row):
+        if row.get('kind')=='availability' and row.get('player') and row.get('team'):
+            return ('availability',row['team'],row['player'].casefold())
+        return None
+
+    incoming=data['entries']
+    keys=[k for row in incoming if (k:=key(row))]
+    if len(set(keys)) != len(keys):
+        raise ValueError('Duplicate player in the same college update.')
+    with db.connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        prior=conn.execute("SELECT at,body FROM snapshots WHERE provider='verified-context' AND target=? ORDER BY id DESC LIMIT 1",
+                           (target,)).fetchone()
+        by_player={}
+        context=[]
+        replaced={row['kind'] for row in incoming if row['kind']!='availability'}
+        if prior:
+            prior_at=timestamp(prior[0])
+            if not prior_at or prior_at>now:
+                raise ValueError('College update cannot precede the previous recording.')
+            saved=json.loads(prior[1])
+            if saved['teams']==data['teams'] and timestamp(saved['kickoff'])==timestamp(data['kickoff']):
+                for row in saved['entries']:
+                    valid=timestamp(row.get('validThrough'))
+                    if not valid or now>=valid:
+                        continue
+                    row={**row,'recordedAt':row.get('recordedAt') or prior_at.isoformat()}
+                    if k:=key(row):
+                        by_player[k]=row
+                    elif row['kind']!='availability' and row['kind'] not in replaced:
+                        context.append(row)
+        for row in incoming:
+            row={**row,'recordedAt':now.isoformat()}
+            if k:=key(row):
+                old=by_player.get(k)
+                if not old or timestamp(old['observedAt']) <= timestamp(row['observedAt']):
+                    by_player[k]=row
+            else:
+                context.append(row)
+        entries=[*by_player.values(),*context]
+        if len(entries)>64:
+            raise ValueError('Too many unexpired college entries; review the source bundle.')
+        data={**data,'entries':entries}
+        conn.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)',
+                     ('verified-context',target,now.isoformat(),json.dumps(data)))

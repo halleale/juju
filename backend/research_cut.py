@@ -36,9 +36,10 @@ def known_context(db, event, teams, kickoff, at, snapshot_id, league, market):
     if snap and snap['data'].get('teams') == teams and timestamp(snap['data'].get('kickoff')) == kickoff:
         for row in snap['data']['entries']:
             observed, valid = timestamp(row.get('observedAt')), timestamp(row.get('validThrough'))
-            if observed and valid and observed <= snap['at'] <= at < valid <= kickoff:
+            original = timestamp(row.get('recordedAt')) if 'recordedAt' in row else snap['at']
+            if observed and original and valid and observed <= original <= snap['at'] <= at < valid <= kickoff:
                 if row.get('market') in (None, market):
-                    observations.append({**row, 'recordedAt': snap['at'].isoformat(), 'sourceSnapshotId': snap['id']})
+                    observations.append({**row, 'recordedAt': original.isoformat(), 'sourceSnapshotId': snap['id']})
     if league != 'nfl':
         return observations
     official = db.execute('''SELECT published_at,body FROM pregame_briefings
