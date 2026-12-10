@@ -210,3 +210,18 @@ to create a small private, clearly dated record with at most one example per lea
 Do not commit the output or the private database. The recorded report does not refresh
 or place bets. The Expo app's continuous-data mode still needs an authenticated deployment
 of the read API before using real data on a phone outside the development environment.
+
+### Private saved-spreads phone beta
+
+Set RESEARCH_DB_PATH and run python -m backend.phone_today --out FILE for the
+offline view. It shows verified spreads as of each league's capture and charts
+real same-book, same-side observations. Page refreshes do not spend odds credits.
+Unavailable injury or weather evidence stays unverified.
+
+To refresh the underlying snapshot, use python -m backend.phone_refresh --slot
+YYYY-MM-DD-label --out FILE with the existing protected odds credential and
+database. The job has no retries and produces a replacement only if all three
+leagues have a new usable capture. Each dated slot can run once. Publish the
+generated page only to the owner-private preview. Never commit the database,
+generated report, or credentials to the application repo. This is periodic
+saved data, not a continuous feed or a live recommendation system.
