@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {AppState,Linking,Pressable,StyleSheet,Text,View} from 'react-native';
+import {AppState,Linking,Modal,Pressable,ScrollView,StyleSheet,Text,View} from 'react-native';
+import {SafeAreaView} from 'react-native-safe-area-context';
 import type {Book} from './briefing';
 import {decodeSlate,endpoint,freshness,groupMatchups} from './liveSlate';
 import type {LiveLeague,LiveMarket,ProviderSlate,QuoteStatus} from './liveSlate';
@@ -12,8 +13,10 @@ import Matchup from './Matchup';
 import {friendlyContext} from './matchup';
 import {briefingDecision,matchupVerdict} from './decision';
 import {contextQuality} from './researchDesk';
+import {todayBrief} from './today';
 
 export const researchOrigin=process.env.EXPO_PUBLIC_RESEARCH_API_URL?.trim()??'';
+const bookTitles:Record<string,string>={draftkings:'DraftKings',fanduel:'FanDuel',betmgm:'BetMGM'};
 const keys:Record<Book,string>={DraftKings:'draftkings',FanDuel:'fanduel',BetMGM:'betmgm'};
 const labels:Record<QuoteStatus,string>={current:'Current',book_timestamp_only:'Book timestamp only',stale:'Stale',unavailable:'Unverified',expired:'Expired'};
 const date=(s:string|null)=>s?new Date(s).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',timeZoneName:'short'}):'Not known';
@@ -26,32 +29,42 @@ const leagues:Record<LiveLeague,string>={nfl:'NFL',nba:'NBA',ncaab:'Men’s coll
 type Inputs={selected:Book[];onPreferences:()=>void;league:LiveLeague;market:LiveMarket;watches:Watch[];toggleWatch:(w:Watch)=>void};
 export default function LiveBriefing({selected,onPreferences,league,market,watches,toggleWatch,setLeague,setMarket}:
   Inputs&{setLeague:(x:LiveLeague)=>void;setMarket:(x:LiveMarket)=>void}){
-  return <View style={styles.page}>
-    <View style={styles.filterArea}>
-      <View style={styles.sportTabs} accessibilityLabel="League">
-        {(Object.keys(leagues) as LiveLeague[]).map(id=>
-        <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
-          style={[styles.sportTab,league===id&&styles.sportActive]} onPress={()=>setLeague(id)}>
-          <Text style={[styles.sportLabel,league===id&&styles.sportActiveLabel]}>{leagues[id]}</Text>
-        </Pressable>)}
-      </View>
+  const [filters,setFilters]=useState(false);
+  const nav=<>
+    <View style={styles.sportTabs} accessibilityLabel="League">
+      {(Object.keys(leagues) as LiveLeague[]).map(id=>
+      <Pressable accessibilityRole="button" accessibilityState={{selected:league===id}} key={id}
+        style={[styles.sportTab,league===id&&styles.sportActive]} onPress={()=>setLeague(id)}>
+        <Text style={[styles.sportLabel,league===id&&styles.sportActiveLabel]}>{leagues[id]}</Text>
+      </Pressable>)}
+    </View>
+    {filters&&<View style={styles.filterPanel}>
+      <Text style={styles.body}>Market</Text>
       <View style={styles.segments} accessibilityLabel="Market">
         {(['spreads','totals'] as const).map(id=>
           <Pressable accessibilityRole="button" accessibilityState={{selected:market===id}} key={id}
-            style={[styles.segment,market===id&&styles.segmentActive]} onPress={()=>setMarket(id)}>
+            style={[styles.segment,market===id&&styles.segmentActive]} onPress={()=>{setMarket(id);setFilters(false);}}>
             <Text style={[styles.segmentLabel,market===id&&styles.segmentActiveLabel]}>{id==='spreads'?'Spreads':'Totals'}</Text>
           </Pressable>)}
       </View>
-    </View>
-    <LeagueBriefing key={league+market} league={league} market={market} selected={selected} onPreferences={onPreferences} watches={watches} toggleWatch={toggleWatch}/>
-  </View>;
+      <Pressable accessibilityRole="button" style={styles.quiet} onPress={()=>{setFilters(false);onPreferences();}}>
+        <Text style={styles.quietText}>Manage sportsbooks · {selected.length}</Text>
+      </Pressable>
+    </View>}
+  </>;
+  return <LeagueBriefing key={league+market} league={league} market={market} selected={selected}
+    onPreferences={onPreferences} watches={watches} toggleWatch={toggleWatch}
+    nav={nav} filters={filters} toggleFilters={()=>setFilters(v=>!v)}/>;
 }
-function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatch}:Inputs){
+function LeagueBriefing({league,market,selected,watches,toggleWatch,nav,filters,toggleFilters}:
+    Inputs&{nav:React.ReactNode; filters:boolean; toggleFilters:()=>void}){
   const [state,setState]=useState<LoadState>({kind:researchOrigin?'loading':'idle',data:null});
   const [now,setNow]=useState(Date.now);
   const [includeOther,setIncludeOther]=useState(false);
   const [showAll,setShowAll]=useState(false);
+  const [showEvidence,setShowEvidence]=useState(false);
   const [open,setOpen]=useState<string|null>(null);
+  const [focusMove,setFocusMove]=useState(false);
   const [linkError,setLinkError]=useState(false);
   const [bookError,setBookError]=useState<string|null>(null);
   const controller=useRef<AbortController|null>(null);
@@ -86,32 +99,80 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
   const quotes=state.data?.quotes.filter(q=>selectedKeys.includes(q.bookKey))??[];
   const olderCount=quotes.filter(q=>!['current','expired'].includes(freshness(q,now))).length;
   const matches=state.data?groupMatchups(state.data,selectedKeys,now,includeOther):[];
-  const findings=matches.filter(m=>m.move||m.holdout).length;
-  const display=showAll?matches:matches.slice(0,5);
+  const brief=todayBrief(matches,selected.length,state.data?.status==='available');
+  const hasOpenMatch=matches.some(m=>m.id===open);
+  useEffect(()=>{if(state.kind==='ready'&&open&&!hasOpenMatch)setOpen(null);},[open,state.kind,hasOpenMatch]);
+  const openResearch=(id:string,featured:boolean)=>{setFocusMove(featured);setOpen(id);setLinkError(false);setBookError(null);setShowEvidence(false);};
+  const gameRow=(game:(typeof matches)[number],featured=false)=>{
+    const {id,groups,move,holdout,offer}=game;
+    const q=groups[0].rows[0];
+    const before=move&&(move.kind==='price'?oddsLabel(move.fromOdds):fmt(move.fromLine));
+    const after=move&&(move.kind==='price'?oddsLabel(move.toOdds):fmt(move.toLine));
+    const keyNumbers=move&&market==='spreads'&&league==='nfl'&&move.keyNumber?keyMargins(move.fromLine,move.toLine):[];
+    const headline=featured&&(move?
+      `${move.selection} ${before} → ${after}`:
+      holdout?`${holdout.selection} ${fmt(holdout.line)} still available`:null);
+    const summary=featured&&move?
+      `${bookTitles[move.bookKey]??move.bookKey} ${move.kind==='price'?'changed the price at the same line.':keyNumbers.length?
+        `moved around ${keyNumbers.join(' or ')}. That can change the result at that margin.`:'changed the line.'}`:
+      featured&&holdout?`${bookTitles[holdout.bookKey]??holdout.bookKey} kept the better number as ${holdout.peers.length} other books moved.`:null;
+    return <Pressable key={id} accessibilityRole="button"
+      accessibilityLabel={`${q.away} at ${q.home}. ${headline||kickoff(q.kickoff)}. ${summary||''} Open research`}
+      onPress={()=>openResearch(id,featured)} style={({pressed})=>[styles.gameRow,pressed&&styles.pressed]}>
+      <View style={styles.fill}>
+        <Matchup away={q.away} home={q.home} compact/>
+        {!!headline&&<Text style={styles.rowFinding}>{headline}</Text>}
+        <Text style={styles.body}>{summary||`${kickoff(q.kickoff)}${offer?'':' · No current quote'}`}</Text>
+      </View>
+      <Text accessible={false} style={styles.chevron}>›</Text>
+    </Pressable>;
+  };
   return <View style={styles.wrap}>
     <View style={styles.intro}>
       <View style={styles.fill}>
-        <Text accessibilityRole="header" style={styles.title}>Pregame briefing</Text>
-        <Text numberOfLines={1} style={styles.caption}>{state.data?.ingestedAt?`Last scan · ${date(state.data.ingestedAt)}`:'Pregame research'}</Text>
+        <Text accessibilityRole="header" style={styles.title}>Today</Text>
+        <Text style={styles.caption}>{market==='spreads'?'Spreads':'Totals'}{state.data?.ingestedAt?` · Scan ${date(state.data.ingestedAt)}`:''}</Text>
       </View>
       <View style={styles.controls}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Your books · ${selected.length}`} style={styles.quiet}
-          onPress={onPreferences}><Text style={styles.quietText}>Books · {selected.length}</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Filters" accessibilityState={{expanded:filters}} style={styles.quiet}
+          onPress={toggleFilters}><Text style={styles.quietText}>Filters {filters?'−':'+'}</Text></Pressable>
         {!!researchOrigin&&<Pressable accessibilityRole="button" accessibilityLabel="Refresh" style={styles.quiet}
           onPress={()=>void refresh()}><Text accessible={false} style={styles.refresh}>↻</Text></Pressable>}
       </View>
     </View>
+    {nav}
     {state.kind==='idle'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Live data isn’t configured</Text><Text style={styles.body}>Use the separate sample replay in Preferences.</Text></View>}
     {state.kind==='loading'&&<Text accessibilityLiveRegion="polite" style={styles.body}>Checking the latest saved scan…</Text>}
     {state.kind==='error'&&<View style={styles.card}><Text accessibilityRole="header" style={styles.subtitle}>Couldn’t reach Juju research</Text><Text style={styles.body}>No current prices shown. Try Refresh.</Text></View>}
     {state.kind==='ready'&&<View style={styles.feed}>
 
-      {!selected.length?<Text style={styles.body}>Select at least one sportsbook.</Text>:
-       state.data.status==='unavailable'?<Text style={styles.body}>No scan for this market has been collected yet.</Text>:
-       !matches.some(m=>m.offer)?<Text style={styles.body}>No verified current prices from your books.</Text>:
-       !findings?<View style={styles.empty}><Text style={styles.emptyTitle}>No new market moves</Text><Text style={styles.body}>No verified material changes from your books on the latest scan.</Text></View>:null}
-      {display.map(({id,groups,move,holdout,offer,injury,pass,context})=>{
-        const q=groups[0].rows[0], expanded=open===id;
+      <View style={styles.slateVerdict}>
+        <Text accessibilityRole="header" style={styles.slateTitle}>{brief.title}</Text>
+        <Text style={styles.finding}>{brief.description}</Text>
+      </View>
+      {!!brief.featured.length&&<View style={styles.list}>
+        <Text accessibilityRole="header" style={styles.sectionLabel}>What changed</Text>
+        {brief.featured.map(game=>gameRow(game,true))}
+      </View>}
+      {!!matches.length&&<View style={styles.list}>
+        <Pressable accessibilityRole="button" accessibilityState={{expanded:showAll}}
+          onPress={()=>setShowAll(v=>!v)} style={styles.disclosure}>
+          <Text style={styles.sectionLabel}>All games <Text style={styles.count}>{matches.length}</Text></Text>
+          <Text accessible={false} style={styles.chevron}>{showAll?'−':'+'}</Text>
+        </Pressable>
+        {showAll&&[...matches].sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff)).map(game=>gameRow(game))}
+        {showAll&&!!olderCount&&<Pressable accessibilityRole="button" accessibilityState={{expanded:includeOther}}
+          style={styles.quiet} onPress={()=>setIncludeOther(v=>!v)}>
+          <Text style={styles.quietText}>{includeOther?'Hide older or unverified quotes':`Show ${olderCount} older or unverified quotes`}</Text>
+        </Pressable>}
+      </View>}
+      {!matches.length&&!!olderCount&&<Pressable accessibilityRole="button" style={styles.quiet}
+        onPress={()=>{setIncludeOther(true);setShowAll(true);}}><Text style={styles.quietText}>Inspect older or unverified quotes</Text></Pressable>}
+      {matches.filter(game=>game.id===open).map(({id,groups,move,holdout,offer,injury,pass,context})=>{
+        const q=groups[0].rows[0];
+        const researchOffer=focusMove&&move?groups.flatMap(g=>g.rows).find(row=>
+          row.bookKey===move.bookKey&&row.selection===move.selection&&row.line===move.toLine&&
+          row.odds===move.toOdds&&row.providerUpdatedAt===move.toUpdatedAt)??offer:offer;
         const call=briefingDecision(offer,holdout,move,pass,market,now);
         const flagged=call.status==='look';
         const verdict=matchupVerdict(league,market);
@@ -122,50 +183,40 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
         if(injury?.entries.length)kinds.add('availability');
         const score=offer?scoreEvidence(offer,now,holdout?.peers.length??0,!!move,contextQuality(league,market,kinds)):null;
         const proof=context?friendlyContext(context.title,context.detail):(injury?.entries.length?`Official NFL report: ${injury.entries[0].player} is listed ${injury.entries[0].status.toLowerCase()}.`:null);
-        return <View key={id} style={[styles.card,flagged&&styles.findingCard]}>
-          <View style={styles.topline}>
-            <Text style={styles.tag}>{`MATCHUP TAKE · ${verdict.label.toUpperCase()}`}</Text>
-            <Text style={styles.kicker}>{kickoff(q.kickoff)}</Text>
-          </View>
-          <Matchup away={q.away} home={q.home}/>
-          <Text style={styles.finding}>{verdict.reason}</Text>
-          {call.offer&&offer&&<View style={styles.lead}
-            accessibilityLabel={`${flagged?'Better number, not a pick':'Current offer, not a pick'}: ${call.offer} at ${call.price} on ${call.book}`}>
-            <View style={styles.fill}>
-              <Text style={styles.offerLabel}>{flagged?'BETTER NUMBER · NOT A PICK':'CURRENT QUOTE · NOT A PICK'}</Text>
-              <Text style={styles.quoteName}>{call.offer}</Text>
-              <Text style={styles.quoteMeta}>{call.book} · checked {date(offer.providerUpdatedAt)}</Text>
-            </View>
-            <Text style={styles.quotePrice}>{call.price}</Text>
-          </View>}
-          <View style={styles.reason}>
-            <Text style={styles.finding}><Text style={styles.strong}>{flagged?'Price comparison  ':call.status==='watch'?'Market movement  ':''}</Text>{call.reason}</Text>
-            {!!call.limit&&<Text style={styles.body}><Text style={styles.strong}>Price comparison expires if  </Text>{call.limit}</Text>}
-            {!!proof&&(flagged||call.status==='watch')&&<Text style={styles.body} numberOfLines={expanded?undefined:3}><Text style={styles.strong}>Context  </Text>{proof}</Text>}
-          </View>
-          <View style={styles.actions}>
-            <Pressable accessibilityRole="button" accessibilityState={{expanded}} style={styles.primary} accessibilityLabel={expanded?'Hide research':'View research case'}
-              onPress={()=>{setOpen(expanded?null:id);setLinkError(false);}}>
-              <Text style={styles.primaryText}>{expanded?'Hide research':'View research case'}</Text>
-              <Text accessible={false} style={styles.primaryArrow}>{expanded?'−':'›'}</Text>
-            </Pressable>
-            {offer&&watch&&<Pressable accessibilityRole="button" accessibilityState={{selected:watching}}
-              accessibilityLabel={watching?'Watching · Remove':'Watch this exact line'} style={[styles.watch,watching&&styles.watchOn]}
-              onPress={()=>toggleWatch(watch)}><Text style={[styles.watchText,watching&&styles.watchTextOn]}>{watching?'✓ Watching':'+ Watch'}</Text></Pressable>}
-          </View>
-          {(destination||score)&&<View style={styles.after}>
-            {!!score&&<Text accessibilityLabel={`Evidence confidence ${score.score} out of 100. Not win probability.`} style={styles.score}>Evidence <Text style={styles.strong}>{score.score}/100</Text></Text>}
-            {destination&&offer&&<Pressable accessibilityRole="link" style={styles.bookLink}
-              onPress={()=>{setBookError(null);void Linking.openURL(destination.url).catch(()=>setBookError(id));}}>
-              <Text style={styles.bookLinkText}>{destination.game?`View game at ${offer.book}`:`Open ${offer.book} website`}</Text>
-              <Text accessible={false} style={styles.bookLinkText}>↗</Text>
-            </Pressable>}
-          </View>}
-          {bookError===id&&<Text style={styles.body}>Couldn’t open the sportsbook. Recheck the line in your book.</Text>}
-          {expanded&&<View style={styles.wrap}>
-            {!!score&&<Text style={styles.body}>Score breakdown: quote recency {score.fresh}/35 · market confirmation {score.confirmation}/40 · sourced context {score.context}/25. A transparent evidence rubric, not a calibrated model or an edge.</Text>}
-            <GameResearch key={id+String(state.data.ingestedAt)} origin={researchOrigin}
-              event={id} league={league} market={market} quotes={groups.flatMap(g=>g.rows)} now={now} focus={offer} confidence={score?.score}/>
+        return <Modal key={id} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setOpen(null)}>
+            <SafeAreaView style={styles.modal} accessibilityViewIsModal>
+              <View style={styles.modalBar}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Back to briefing" onPress={()=>setOpen(null)} style={styles.quiet}>
+                  <Text style={styles.back}>‹ Briefing</Text>
+                </Pressable>
+                <Text style={styles.kicker}>{leagues[league]} · {market==='spreads'?'Spread':'Total'}</Text>
+              </View>
+              <ScrollView contentContainerStyle={styles.detailBody} accessibilityLabel="Game research">
+              <Matchup away={q.away} home={q.home}/>
+              <View style={styles.verdict}>
+                 <Text accessibilityRole="header" style={styles.verdictTitle}>{verdict.label}</Text>
+                 <Text style={styles.finding}>{verdict.reason}</Text>
+                 {!!proof&&<Text style={styles.body}>{proof}</Text>}
+              </View>
+              <GameResearch key={id} origin={researchOrigin}
+                event={id} league={league} market={market} quotes={groups.flatMap(g=>g.rows)} now={now} scan={state.data.ingestedAt} focus={researchOffer}/>
+              {!!call.limit&&<Text style={styles.body}><Text style={styles.strong}>When the price comparison expires  </Text>{call.limit}</Text>}
+              {destination&&offer&&<Pressable accessibilityRole="link" style={styles.bookLink}
+                onPress={()=>{setBookError(null);void Linking.openURL(destination.url).catch(()=>setBookError(id));}}>
+                <Text style={styles.bookLinkText}>{destination.game?`View game at ${offer.book}`:`Open ${offer.book} website`}</Text>
+                <Text accessible={false} style={styles.bookLinkText}>↗</Text>
+              </Pressable>}
+              {bookError===id&&<Text style={styles.body}>Couldn’t open the sportsbook. Recheck the line in your book.</Text>}
+              {!!watch&&<Pressable accessibilityRole="button" accessibilityState={{selected:watching}}
+                accessibilityLabel={watching?'Remove from watchlist':'Watch this exact line'} style={[styles.watch,watching&&styles.watchOn]}
+                onPress={()=>toggleWatch(watch)}><Text style={[styles.watchText,watching&&styles.watchTextOn]}>{watching?'Watching':'Watch this line'}</Text></Pressable>}
+              <Pressable accessibilityRole="button" accessibilityState={{expanded:showEvidence}}
+                onPress={()=>setShowEvidence(v=>!v)} style={styles.disclosure}>
+                <Text style={styles.sectionLabel}>Data and sources</Text>
+                <Text accessible={false} style={styles.chevron}>{showEvidence?'−':'+'}</Text>
+              </Pressable>
+              {showEvidence&&<>
+              {!!score&&<Text style={styles.body}>Evidence quality {score.score}/100 · quote recency {score.fresh}/35 · market confirmation {score.confirmation}/40 · sourced context {score.context}/25. Not a win probability.</Text>}
             {move&&<Text style={styles.body}>The Odds API · {fmt(move.fromLine)} ({oddsLabel(move.fromOdds)}) at {date(move.fromUpdatedAt)} → {fmt(move.toLine)} ({oddsLabel(move.toOdds)}) at {date(move.toUpdatedAt)}. A price change, loss of freshness, or a new exact number changes this comparison.</Text>}
             {league==='nfl'&&market==='spreads'&&move?.keyNumber&&<Text style={styles.body}>Why the exact number matters: a {keyMargins(move.fromLine,move.toLine).join(' or ')}-point margin can settle these spreads differently.</Text>}
             {league==='nfl'&&injury&&<View style={styles.wrap}>
@@ -183,48 +234,57 @@ function LeagueBriefing({league,market,selected,onPreferences,watches,toggleWatc
                 <Text style={[styles.price,status!=='current'&&styles.old]}>{oddsLabel(r.odds)}</Text>
               </View>;})}
             </View>)}
-          </View>}
-        </View>;
-      })}
-      {matches.length>5&&<Pressable accessibilityRole="button" style={styles.button} onPress={()=>setShowAll(v=>!v)}><Text style={styles.buttonText}>{showAll?'Show fewer games':`Show all ${matches.length} games`}</Text></Pressable>}
-      {!!olderCount&&<Pressable accessibilityRole="button" accessibilityState={{expanded:includeOther}} style={styles.button} onPress={()=>{setIncludeOther(v=>!v);setShowAll(false);}}><Text style={styles.buttonText}>{includeOther?'Hide older or unverified quotes':`Show ${olderCount} older or unverified quotes`}</Text></Pressable>}
+              </>}
+               </ScrollView>
+             </SafeAreaView>
+           </Modal>;
+       })}
     </View>}
-    {league!=='nfl'&&<Text style={styles.caption}>Basketball beta · manual scans</Text>}
   </View>;
 }
 const styles=StyleSheet.create({
- page:{gap:17},filterArea:{gap:8},sportTabs:{flexDirection:'row',borderBottomWidth:1,borderColor:ui.stroke,gap:15},
+ slateVerdict:{borderLeftWidth:2,borderLeftColor:ui.green,paddingLeft:14,paddingVertical:5,gap:5},
+ slateTitle:{fontFamily:type.family,color:ui.ink,fontWeight:'500',fontSize:30,lineHeight:35,letterSpacing:-1.25},
+ list:{borderTopWidth:1,borderColor:ui.stroke},
+ sectionLabel:{fontFamily:type.family,color:ui.ink,fontWeight:'500',fontSize:15,lineHeight:22,paddingVertical:8},
+ count:{fontSize:13,color:ui.muted,fontVariant:['tabular-nums']},
+ gameRow:{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:12,paddingHorizontal:5,borderTopWidth:1,borderColor:ui.stroke},
+ pressed:{backgroundColor:ui.soft},
+ rowFinding:{fontFamily:type.family,fontWeight:'500',color:ui.ink,fontSize:17,lineHeight:22,marginTop:6,fontVariant:['tabular-nums']},
+ chevron:{fontFamily:type.family,fontSize:22,lineHeight:25,color:ui.muted},
+ disclosure:{minHeight:46,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:10},
+ filterPanel:{borderRadius:12,padding:12,gap:4,backgroundColor:ui.paper,alignItems:'flex-start'},
+ verdict:{gap:4,paddingTop:3},verdictTitle:{fontFamily:type.family,color:ui.ink,fontSize:29,lineHeight:35,fontWeight:'500',letterSpacing:-1.7},
+ modal:{flex:1,backgroundColor:ui.bg},modalBar:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,borderBottomWidth:1,borderColor:ui.stroke},
+ back:{fontFamily:type.family,color:ui.ink,fontSize:15,fontWeight:'600'},
+ detailBody:{alignSelf:'center',width:'100%',maxWidth:520,paddingHorizontal:20,paddingTop:18,paddingBottom:36,gap:16},
+
+ sportTabs:{flexDirection:'row',borderBottomWidth:1,borderColor:ui.stroke,gap:15},
  sportTab:{flex:1,minHeight:44,borderBottomWidth:2,borderColor:'transparent',alignItems:'center',justifyContent:'center',paddingHorizontal:3},
- sportActive:{borderColor:ui.ink},sportLabel:{fontFamily:type.family,color:ui.muted,fontSize:14,fontWeight:'600',textAlign:'center'},sportActiveLabel:{color:ui.ink,fontWeight:'700'},
+ sportActive:{borderColor:ui.green},sportLabel:{fontFamily:type.family,color:ui.muted,fontSize:14,fontWeight:'500',textAlign:'center'},sportActiveLabel:{color:ui.ink,fontWeight:'500'},
  segments:{flexDirection:'row',alignSelf:'flex-start',alignItems:'center',gap:5},
  segment:{minHeight:42,minWidth:83,alignItems:'center',justifyContent:'center',borderRadius:6,paddingHorizontal:10},
- segmentActive:{backgroundColor:ui.soft},segmentLabel:{fontFamily:type.family,color:ui.muted,fontSize:13,fontWeight:'700'},segmentActiveLabel:{color:ui.ink,fontWeight:'700'},
+ segmentActive:{backgroundColor:ui.soft},segmentLabel:{fontFamily:type.family,color:ui.muted,fontSize:13,fontWeight:'600'},segmentActiveLabel:{color:ui.ink,fontWeight:'600'},
  intro:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},controls:{flexDirection:'row',gap:4,alignItems:'center'},
  quiet:{minHeight:44,minWidth:44,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6},
- quietText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},refresh:{fontFamily:type.family,color:ui.ink,fontSize:22,fontWeight:'700',lineHeight:26},
- wrap:{gap:12},feed:{gap:13},fill:{flex:1,minWidth:0},caption:{fontFamily:type.family,color:ui.muted,fontSize:12,marginTop:2},
- kicker:{fontFamily:type.family,color:ui.muted,fontSize:11,fontWeight:'600',flexShrink:1,textAlign:'right'},title:{fontFamily:type.family,color:ui.ink,fontSize:26,lineHeight:32,fontWeight:'700',letterSpacing:-1},
- subtitle:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'800',letterSpacing:-.45,lineHeight:26},body:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'800'},
- card:{backgroundColor:ui.paper,borderColor:ui.stroke,borderWidth:1,borderRadius:10,padding:13,gap:9},
- findingCard:{borderColor:ui.stroke},
- topline:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:8},
- tag:{fontFamily:type.family,fontSize:10,lineHeight:14,letterSpacing:1.3,color:ui.muted,fontWeight:'800'},
- tagGood:{color:ui.green},finding:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},
- lead:{flexDirection:'row',alignItems:'center',gap:9,padding:11,backgroundColor:ui.soft,borderRadius:7},
- offerLabel:{fontFamily:type.family,color:ui.green,fontSize:9,fontWeight:'800',letterSpacing:.9,marginBottom:2},quoteName:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'800',lineHeight:23,letterSpacing:-.3},
- quoteMeta:{fontFamily:type.family,color:ui.muted,fontSize:11,marginTop:1},quotePrice:{fontFamily:type.family,color:ui.ink,fontSize:24,lineHeight:29,fontWeight:'700',fontVariant:['tabular-nums'],letterSpacing:-.7},
- reason:{gap:4},actions:{flexDirection:'row',alignItems:'stretch',gap:8,paddingTop:2},
- primary:{flex:1,minHeight:44,flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:5,paddingHorizontal:11,borderRadius:6,backgroundColor:ui.white},
- primaryText:{fontFamily:type.family,color:ui.inverse,fontSize:13,fontWeight:'700',flexShrink:1},primaryArrow:{fontFamily:type.family,fontSize:19,color:ui.inverse,fontWeight:'700'},
- watch:{minHeight:44,minWidth:89,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},
- watchOn:{backgroundColor:ui.greenBg},watchText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'800'},watchTextOn:{color:ui.green},
- after:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:6,minHeight:41},
- score:{fontFamily:type.family,fontSize:11,color:ui.muted,fontWeight:'600'},
+ quietText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'600'},refresh:{fontFamily:type.family,color:ui.ink,fontSize:22,fontWeight:'600',lineHeight:26},
+ wrap:{gap:12},feed:{gap:18,paddingTop:7},fill:{flex:1,minWidth:0},caption:{fontFamily:type.family,color:ui.muted,fontSize:12,marginTop:2},
+ kicker:{fontFamily:type.family,color:ui.muted,fontSize:12,fontWeight:'600',flexShrink:1},title:{fontFamily:type.family,color:ui.ink,fontSize:27,lineHeight:32,fontWeight:'500',letterSpacing:-1.2},
+ subtitle:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'600',letterSpacing:-.45,lineHeight:26},body:{fontFamily:type.family,fontSize:13,lineHeight:19,color:ui.muted},strong:{color:ui.ink,fontWeight:'600'},
+ card:{backgroundColor:ui.paper,borderRadius:16,padding:16,gap:13},
+
+
+
+ finding:{fontFamily:type.family,color:ui.muted,fontSize:14,lineHeight:20},
+
+ watch:{minHeight:44,minWidth:89,justifyContent:'center',alignItems:'center',paddingHorizontal:8,borderRadius:6,backgroundColor:'transparent'},
+ watchOn:{backgroundColor:ui.greenBg},watchText:{fontFamily:type.family,color:ui.ink,fontSize:12,fontWeight:'600'},watchTextOn:{color:ui.green},
+
+
  bookLink:{flexDirection:'row',alignItems:'center',gap:4,minHeight:44,marginLeft:'auto',flexShrink:1,justifyContent:'flex-end'},
- bookLinkText:{fontFamily:type.family,fontSize:12,fontWeight:'700',color:ui.ink,flexShrink:1},
+ bookLinkText:{fontFamily:type.family,fontSize:12,fontWeight:'600',color:ui.ink,flexShrink:1},
  offer:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',borderTopWidth:1,borderColor:ui.stroke,paddingVertical:8,gap:8},
- book:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'800'},price:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'700',fontVariant:['tabular-nums']},old:{color:ui.muted},
+ book:{fontFamily:type.family,color:ui.ink,fontSize:14,fontWeight:'600'},price:{fontFamily:type.family,color:ui.ink,fontSize:20,fontWeight:'600',fontVariant:['tabular-nums']},old:{color:ui.muted},
  button:{borderWidth:1,borderColor:ui.stroke,borderRadius:7,minHeight:44,paddingHorizontal:10,alignSelf:'flex-start',justifyContent:'center',backgroundColor:ui.soft},
- buttonText:{fontFamily:type.family,color:ui.ink,fontSize:13,fontWeight:'800'},
- empty:{borderRadius:9,padding:13,backgroundColor:ui.soft,gap:4},emptyTitle:{fontFamily:type.family,fontSize:15,fontWeight:'700',color:ui.ink},
+ buttonText:{fontFamily:type.family,color:ui.ink,fontSize:13,fontWeight:'600'},
 });

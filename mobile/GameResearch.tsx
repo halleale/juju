@@ -7,7 +7,9 @@ import {type,ui} from './visual';
 import {compareBenchmark,researchCoverage} from './researchDesk';
 import type {AngleKind} from './researchDesk';
 import {friendlyContext} from './matchup';
-import {matchupVerdict} from './decision';
+import SavedTrend from './SavedTrend';
+import {savedTrend} from './trend';
+
 
 type Tick={line:number;odds:number;at:string};
 type Offer=Tick&{book:string;bookKey:string;selection:string;history:Tick[];lag:(Tick&{book:string})[];
@@ -33,13 +35,14 @@ function parse(s:unknown,league:LiveLeague,market:LiveMarket,event:string):Resul
     contexts:r.contexts.filter(c=>c&&typeof c.title==='string'&&typeof c.detail==='string'&&safe(c.url)&&ts(c.observedAt)&&ts(c.validThrough)),
   };
 }
-export default function GameResearch({origin,event,league,market,quotes,now,focus,confidence}:{
-  origin:string;event:string;league:LiveLeague;market:LiveMarket;quotes:ProviderQuote[];now:number;focus?:ProviderQuote;confidence?:number;
+export default function GameResearch({origin,event,league,market,quotes,now,scan,focus,confidence}:{
+  origin:string;event:string;league:LiveLeague;market:LiveMarket;quotes:ProviderQuote[];now:number;scan?:string|null;focus?:ProviderQuote;confidence?:number;
 }){
   const [data,setData]=useState<Result|null>(null);
   const [failed,setFailed]=useState(false);
   const [linkError,setLinkError]=useState(false);
   const [choice,setChoice]=useState('');
+  const [tab,setTab]=useState<'Why'|'What could change it'|'Line history'>('Why');
   useEffect(()=>{
     const request=new AbortController();
     const url=new URL('/v1/game-analysis',endpoint(origin,league,market));
@@ -51,12 +54,13 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
       if(!request.signal.aborted)setData(payload);
     }).catch(()=>{if(!request.signal.aborted)setFailed(true);}).finally(()=>clearTimeout(limit));
     return ()=>{clearTimeout(limit);request.abort();};
-  },[origin,event,league,market]);
+  },[origin,event,league,market,scan]);
   if(!data)return <Text style={s.text}>{failed?'Couldn’t load the game analysis.':'Loading saved game analysis…'}</Text>;
   const current=data.offers.filter(o=>quotes.some(q=>q.bookKey===o.bookKey&&q.selection===o.selection&&q.line===o.line&&q.odds===o.odds&&q.providerUpdatedAt===o.at&&freshness(q,now)==='current'));
   const id=(o:Offer)=>JSON.stringify([o.bookKey,o.selection,o.line,o.odds]);
   const preferred=focus?current.find(o=>o.bookKey===focus.bookKey&&o.selection===focus.selection&&o.line===focus.line&&o.odds===focus.odds):null;
   const offer=current.find(o=>id(o)===choice)??preferred??current.find(o=>o.lag.length>=2)??current[0];
+  const history=offer?savedTrend(offer.history,now)?.rows??[]:[];
   const kickoff=Date.parse(quotes[0]?.kickoff);
   const fresh=(at:string)=>now<kickoff&&now>=Date.parse(at)&&now-Date.parse(at)<=(kickoff-now<=3600_000?120_000:300_000);
   const lag=offer?.lag.filter(x=>fresh(x.at))??[];
@@ -69,13 +73,17 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
   const other=offer?current.find(o=>o.selection!==offer.selection&&o.bookKey===offer.bookKey&&
     (market==='totals'?o.line===offer.line:o.line===-offer.line)):undefined;
   const benchmark=offer?compareBenchmark(estimate,offer.breakEven):null;
-  const lineupGap=notes.find(n=>n.kind==='availability'&&/\b(?:Questionable|Doubtful)\b/i.test(n.detail));
+  const lineupGap=notes.find(n=>n.kind==='availability'&&/\b(?:Questionable|Doubtful|Game Time Decision)\b/i.test(n.detail));
   const open=(url:string)=>{if(safe(url))void Linking.openURL(url).catch(()=>setLinkError(true));};
   return <View style={s.box}>
-    <Text accessibilityRole="header" style={s.title}>The research case</Text>
-    <Text style={s.strong}>Matchup take: no pick</Text>
-    <Text style={s.text}>{matchupVerdict(league,market).reason}</Text>
-    {!!lineupGap&&<Text style={s.text}>Lineup uncertainty: {lineupGap.detail}. Juju hasn’t measured the player’s impact on this line.</Text>}
+    <View style={s.tabs} accessibilityLabel="Research sections">
+      {(['Why','What could change it','Line history'] as const).map(name=>
+        <Pressable accessibilityRole="button" key={name} accessibilityState={{selected:tab===name}}
+          onPress={()=>setTab(name)} style={[s.tab,tab===name&&s.tabOn]}>
+          <Text style={[s.tabText,tab===name&&s.tabTextOn]}>{name}</Text>
+        </Pressable>)}
+    </View>
+    {tab==='Why'&&<>
     {!offer?<Text style={s.text}>No exact offer is current enough to assess.</Text>:<>
       <View style={s.signal}>
         <Text style={s.strong}>{offer.selection} {of(offer)} · {offer.book}</Text>
@@ -99,8 +107,12 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
           'No fresh opposite-side quote at this exact number in the selected book. Juju won’t compare different lines as if they were the same.'}</Text>
       </View>
     </>}
-    <View style={s.section}>
-      <Text style={s.strong}>Angles Juju checked</Text>
+    </>}
+    {tab==='What could change it'&&<View style={s.section}>
+      <Text accessibilityRole="header" style={s.strong}>What Juju will recheck</Text>
+      <Text style={s.text}>A confirmed lineup update or a materially different price can change the research. Neither is enough on its own to make a pick.</Text>
+      {!!lineupGap&&<Text style={s.text}>Lineup uncertainty: {lineupGap.detail} Juju hasn’t measured the player’s impact on this line.</Text>}
+      <Text style={s.strong}>Sources and gaps</Text>
       {coverage.map(a=>{
         const rows=notes.filter(n=>n.kind===a.id||(!n.kind&&n.title==='Rest and schedule'&&a.id==='rest'));
         return <View key={a.id} style={s.note}>
@@ -117,16 +129,24 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
             </View>):<Text style={s.text}>{a.missing}</Text>}
         </View>;
       })}
-    </View>
-    {offer&&<View style={s.section}>
-      <Text style={s.strong}>Compare offers and line history</Text>
+    </View>}
+    {tab==='Line history'&&!offer&&<Text style={s.text}>No exact offer is current enough to show a verified history.</Text>}
+    {tab==='Line history'&&offer&&<View style={s.section}>
+      <Text accessibilityRole="header" style={s.strong}>Compare offers and line history</Text>
       <View style={s.options}>
         {current.map(o=><Pressable key={id(o)} accessibilityRole="button" accessibilityState={{selected:o===offer}}
           onPress={()=>setChoice(id(o))} style={[s.chip,o===offer&&s.on]}><Text style={s.text}>{o.selection} {fmt(o.line)} · {o.book}</Text></Pressable>)}
       </View>
       <Text style={s.strong}>Saved line history · {offer.book}</Text>
-      {offer.history.length>1?offer.history.map((x,i)=><Text key={x.at} style={s.text}>{i===0?'First in saved window · ':i===offer.history.length-1?'Latest · ':''}{time(x.at)} · {of(x)}</Text>):
-        <Text style={s.text}>Not enough reliable observations. First observed is not the opening line.</Text>}
+      {history.length>1?<View>
+        <SavedTrend history={history} cutoff={now} format={fmt}/>
+        <View style={s.historyRow}><Text style={s.historyAt}>Saved quote</Text><Text style={s.historyValue}>Line</Text><Text style={s.historyValue}>Price</Text></View>
+        {history.map((x,i)=><View key={x.at} style={s.historyRow}>
+          <Text style={s.historyAt}>{i===0?'First observed · ':i===history.length-1?'Latest · ':''}{time(x.at)}</Text>
+          <Text style={s.historyValue}>{fmt(x.line)}</Text><Text style={s.historyValue}>{oddsLabel(x.odds)}</Text>
+        </View>)}
+        <Text style={s.caption}>First observed is not necessarily the opening line.</Text>
+      </View>:<Text style={s.text}>Not enough verified observations to show movement.</Text>}
       <Text style={s.strong}>At this exact price</Text>
       <Text style={s.text}>{percent(offer.breakEven)} break-even{Number.isInteger(offer.line)?' on decisions, excluding pushes':''}. {estimate===null?'No independent exact-number benchmark yet.':
         `Other books imply ${percent(estimate)} after removing their margin. This is a market comparison, not Juju’s forecast.`}</Text>
@@ -137,8 +157,14 @@ export default function GameResearch({origin,event,league,market,quotes,now,focu
 }
 
 const s=StyleSheet.create({
- box:{padding:12,gap:10,borderRadius:8,backgroundColor:ui.soft,borderWidth:1,borderColor:ui.stroke},title:{fontFamily:type.family,color:ui.ink,fontWeight:'700',fontSize:17},
- text:{fontFamily:type.family,color:ui.muted,fontSize:13,lineHeight:19},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'800',fontSize:14},
+ tabs:{flexDirection:'row',flexWrap:'wrap',gap:4,borderBottomWidth:1,borderColor:ui.stroke},
+ tab:{paddingHorizontal:8,minHeight:44,justifyContent:'center',borderBottomWidth:2,borderBottomColor:'transparent'},
+ tabOn:{borderBottomColor:ui.green},tabText:{fontFamily:type.family,color:ui.muted,fontWeight:'600',fontSize:13},
+ tabTextOn:{color:ui.ink},historyRow:{flexDirection:'row',gap:8,alignItems:'center',minHeight:38,borderBottomWidth:1,borderColor:ui.stroke},
+ historyAt:{flex:1,fontFamily:type.family,color:ui.muted,fontSize:12},historyValue:{minWidth:50,textAlign:'right',fontFamily:type.family,color:ui.ink,fontSize:13,fontVariant:['tabular-nums']},
+
+ box:{gap:13},
+ text:{fontFamily:type.family,color:ui.muted,fontSize:14,lineHeight:22},strong:{fontFamily:type.family,color:ui.ink,fontWeight:'600',fontSize:14},
  options:{flexDirection:'row',flexWrap:'wrap',gap:5},chip:{minHeight:44,justifyContent:'center',paddingHorizontal:8,borderRadius:6,borderWidth:1,borderColor:ui.stroke,backgroundColor:ui.paper},
  on:{backgroundColor:ui.soft,borderColor:ui.weak},signal:{padding:9,gap:4,borderRadius:10,backgroundColor:ui.blueLight},note:{gap:4,borderTopWidth:1,borderColor:ui.stroke,paddingTop:8},
  section:{gap:6,borderTopWidth:1,borderColor:ui.stroke,paddingTop:10},angleHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:6},
