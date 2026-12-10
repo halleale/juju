@@ -34,17 +34,20 @@ class Links(HTMLParser):
 
 
 def parse_report(layout):
-    header=re.search(r'Injury Report:\s+(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}\s+[AP]M)',layout)
+    header=re.search(r'Injury\s+Report:\s+(\d{2}/\d{2}/\d{2}\s+\d{2}:\d{2}\s+[AP]M)',layout)
     if not header:
         raise ValueError('NBA injury report timestamp could not be verified.')
     published=datetime.strptime(' '.join(header.group(1).split()),'%m/%d/%y %I:%M %p').replace(tzinfo=ET)
     date=None
+    clock_group=None
     tip=None
     matchup=None
     team=None
     fields=None
     rows=[]
     for line in layout.splitlines():
+        if re.match(r"^\s*(?:Injury\s+Report:|Page\s+\d+\s+of\s+\d+\s*$)",line):
+            continue
         if all(k in line for k in ('Game Date','Game Time','Matchup','Team','Player Name','Current Status','Reason')):
             fields=[line.index(k) for k in ('Game Date','Game Time','Matchup','Team','Player Name','Current Status','Reason')]
             continue
@@ -55,12 +58,30 @@ def parse_report(layout):
         clock=line[t:m].strip()
         sides=line[m:tm].strip()
         club=line[tm:n].strip()
-        if re.fullmatch(r'\d{2}/\d{2}/\d{4}',d):
-            date=d
-        if re.fullmatch(r'[A-Z]{2,3}@[A-Z]{2,3}',sides):
-            matchup=sides
+        # NBA merges the date/time cells for matchups sharing a tip.
+        # A new date or invalid explicit group cannot inherit the prior time.
+        if d:
+            valid_date=re.fullmatch(r'\d{2}/\d{2}/\d{4}',d)
+            if not valid_date:
+                date=clock_group=tip=matchup=team=None
+                continue
+            if d!=date:
+                date=d
+                clock_group=tip=matchup=team=None
+        if clock:
+            clock_group=None
+            tip=matchup=team=None
+            if date and re.fullmatch(r'(?:0[1-9]|1[0-2]):[0-5]\d \(ET\)',clock):
+                try:
+                    clock_group=datetime.strptime(f'{date} {clock[:5]}','%m/%d/%Y %H:%M').replace(tzinfo=ET)
+                except ValueError:
+                    pass
+        if sides:
             team=None
-            tip=datetime.strptime(f'{date} {clock[:5]}','%m/%d/%Y %H:%M').replace(tzinfo=ET) if date and re.fullmatch(r'\d{2}:\d{2} \(ET\)',clock) else None
+            matchup=sides if re.fullmatch(r'[A-Z]{2,3}@[A-Z]{2,3}',sides) else None
+            tip=clock_group if matchup else None
+            if not matchup:
+                clock_group=None
         if club:
             team=club
         player=line[n:s].strip()
@@ -79,7 +100,8 @@ def from_pdf(raw):
     if not converter:
         raise ValueError('Install Poppler pdftotext on the private research server.')
     try:
-        return subprocess.run([converter,'-layout','-','-'],input=raw,capture_output=True,check=True,timeout=8).stdout.decode('utf-8')
+        # Fixed-pitch layout keeps column positions stable on pages without the header.
+        return subprocess.run([converter,'-layout','-fixed','4','-','-'],input=raw,capture_output=True,check=True,timeout=8).stdout.decode('utf-8')
     except (subprocess.SubprocessError, UnicodeError):
         raise ValueError('NBA PDF text was not readable.') from None
 
