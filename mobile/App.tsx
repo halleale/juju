@@ -158,7 +158,7 @@ function Screen(){
       </>}
       <Text style={s.footer}>{mode==='Demo replay'?'Sample data only. Juju does not place bets.':'Research only. Juju does not place bets.'}</Text>
     </ScrollView>
-    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><View style={[s.tabIcon,t===tab&&s.tabIconActive]}><Text accessible={false} style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','⚙︎'][i]}</Text></View><Text style={[s.tabText,t===tab&&s.activeColor]}>{t}{t==='Watchlist'&&!!(mode==='Live research'?profile.watches.length:watches.length)?' · '+(mode==='Live research'?profile.watches.length:watches.length):''}</Text></Pressable>)}</View></View>
+    <View style={s.nav}><View style={s.navInner}>{tabs.map((t,i)=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} accessibilityLabel={t==='Briefing'&&mode==='Live research'?'Today':t} style={[s.tab,t===tab&&s.tabActive]} onPress={()=>setTab(t)}><View style={[s.tabIcon,t===tab&&s.tabIconActive]}><Text accessible={false} style={[s.tabNum,t===tab&&s.activeColor]}>{['▤','◷','⚙︎'][i]}</Text></View><Text style={[s.tabText,t===tab&&s.activeColor]}>{t==='Briefing'&&mode==='Live research'?'Today':t}{t==='Watchlist'&&!!(mode==='Live research'?profile.watches.length:watches.length)?' · '+(mode==='Live research'?profile.watches.length:watches.length):''}</Text></Pressable>)}</View></View>
   </SafeAreaView>;
 }
 export default function App(){return <SafeAreaProvider><Screen/></SafeAreaProvider>;}
