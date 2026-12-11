@@ -1,0 +1,300 @@
+"""Bounded three-league research cycle. No wagers, generated claims, or model picks."""
+import argparse
+from collections import defaultdict
+from datetime import timedelta
+import fcntl
+from html import escape
+import json
+import os
+from pathlib import Path
+import re
+from urllib.parse import urlencode, urlsplit
+
+from .briefing import active_quotes, build_findings
+from .injuries import InjuryReader, SOURCE as NFL_INJURIES
+from .live_pilot import LEAGUES, available_credits
+from .nba_injuries import collect_report, for_game
+from .providers import ProviderError, Providers, SPORTS, timestamp
+from .store import BudgetExceeded, Store, utcnow
+from .weather import collect_weather
+
+ODDS_SOURCE = 'https://the-odds-api.com/liveapi/guides/v4/'
+CAPTURE_WINDOW = timedelta(hours=28)
+RESULT_WINDOW = timedelta(days=2)
+EVIDENCE_MAX_AGE = timedelta(minutes=15)
+
+
+def event_identity(q):
+    start = timestamp(q.get('kickoff'))
+    event, home, away = (q.get(k) for k in ('eventId', 'home', 'away'))
+    if start and all(isinstance(v, str) and v for v in (event, home, away)) and home != away:
+        return event, home, away, start
+    return None
+
+
+def normalize_finals(raw, league, at):
+    if not isinstance(raw, list):
+        raise ProviderError('Scores response was not a list.')
+    rows, dup = {}, set()
+    for event in raw:
+        if not isinstance(event, dict) or event.get('sport_key') != SPORTS[league] or event.get('completed') is not True:
+            continue
+        ident = event_identity({'kickoff': event.get('commence_time'), 'eventId': event.get('id'),
+                                'home': event.get('home_team'), 'away': event.get('away_team')})
+        if not ident:
+            continue
+        event_id, home, away, kickoff = ident
+        updated = timestamp(event.get('last_update'))
+        if not updated or not kickoff < updated <= at or not 0 < (at-kickoff).total_seconds() <= RESULT_WINDOW.total_seconds():
+            continue
+        score, values = {}, event.get('scores')
+        if not isinstance(values, list) or len(values) != 2:
+            continue
+        for row in values:
+            if not isinstance(row, dict):
+                continue
+            team, value = row.get('name'), str(row.get('score'))
+            if isinstance(team, str) and team in (home, away) and re.fullmatch(r'[0-9]{1,3}', value):
+                score[team] = int(value)
+        if set(score) != {home, away}:
+            continue
+        if event_id in rows:
+            dup.add(event_id)
+        rows[event_id] = {'eventId':event_id, 'home':home, 'away':away, 'kickoff':kickoff.isoformat(),
+                          'homeScore':score[home], 'awayScore':score[away], 'providerUpdatedAt':updated.isoformat()}
+    return [row for k,row in rows.items() if k not in dup]
+
+
+def collect_finals(client, league):
+    key = os.getenv('ODDS_API_KEY')
+    if not key:
+        raise ProviderError('Scores credential is not configured.')
+    now = client.clock()
+    ticket = client.store.reserve('odds', 2, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT','30')),
+                                  int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT','450')), now)
+    params = urlencode({'apiKey':key,'daysFrom':2,'dateFormat':'iso'})
+    body, headers = client.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/scores?{params}')
+    try:
+        cost = int({k.lower():v for k,v in headers.items()}.get('x-requests-last', '2'))
+    except (ValueError, TypeError):
+        cost = 2
+    client.store.reconcile(ticket, cost)
+    if cost > 2:
+        raise BudgetExceeded('Unexpected score quota charge. Further collection stopped.')
+    at = client.clock()
+    try:
+        finals = normalize_finals(json.loads(body), league, at)
+    except (ValueError, TypeError):
+        raise ProviderError('Scores response could not be parsed.') from None
+    client.store.save('odds-finals', league, {'results': finals, 'sourceUrl':ODDS_SOURCE}, at)
+    return client.store.latest('odds-finals', league)
+
+
+def eligible_spreads(snap, now):
+    if not snap:
+        return {}
+    at = timestamp(snap.get('ingestedAt'))
+    if not at or at > now:
+        return {}
+    grouped = defaultdict(list)
+    for q in active_quotes(snap, at).values():
+        identity = event_identity(q)
+        if not identity or q['market'] != 'Spread' or q['line'] % .5 != 0 or not at < identity[-1] <= at+CAPTURE_WINDOW:
+            continue
+        grouped[q['eventId']].append(q)
+    # Provider event collisions or changed identities never reach research or settlement.
+    return {event:rows for event,rows in grouped.items() if len({event_identity(q) for q in rows}) == 1}
+
+
+def settle(offers, final):
+    ident=event_identity(final)
+    if not ident:
+        return []
+    out=[]
+    for q in offers:
+        if event_identity(q) != ident or q['selection'] not in (q['home'],q['away']):
+            continue
+        observed, updated = timestamp(q.get('capturedAt')), timestamp(final.get('providerUpdatedAt'))
+        if not observed or not updated or not observed < ident[-1] < updated:
+            continue
+        margin=final['homeScore']-final['awayScore']
+        adjusted=(margin if q['selection']==q['home'] else -margin)+q['line']
+        out.append({**q, 'settlement':'cover' if adjusted>0 else 'loss' if adjusted<0 else 'push',
+                    'homeScore':final['homeScore'],'awayScore':final['awayScore'],
+                    'resultUpdatedAt':final['providerUpdatedAt'],'resultSourceUrl':ODDS_SOURCE})
+    return out
+
+
+def open_decisions(db, league, now):
+    completed={x['data']['decisionKey'] for x in db.recent('agent-settlement',league,1024)}
+    return [x['data'] for x in db.recent('agent-decision',league,1024) if
+            x['data']['decisionKey'] not in completed and
+            timedelta(0) < now-timestamp(x['data']['kickoff']) <= RESULT_WINDOW]
+
+
+def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None):
+    db, now = client.store, client.clock()
+    moved = {x['eventId']:x for x in build_findings(snap, prior, {}, league)} if snap else {}
+    result=[]
+    for event, rows in eligible_spreads(snap, now).items():
+        q = rows[0]
+        start=timestamp(q['kickoff'])
+        if start<=now:
+            continue
+        evidence=[]
+        if league=='nfl' and injury_reader:
+            report=injury_reader.check(q)
+            if report and 0 <= (client.clock()-timestamp(report['checkedAt'])).total_seconds() <= EVIDENCE_MAX_AGE.total_seconds():
+                evidence += [dict(kind='availability', sourceUrl=NFL_INJURIES,
+                    checkedAt=report['checkedAt'], detail=f"{r['player']} ({r['team']}) · {r['status']}") for r in report['entries']]
+        if league=='nba' and nba:
+            evidence += [{**row,'sourceUrl':row.get('url') or nba['url']} for row in for_game(nba,q,client.clock())][:8]
+        venue=(venues or {}).get(event)
+        if league=='nfl' and venue:
+            try:
+                collect_weather(db,event,venue,client.clock(),client.transport)
+            except (ProviderError, ValueError, OSError, KeyError):
+                pass
+        if league=='nfl':
+            weather=db.latest('verified-context',f'nfl:{event}')
+            if weather and weather['data']['teams']==[q['away'],q['home']] and timestamp(weather['data']['kickoff'])==start:
+                evidence.extend({**e,'sourceUrl':e['url']} for e in weather['data']['entries']
+                                if e['kind']=='weather' and timestamp(e['observedAt']) <= now < timestamp(e['validThrough']))
+        # Same-book changes are observable data, never claimed to explain a move or predict a cover.
+        moves=moved.get(event,{}).get('moves',[])
+        context_missing=[]
+        if not any(row['kind']=='availability' for row in evidence):
+            context_missing.append('Player availability not verified for this matchup.')
+        if league=='nfl' and not any(row['kind']=='weather' for row in evidence):
+            context_missing.append('No verified outdoor kickoff forecast for this matchup.')
+        context_missing.append('No validated cover probability; no betting recommendation.')
+        saved=[{k:x[k] for k in ('eventId','kickoff','home','away','bookKey','selection','line','odds','providerUpdatedAt')} |
+               {'capturedAt':snap['ingestedAt']} for x in rows]
+        row={'decisionKey':f"{snap['snapshotId']}:{event}",'eventId':event,
+             'league':league,'home':q['home'],'away':q['away'],'kickoff':q['kickoff'],
+             'savedAt':snap['ingestedAt'],'sourceUrl':ODDS_SOURCE,'verdict':'pass','coverProbability':None,
+             'moves':moves,'evidence':evidence,'gaps':context_missing,'offers':saved}
+        if client.clock() >= start:
+            continue
+        db.save('agent-decision',league,row,client.clock())
+        result.append(row)
+    return result
+
+
+def run(client, collect=False, venues=None):
+    db, at = client.store, client.clock()
+    report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
+            'recommendationsEnabled':False,'leagues':{}}
+    before=db.usage('odds',at)['monthlyReservedCredits']
+    with open(db.path+'.agent.lock','a',encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pending={league:open_decisions(db,league,at) for league in LEAGUES}
+        budget=len(LEAGUES)+2*sum(bool(v) for v in pending.values())
+        if collect:
+            if available_credits(client)<budget:
+                raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
+            caps=db.usage('odds',at)
+            if (caps['dailyReservedCredits']+budget>int(os.getenv('ODDS_DAILY_CREDIT_LIMIT','30')) or
+                before+budget>int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT','450'))):
+                raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
+        for league in LEAGUES:
+            older=db.recent('odds',f'{league}:spreads',2)
+            snap=older[0] if older else None
+            prior=older[1] if len(older)>1 else None
+            if collect:
+                snap=client.odds(league,'spreads')
+                if older and snap['snapshotId']!=older[0]['snapshotId']:
+                    prior=older[0]
+            nba=None
+            if league=='nba':
+                if collect:
+                    try:
+                        nba=collect_report(db,client.clock(),client.transport)
+                    except (ProviderError, ValueError, OSError):
+                        pass
+                else:
+                    item=db.latest('nba-official','injuries')
+                    nba=item['data'] if item else None
+            same={x['data']['decisionKey'] for x in db.recent('agent-decision',league,1024)}
+            # Never backdate or duplicate a saved scan. Replay is only for still-upcoming matchups.
+            visible=decisions(client,league,snap,prior,nba,
+                InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
+                venues if collect else None) if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same) else []
+            score=collect_finals(client,league) if collect and pending[league] else db.latest('odds-finals',league)
+            scored={r['eventId']:r for r in score['data']['results']} if score else {}
+            closed=[]
+            for row in pending[league]:
+                match=scored.get(row['eventId'])
+                results=settle(row['offers'],match) if match else []
+                if results:
+                    settled={'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}
+                    db.save('agent-settlement',league,settled,client.clock())
+                    closed.append(settled)
+            report['leagues'][league]={'decisions':visible,'settlements':closed,'stillPending':len(pending[league])-len(closed)}
+    report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
+    return report
+
+
+def render(report):
+    def safe(v):
+        return escape(str(v), quote=True)
+
+    def source(url):
+        parsed=urlsplit(url or '')
+        return f' <a href="{safe(url)}">Source</a>' if parsed.scheme=='https' and parsed.hostname else ''
+
+    parts=['''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Juju · Automated research pilot</title>
+<style>html{color-scheme:dark}body{margin:0;background:#111210;color:#f4f4ee;font:16px/1.55 system-ui,sans-serif}main{max-width:540px;margin:auto;padding:20px}a{color:#d8f1aa}time,small,p{color:#c5c8bf}h1,h2,h3{font-weight:600;line-height:1.18}h1{letter-spacing:-.045em}section{margin-top:26px}details{padding:10px 0;border-top:1px solid #353830}summary{cursor:pointer;min-height:32px}ul{padding-left:20px}li{margin:5px 0}.tag{color:#d8f1aa}</style>
+<main><a href="/">Juju</a><h1>Automated research pilot</h1>''']
+    mode='New provider scan' if report['mode']=='live' else 'Replay of saved provider data'
+    parts.append(f'<p>{mode} · <time>{safe(report["startedAt"])}</time></p><p>Private research, not live odds or picks. The agent logs the exact pregame offers so it can check covers, losses, and pushes after a verified final.</p>')
+    for league, title in [('nfl','NFL'),('nba','NBA'),('ncaab','Men’s college basketball')]:
+        group=report['leagues'][league]
+        parts.append(f'<section><h2>{title}</h2><p>{len(group["decisions"])} new matchup briefs · {len(group["settlements"])} graded · {group["stillPending"]} awaiting a verified result</p>')
+        for row in group['decisions']:
+            parts.append(f'<details><summary>{safe(row["away"])} at {safe(row["home"])} · <span class="tag">Pass</span></summary>')
+            parts.append(f'<p>No proven edge. Quotes saved <time>{safe(row["savedAt"])}</time>.{source(row["sourceUrl"])}</p><ul>')
+            for offer in row['offers'][:6]:
+                parts.append(f'<li>{safe(offer["selection"])} {offer["line"]:+g} ({offer["odds"]:+d}) · {safe(offer["bookKey"])}</li>')
+            parts.append('</ul>')
+            if row['moves']:
+                move=row['moves'][0]
+                line=f'{move["fromLine"]:+g} to {move["toLine"]:+g}' if move['kind']=='spread' else f'{move["fromOdds"]:+d} to {move["toOdds"]:+d} at the same spread'
+                parts.append(f'<p>{safe(move["selection"])} at {safe(move["bookKey"])} changed {line}. The reason is not inferred.</p>')
+            for row_e in row['evidence']:
+                parts.append(f'<p>{safe(row_e["detail"])}{source(row_e.get("sourceUrl"))}</p>')
+            parts.extend(f'<p>{safe(g)}</p>' for g in row['gaps'] if not g.startswith('No validated cover'))
+            parts.append('</details>')
+        for match in group['settlements']:
+            outcomes=match['offers']
+            line=outcomes[0]
+            parts.append(f'<details><summary>Final: {safe(line["away"])} {line["awayScore"]}, {safe(line["home"])} {line["homeScore"]}</summary><ul>')
+            for q in outcomes:
+                parts.append(f'<li>{safe(q["selection"])} {q["line"]:+g} · {safe(q["bookKey"])} · {safe(q["settlement"])}</li>')
+            parts.append(f'</ul><p>Verified final.{source(line["resultSourceUrl"])}</p></details>')
+        parts.append('</section>')
+    return '\n'.join(parts)+"</main></html>"
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--db',required=True,type=Path)
+    parser.add_argument('--collect',action='store_true',help='Spend at most 9 credits through the existing budget gates.')
+    parser.add_argument('--venues',type=Path,help='Optional reviewed NFL event-to-venue map; cannot override event identity.')
+    parser.add_argument('--html',type=Path,help='Write a private, static pilot briefing.')
+    args=parser.parse_args()
+    os.umask(0o077)
+    try:
+        venue=json.loads(args.venues.read_text()) if args.venues else None
+        result=run(Providers(Store(args.db)),args.collect,venue)
+        if args.html:
+            temp=args.html.with_suffix('.tmp')
+            temp.write_text(render(result),encoding='utf-8')
+            temp.replace(args.html)
+        print(json.dumps(result,allow_nan=False))
+    except (ProviderError, BudgetExceeded, ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
+if __name__=='__main__':
+    main()
