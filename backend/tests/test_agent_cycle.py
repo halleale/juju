@@ -63,3 +63,13 @@ class AgentCycleTests(unittest.TestCase):
         final=normalize_finals([self.final('nfl',commence_time=late)],'nfl',self.now)
         self.store.save('odds-finals','nfl',{'results':final},self.now)
         self.assertEqual(run(self.client)['leagues']['nfl']['stillPending'],1)
+
+    def test_writeup_explains_price_tradeoff_without_claiming_an_edge(self):
+        from backend.agent_writeup import narrative
+        report=narrative(dict(league='nfl',home='Home',away='Away',sourceUrl='https://example.com',
+            moves=[],evidence=[],offers=[dict(selection='Home',bookKey='draftkings',line=4.5,odds=100),
+                dict(selection='Home',bookKey='betmgm',line=5,odds=-105)]))
+        text=' '.join(x['text'] for x in report)
+        self.assertIn('A 5-point loss loses at +4.5 and pushes at +5',text)
+        self.assertIn('lower payout',text)
+        self.assertIn('Without a tested cover forecast',text)
