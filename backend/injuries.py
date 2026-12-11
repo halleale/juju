@@ -64,10 +64,12 @@ def parse_report(html, q, checked_at):
                     cells = Cells(tr).cells
                     if len(cells) != 5 or cells[4] not in STATES or not cells[0]:
                         continue
-                    rows.append({'team': nick, 'player': cells[0], 'position': cells[1], 'status': cells[4]})
+                    rows.append({'team': nick, 'teamName': q['away'] if nick==teams[0][1] else q['home'], 'player': cells[0], 'position': cells[1], 'status': cells[4]})
             # Prefer quarterbacks, then listed severity. Never infer starter, causality or probability.
             rows.sort(key=lambda r: (r['position'] != 'QB', STATES[r['status']], r['player']))
-            found.append({'checkedAt': checked_at.isoformat(), 'entries': rows[:3]})
+            # Keep the most material statuses for each club, not just one side.
+            found.append({'checkedAt': checked_at.isoformat(), 'entries':
+                          [row for _,nick in teams for row in [r for r in rows if r['team']==nick][:3]]})
     return found[0] if len(found) == 1 else None
 
 

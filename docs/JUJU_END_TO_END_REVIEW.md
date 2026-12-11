@@ -31,3 +31,21 @@ The product is the research and decision, not the odds board.
 Phone preview: the private root opens the agent report. Sample replay remains
 available under its own route. The publishing loop can render the JSON with
 `python -m backend.agent_slate private-run.json private-report.html`.
+
+## December 11: implementation pass
+
+- If a spread refresh fails, keep the original saved matchup brief and show
+  the refresh failure. A scores failure leaves pending research intact; other
+  leagues can still grade. Replaying the same scan does not erase or rewrite it.
+- NBA uses the official daily game cards to resolve small differences between
+  scheduled tip and the sportsbook feed. Only a unique ordered matchup on the
+  same date, within 15 minutes, can bridge the discrepancy. Player status
+  still requires the official PDF and a report under one hour old. The actual
+  pregame cutoff is conservative; the provider's original offer stays unchanged
+  for settlement. Only a previous-day NBA game marked final establishes a
+  back-to-back. We don't guess how rested the other team was.
+- The app generates team-by-team availability and rest context and separates
+  what it knows from what it still needs to verify. It does not infer that a
+  listed player starts, that news moved a line, or that the matchup signal
+  creates a betting edge. NFL passing-matchup and college efficiency feeds
+  remain unverified integration work.

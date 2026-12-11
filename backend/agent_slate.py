@@ -48,7 +48,7 @@ def time(x):
 
 def sources(urls):
     names={'the-odds-api.com':'Odds feed','www.nfl.com':'NFL injury report',
-           'official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast'}
+           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast'}
     links=[]
     for u in dict.fromkeys(urls):
         p=urlsplit(u)
@@ -63,13 +63,17 @@ def reasoning(row):
 
 
 def matchup(row):
-    stamp=f'<span data-tip="{esc(row["kickoff"])}">Saved pregame research</span>'
+    stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
     out=[f'<details class="match"><summary><span class="name">{esc(name)}</span><span class="sub muted">{stamp}</span></summary>',
          '<div class="match-body"><p class="brief"><strong class="verdict">Pass</strong> · No proven edge at the recorded prices.</p>']
-    match_time=time(row['kickoff'])
+    match_time=time(row.get('officialTip') or row['kickoff'])
     out.append(f'<p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
-    out.append(reasoning(row))
+    blocks=row.get('writeup') or narrative(row)
+    def priority(block):
+        title=block['title']
+        return 0 if title.endswith('what could change the matchup') else 1 if title=='What changed' else 2
+    out.append(reasoning({**row,'writeup':sorted(blocks,key=priority)}))
     offers=defaultdict(dict)
     for q in row['offers']:
         offers[q['bookKey']][q['selection']]=f'{q["line"]:+g} ({q["odds"]:+d})'
@@ -113,6 +117,8 @@ def render(report):
     for league,title in SPORTS.items():
         group=report['leagues'][league]
         out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>')
+        for warning in group.get('warnings',[]):
+            out.append(f'<p class="muted">{esc(warning)}</p>')
         for row in sorted(group['decisions'],key=lambda r:r['kickoff']):
             out.append(matchup(row))
         if not group['decisions']:

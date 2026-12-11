@@ -14,7 +14,8 @@ from .briefing import active_quotes
 from .agent_writeup import evidence_moves, narrative
 from .injuries import InjuryReader, SOURCE as NFL_INJURIES
 from .live_pilot import LEAGUES, available_credits
-from .nba_injuries import collect_report, for_game
+from .nba_injuries import ET, collect_report, for_game
+from .nba_schedule import back_to_back, collect_schedule, official_game
 from .providers import ProviderError, Providers, SPORTS, timestamp
 from .store import BudgetExceeded, Store, utcnow
 from .weather import collect_weather
@@ -154,7 +155,7 @@ def recent_grades(db, league, now):
     return archive
 
 
-def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True):
+def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True, nba_schedule=None):
     db, now = client.store, client.clock()
     result=[]
     for event, rows in eligible_spreads(snap, now).items():
@@ -169,9 +170,21 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
             report=injury_reader.check(q)
             if report and 0 <= (client.clock()-timestamp(report['checkedAt'])).total_seconds() <= EVIDENCE_MAX_AGE.total_seconds():
                 evidence += [dict(kind='availability', sourceUrl=NFL_INJURIES,
-                    checkedAt=report['checkedAt'], position=r['position'], detail=f"{r['player']} ({r['team']}) · {r['status']}") for r in report['entries']]
+                    checkedAt=report['checkedAt'], position=r['position'], player=r['player'],
+                    team=r['teamName'], status=r['status'], detail=f"{r['player']} ({r['team']}) · {r['status']}") for r in report['entries']]
+        official=official_game(nba_schedule or [],q) if league=='nba' else None
+        if official:
+            start=min(start,timestamp(official['tip']))
+            if official['status']!=1 or now>=start:
+                continue
         if league=='nba' and nba:
-            evidence += [{**row,'sourceUrl':row.get('url') or nba['url']} for row in for_game(nba,q,client.clock())][:8]
+            lookup={**q,'kickoff':official['tip']} if official else q
+            evidence += [{**entry,'sourceUrl':entry['url'],
+                          'scheduleUrl':f"https://www.nba.com/game/{official['gameId']}" if official else None}
+                         for team in (q['away'],q['home'])
+                         for entry in for_game(nba,lookup,client.clock(),team=team)][:8]
+        if official:
+            evidence.extend(back_to_back(nba_schedule,official,q))
         venue=(venues or {}).get(event)
         if league=='nfl' and venue:
             try:
@@ -196,7 +209,7 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
         row={'decisionKey':f"{snap['snapshotId']}:{event}",'eventId':event,
              'league':league,'home':q['home'],'away':q['away'],'kickoff':q['kickoff'],
              'savedAt':snap['ingestedAt'],'sourceUrl':ODDS_SOURCE,'verdict':'pass','coverProbability':None,
-             'moves':moves,'evidence':evidence,'gaps':context_missing,'offers':saved}
+             'officialTip':official['tip'] if official else None,'researchCutoff':start.isoformat(),'moves':moves,'evidence':evidence,'gaps':context_missing,'offers':saved}
         row['writeup']=narrative(row)
         if client.clock() >= start:
             continue
@@ -204,6 +217,18 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
             db.save('agent-decision',league,row,client.clock())
         result.append(row)
     return result
+
+
+def saved_upcoming(db, league, now):
+    """A replay or failed refresh must not erase still-upcoming frozen research."""
+    rows={}
+    for item in db.recent('agent-decision',league,1024):
+        row=item['data']
+        saved=timestamp(row.get('savedAt'))
+        start=timestamp(row.get('researchCutoff') or row.get('kickoff'))
+        if saved and start and saved <= now < start <= saved+CAPTURE_WINDOW:
+            rows.setdefault(row['eventId'],row)
+    return list(rows.values())
 
 
 def run(client, collect=False, venues=None):
@@ -223,29 +248,55 @@ def run(client, collect=False, venues=None):
                 before+budget>int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT','450'))):
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         for league in LEAGUES:
+            warnings=[]
             older=db.recent('odds',f'{league}:spreads',2)
             snap=older[0] if older else None
             prior=older[1] if len(older)>1 else None
             if collect:
-                snap=client.odds(league,'spreads')
-                if older and snap['snapshotId']!=older[0]['snapshotId']:
+                try:
+                    snap=client.odds(league,'spreads')
+                except ProviderError:
+                    # Never present a failed fetch as a quiet market or freeze a new decision.
+                    # BudgetExceeded is deliberately not caught.
+                    snap=None
+                    warnings.append('Could not refresh spreads. Any briefs below use earlier saved offers.')
+                if snap and older and snap['snapshotId']!=older[0]['snapshotId']:
                     prior=older[0]
             nba=None
+            schedule=[]
             if league=='nba':
                 if collect:
                     try:
                         nba=collect_report(db,client.clock(),client.transport)
                     except (ProviderError, ValueError, OSError):
                         pass
+                    if snap:
+                        dates=sorted({timestamp(quotes[0]['kickoff']).astimezone(ET).date()
+                                      for quotes in eligible_spreads(snap,client.clock()).values()})
+                        if dates:
+                            dates=[*dates[:2],dates[0]-timedelta(days=1)]
+                        for game_date in dates:
+                            day=game_date.isoformat()
+                            try:
+                                schedule.extend(collect_schedule(db,day,client.clock(),client.transport))
+                            except (ProviderError, ValueError, OSError):
+                                continue
                 else:
                     item=db.latest('nba-official','injuries')
                     nba=item['data'] if item else None
             same={x['data']['decisionKey'] for x in db.recent('agent-decision',league,1024)}
             # Never backdate or duplicate a saved scan. Replay is only for still-upcoming matchups.
-            visible=decisions(client,league,snap,prior,nba,
-                InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
-                venues if collect else None) if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same) else []
-            score=collect_finals(client,league) if collect and pending[league] else db.latest('odds-finals',league)
+            if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same):
+                decisions(client,league,snap,prior,nba,
+                    InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
+                    venues if collect else None,nba_schedule=schedule)
+            visible=saved_upcoming(db,league,client.clock())
+            score=db.latest('odds-finals',league)
+            if collect and pending[league]:
+                try:
+                    score=collect_finals(client,league)
+                except ProviderError:
+                    warnings.append('Could not refresh scores. Unverified results remain pending.')
             scored={r['eventId']:r for r in score['data']['results']} if score else {}
             closed=[]
             for row in pending[league]:
@@ -256,7 +307,7 @@ def run(client, collect=False, venues=None):
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             report['leagues'][league]={'decisions':visible,'settlements':closed,
-                'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
+                'warnings':warnings,'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
     report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
     return report
 

@@ -88,17 +88,35 @@ def narrative(row):
 
     status=[x for x in row['evidence'] if x['kind']=='availability']
     weather=[x for x in row['evidence'] if x['kind']=='weather']
-    if status:
-        qb=any(x.get('position')=='QB' for x in status)
-        message='; '.join(x['detail'] for x in status[:3])+'. '
-        message+=('Quarterback availability could affect the matchup, but this is not a confirmed depth chart or a measured spread adjustment.'
-                  if qb else 'These are listed player statuses, not proof of a lineup change or the reason a price moved.')
-        parts.append({'title':'What the reports say','text':message,'sources':list(dict.fromkeys(
-            x['sourceUrl'] for x in status[:3] if x.get('sourceUrl')))})
-    elif row['league']=='ncaab':
-        parts.append({'title':'What’s missing','text':'Juju did not verify an availability report for this college matchup. No news was not treated as good news.','sources':[]})
-    else:
-        parts.append({'title':'What’s missing','text':'Juju did not verify player availability for this pairing at the time of the check.','sources':[]})
+    for team, opponent in ((row['away'],row['home']),(row['home'],row['away'])):
+        listed=[x for x in status if x.get('team')==team]
+        rest=[x for x in row['evidence'] if x['kind']=='rest' and x.get('team')==team]
+        if not (listed or rest):
+            continue  # A missing report isn't evidence of health or rest.
+        details=[x['detail'] for x in listed[:3]]+[x['detail'] for x in rest]
+        qb=next((x for x in listed if x.get('position')=='QB' and x.get('status') in ('Out','Doubtful','Questionable')),None)
+        if qb:
+            question=f"The deciding matchup question: who takes the snaps, and can that quarterback and protection hold up against {opponent}’s pass rush? Juju hasn’t verified the starter or measured that matchup."
+        elif row['league']=='nba':
+            question=('The next check is who absorbs the missing minutes and whether the expected rotation holds up '
+                      'on short rest.' if listed and rest else
+                      'The next check is who absorbs the minutes if these players sit.' if listed else
+                      'Check rotation changes before assigning any impact to the short turnaround.')
+        else:
+            question='These are listed statuses, not a verified change in the starting lineup.'
+        links=list(dict.fromkeys(url for x in listed[:3]+rest for url in
+            (x.get('sourceUrl'),x.get('scheduleUrl')) if url))
+        parts.append({'title':f'{team}: what could change the matchup','text':' · '.join(details)+
+                      (' ' if details[-1].endswith('.') else '. ')+question,'sources':links})
+    if status and not any(x.get('team') in (row['away'],row['home']) for x in status):
+        parts.append({'title':'What the reports say','text':'; '.join(x['detail'] for x in status[:3])+'.',
+                      'sources':list(dict.fromkeys(x['sourceUrl'] for x in status[:3] if x.get('sourceUrl')))})
+    elif not status:
+        if row['league']=='ncaab':
+            gap='Juju hasn’t verified player availability, opponent-adjusted team strength, or the effect of venue and pace here.'
+        else:
+            gap='Juju didn’t verify player availability for this pairing at the time of the check.'
+        parts.append({'title':'What’s missing','text':gap+' No report does not mean everyone is available.','sources':[]})
     for w in weather[:1]:
         parts.append({'title':'Kickoff weather','text':w['detail']+' That is forecast context, not a spread adjustment.',
                       'sources':[w['sourceUrl']] if w.get('sourceUrl') else []})

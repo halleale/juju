@@ -165,14 +165,19 @@ def report_coverage(result,q,now):
             'scope': 'listed_players_only' if teams else 'unverified'}
 
 
-def for_game(result,q,now):
+def for_game(result,q,now,team=None):
     published, rows=matched_report(result,q,now)
     kickoff=timestamp(q['kickoff'])
     evidence=[]
+    rows=sorted(rows,key=lambda row: ('Out','Doubtful','Questionable','Probable','Available').index(row['status'])
+                if row['status'] in STATE else 5)
     for row in rows:
+        if team and TEAMS.get(row['team'])!=TEAMS.get(team):
+            continue
         if row['status'] in {'Out','Doubtful','Questionable','Probable'}:
             reason=f" · {row['reason']}" if row['reason'] else ''
             evidence.append({'kind':'availability','title':'Official NBA injury report','detail':f"{row['player']} ({row['team']}) · {row['status']}{reason}",
-                             'url':result['url'],'observedAt':published.isoformat(),
+                             'url':result['url'],'team':row['team'],'player':row['player'],'status':row['status'],
+                             'observedAt':published.isoformat(),
                              'validThrough':min(kickoff,published+timedelta(minutes=60)).isoformat()})
-    return evidence[:12]
+    return evidence[:4] if team else evidence[:12]

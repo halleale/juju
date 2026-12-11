@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from backend.agent_cycle import normalize_finals, run
-from backend.providers import Providers, SPORTS
+from backend.providers import ProviderError, Providers, SPORTS
 from backend.store import Store
 
 
@@ -56,6 +56,45 @@ class AgentCycleTests(unittest.TestCase):
         from backend.agent_slate import render
         self.assertIn('Saved pregame reasoning',render(third))
         self.assertIn('Home -4 (-110) · DraftKings · <strong>push</strong>',render(third))
+
+    def test_failed_spread_refresh_retains_original_brief_and_other_leagues(self):
+        from unittest.mock import patch
+        for league in SPORTS.keys() & {'nfl','nba','ncaab'}:
+            self.store.save('odds',league+':spreads',{'quotes':self.quotes(league)},self.now)
+        first=run(self.client)
+        self.assertEqual(run(self.client)['leagues']['nfl']['decisions'],first['leagues']['nfl']['decisions'])
+        def odds(league, scope):
+            if league=='nfl':
+                raise ProviderError('Limit test')
+            return self.store.latest('odds',league+':'+scope)
+        self.client.odds=odds
+        self.client.transport=lambda *_: (_ for _ in ()).throw(ProviderError('Source not loaded'))
+        with patch('backend.agent_cycle.available_credits',return_value=20):
+            report=run(self.client,collect=True)
+        self.assertEqual(report['leagues']['nfl']['decisions'],first['leagues']['nfl']['decisions'])
+        self.assertEqual(len(self.store.recent('agent-decision','nfl')),1)
+        self.assertTrue(report['leagues']['nfl']['warnings'])
+        self.assertTrue(report['leagues']['ncaab']['decisions'])
+        from backend.agent_slate import render
+        self.assertIn('Could not refresh spreads',render(report))
+
+    def test_failed_score_request_keeps_pending_and_other_leagues_can_grade(self):
+        from unittest.mock import patch
+        for league in ('nfl','ncaab'):
+            self.store.save('odds',league+':spreads',{'quotes':self.quotes(league)},self.now)
+        run(self.client)
+        self.now=self.start+timedelta(hours=4)
+        self.client.odds=lambda *args: None
+        self.client.transport=lambda *_: (_ for _ in ()).throw(ProviderError('Source not loaded'))
+        def scores(client,league):
+            if league=='nfl':
+                raise ProviderError('Timed out')
+            return {'data':{'results':normalize_finals([self.final(league)],league,self.now)}}
+        with patch('backend.agent_cycle.available_credits',return_value=20), patch('backend.agent_cycle.collect_finals',side_effect=scores):
+            report=run(self.client,collect=True)
+        self.assertIn('Unverified results remain pending.',report['leagues']['nfl']['warnings'][0])
+        self.assertEqual(report['leagues']['nfl']['stillPending'],1)
+        self.assertEqual(len(report['leagues']['ncaab']['recentGrades']),1)
 
     def test_in_progress_duplicates_and_future_updates_are_rejected(self):
         self.now=self.start+timedelta(hours=4)
