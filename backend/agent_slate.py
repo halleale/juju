@@ -57,6 +57,11 @@ def sources(urls):
     return '<span class="sources">'+' '.join(links)+'</span>' if links else ''
 
 
+def reasoning(row):
+    return ''.join(f'<div class="brief"><h3>{esc(b["title"])}</h3><p>{esc(b["text"])}</p>{sources(b["sources"])}</div>'
+                   for b in row.get('writeup') or narrative(row))
+
+
 def matchup(row):
     stamp=f'<span data-tip="{esc(row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
@@ -64,8 +69,7 @@ def matchup(row):
          '<div class="match-body"><p class="brief"><strong class="verdict">Pass</strong> · No proven edge at the recorded prices.</p>']
     match_time=time(row['kickoff'])
     out.append(f'<p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
-    for block in row.get('writeup') or narrative(row):
-        out.append(f'<div class="brief"><h3>{esc(block["title"])}</h3><p>{esc(block["text"])}</p>{sources(block["sources"])}</div>')
+    out.append(reasoning(row))
     offers=defaultdict(dict)
     for q in row['offers']:
         offers[q['bookKey']][q['selection']]=f'{q["line"]:+g} ({q["odds"]:+d})'
@@ -84,7 +88,11 @@ def final(row):
     line=f'{offer["away"]} {offer["awayScore"]}, {offer["home"]} {offer["homeScore"]}'
     bits=[f'<details class="match"><summary><span class="name">{esc(line)}</span><span class="sub muted">Verified final · recorded spreads graded</span></summary><div class="match-body">']
     for q in row['offers']:
-        bits.append(f'<p>{esc(q["selection"])} {q["line"]:+g} · {esc(BOOK_NAMES.get(q["bookKey"],q["bookKey"]))} · <strong>{esc(q["settlement"])}</strong></p>')
+        payout=f' ({q["odds"]:+d})' if 'odds' in q else ''
+        bits.append(f'<p>{esc(q["selection"])} {q["line"]:+g}{payout} · {esc(BOOK_NAMES.get(q["bookKey"],q["bookKey"]))} · <strong>{esc(q["settlement"])}</strong></p>')
+    if row.get('decision'):
+        bits.append('<details><summary>Saved pregame reasoning</summary><p class="stamp">Pass · frozen before the game</p>'
+                    +reasoning(row['decision'])+'</details>')
     return ''.join(bits)+f'<p class="stamp">Quotes saved {time(offer["capturedAt"])} · {sources([offer["resultSourceUrl"]])}</p></div></details>'
 
 
@@ -92,7 +100,7 @@ def render(report):
     if report.get('recommendationsEnabled') is not False:
         raise ValueError('This research-only view cannot publish active picks.')
     total=sum(len(x['decisions']) for x in report['leagues'].values())
-    grades=sum(len(x['settlements']) for x in report['leagues'].values())
+    grades=sum(len(x.get('recentGrades',x['settlements'])) for x in report['leagues'].values())
     grade_text=(f' · {grades} graded saved research '+('record' if grades==1 else 'records')) if grades else ' · No finals graded in this report'
     is_live=report.get('mode')=='live'
     mode='Scheduled research run' if is_live else 'Replay of real saved data'
@@ -109,9 +117,10 @@ def render(report):
             out.append(matchup(row))
         if not group['decisions']:
             out.append('<p class="muted">No eligible pregame matchups in this report.</p>')
-        if group['settlements']:
-            out.append('<h2 class="end">Graded research</h2>')
-            out.extend(final(x) for x in group['settlements'])
+        archive=group.get('recentGrades',group['settlements'])
+        if archive:
+            out.append('<h2 class="end">Recently graded research</h2>')
+            out.extend(final(x) for x in archive)
         if group['stillPending']:
             out.append(f'<p class="muted end">{group["stillPending"]} prior research records without a verified final.</p>')
         out.append('</section>')

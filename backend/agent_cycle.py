@@ -133,6 +133,27 @@ def open_decisions(db, league, now):
             timedelta(0) < now-timestamp(x['data']['kickoff']) <= RESULT_WINDOW]
 
 
+def recent_grades(db, league, now):
+    """Retain exact settled decisions in the private view, independent of this run's writes."""
+    decisions_by_id = {x['data']['decisionKey']: x['data'] for x in db.recent('agent-decision',league,1024)}
+    archive=[]
+    events=set()
+    for saved in db.recent('agent-settlement',league,1024):
+        result=saved['data']
+        when=timestamp(saved['ingestedAt'])
+        decision=decisions_by_id.get(result['decisionKey'])
+        if not when or not timedelta(0)<=now-when<=timedelta(days=7) or not decision or not result.get('offers'):
+            continue
+        event=result['eventId']
+        if decision['eventId']!=event or event in events:
+            continue
+        events.add(event)
+        archive.append({**result,'decision':decision})
+        if len(archive)>=30:
+            break
+    return archive
+
+
 def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True):
     db, now = client.store, client.clock()
     result=[]
@@ -234,7 +255,8 @@ def run(client, collect=False, venues=None):
                     settled={'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
-            report['leagues'][league]={'decisions':visible,'settlements':closed,'stillPending':len(pending[league])-len(closed)}
+            report['leagues'][league]={'decisions':visible,'settlements':closed,
+                'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
     report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
     return report
 

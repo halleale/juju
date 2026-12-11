@@ -45,7 +45,17 @@ class AgentCycleTests(unittest.TestCase):
         for rows in second['leagues'].values():
             self.assertFalse(rows['decisions'])
             self.assertEqual([q['settlement'] for q in rows['settlements'][0]['offers']],['push','push'])
-        self.assertTrue(all(not v['settlements'] for v in run(self.client)['leagues'].values()))
+        third=run(self.client)
+        self.assertTrue(all(not v['settlements'] for v in third['leagues'].values()))
+        for league,rows in third['leagues'].items():
+            result=rows['recentGrades'][0]
+            decision=first['leagues'][league]['decisions'][0]
+            self.assertEqual(result['decisionKey'],decision['decisionKey'])
+            self.assertEqual(result['decision'],decision)
+            self.assertEqual(len(self.store.recent('agent-settlement',league)),1)
+        from backend.agent_slate import render
+        self.assertIn('Saved pregame reasoning',render(third))
+        self.assertIn('Home -4 (-110) · DraftKings · <strong>push</strong>',render(third))
 
     def test_in_progress_duplicates_and_future_updates_are_rejected(self):
         self.now=self.start+timedelta(hours=4)
