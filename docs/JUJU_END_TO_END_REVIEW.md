@@ -147,3 +147,21 @@ same book, side and market. The first observed quote is not assumed to be
 the opener. Price-only changes are separate, contradictory book moves are
 flagged, and no cause is inferred. When the saved quote has no comparable
 movement, this is a coverage gap, not a claim that the market was quiet.
+
+### Late-arriving research without repricing
+
+If a supported official source becomes available after an offer was saved,
+the worker makes a separate, timestamped supplemental record against that
+decision's exact identity. It refuses to attach research checked at or
+after the verified tip, and never changes the original price, source
+records or decision ID. Reruns reuse the supplement without duplicate
+writes or odds requests. The upcoming card shows when research was added;
+the grading view keeps the frozen reasoning and later material separate.
+
+### Coverage is visible, not inferred from the verdicts
+
+Each league's worker report includes the latest saved market-scan timestamp,
+a distinct refresh-failed or not-collected state, and counts of upcoming
+briefs with research context versus market data alone. An empty slate or
+source failure does not imply a pass, a quiet market or no scheduled games.
+Read the receipt before evaluating coverage or considering a release.

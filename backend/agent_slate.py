@@ -223,7 +223,8 @@ def college_brief(row):
     if sourced:
         out.append(reasoning({**row,'writeup':row['collegeNote']}))
         if row.get('collegeDiscovery'):
-            out.append(f'<p class="stamp">Source checked {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
+            source_label='Research added' if row.get('collegeContextAddedLater') else 'Source checked'
+            out.append(f'<p class="stamp">{source_label} {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
     else:
         out.append('<p>No verified matchup write-up for this game. A line or price move alone doesn’t explain who will cover.</p>')
     out.append('</div><div class="college-part"><h3>What would change it</h3>')
@@ -283,7 +284,30 @@ def final(row):
                     +(reasoning({**row['decision'],'writeup':row['decision']['collegeNote']})
                       if row['decision'].get('collegeNote') else '')
                     +reasoning(row['decision'])+'</details>')
+    if row.get('laterCollegeContext'):
+        later=row['laterCollegeContext']
+        bits.append('<details><summary>Research added before tip</summary>'
+                    f'<p class="stamp">Checked {time(later["collegeSourceCheckedAt"])}. The original saved prices above are unchanged.</p>'
+                    +reasoning({**later,'writeup':later['collegeNote']})+'</details>')
     return ''.join(bits)+f'<p class="stamp">Quotes saved {time(offer["capturedAt"])} · {sources([offer["resultSourceUrl"]])}</p></div></details>'
+
+
+
+def coverage_caption(group):
+    c=group.get('coverage')
+    if not c:
+        return ''
+    if c['marketSnapshotStatus']=='not_collected':
+        feed='No saved market scan. No conclusion about what games are available.'
+    elif c['marketSnapshotStatus']=='refresh_failed':
+        feed='Market refresh failed. Earlier saved research is shown when available.'
+    else:
+        feed='Latest market scan is a saved snapshot, not a live quote.'
+    when=c.get('marketSnapshotAt')
+    stats=(f'<p>{c["withVerifiedContext"]} of {c["upcomingBriefs"]} upcoming briefs have verified context. '
+           f'{c["marketOnly"]} show market data only.</p>') if c['upcomingBriefs'] else ''
+    return (f'<div class="college-part" aria-label="Research coverage">{stats}<p class="stamp">{feed}'
+            +(f' Scan saved {time(when)}.' if when else '')+'</p></div>')
 
 
 def render(report, now=None):
@@ -303,7 +327,7 @@ def render(report, now=None):
     out.append('<nav aria-label="League">'+''.join(f'<a class="filter" href="#{k}">{title}</a>' for k,title in SPORTS.items())+'</nav>')
     for league,title in SPORTS.items():
         group=report['leagues'][league]
-        out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>')
+        out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>'+coverage_caption(group))
         if league=='ncaab':
             out.append('<div class="college-review"><h3>Today’s college slate</h3>'
                        '<p class="stamp">Pregame only · Eastern time · saved spreads, not live offers</p>'

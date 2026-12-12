@@ -238,6 +238,73 @@ def saved_upcoming(db, league, now):
     return list(rows.values())
 
 
+
+def context_updates(db, now):
+    """Read append-only supplements without substituting a later market price."""
+    updates={}
+    for item in db.recent('agent-college-context','ncaab',1024):
+        body=item['data']
+        observed=timestamp(item['ingestedAt'])
+        checked=timestamp(body.get('collegeSourceCheckedAt'))
+        if observed and checked and checked<=observed<=now:
+            updates.setdefault(body['decisionKey'],body)
+    return updates
+
+
+def apply_college_context(row, update):
+    if not update or row.get('collegeNote'):
+        return row
+    saved=timestamp(row.get('savedAt'))
+    cutoff=timestamp(row.get('researchCutoff') or row.get('kickoff'))
+    observed=timestamp(update.get('collegeSourceCheckedAt'))
+    official_tip=timestamp(update.get('researchCutoff'))
+    if (row['decisionKey']!=update.get('decisionKey') or row['eventId']!=update.get('eventId') or
+        (row['home'],row['away'])!=(update.get('home'),update.get('away')) or
+        not all((saved,cutoff,observed,official_tip)) or not saved<=observed<min(cutoff,official_tip) or
+        not update.get('collegeNote')):
+        return row
+    return {**row,'researchCutoff':min(cutoff,official_tip).isoformat(),
+            'collegeSourceCheckedAt':update['collegeSourceCheckedAt'],'collegeDiscovery':update['collegeDiscovery'],
+            'collegeNote':update['collegeNote'],'collegeContextAddedLater':True}
+
+
+def enrich_saved_college(client, visible, reader):
+    db=client.store
+    updates=context_updates(db,client.clock())
+    out=[]
+    for row in visible:
+        composed=apply_college_context(row,updates.get(row['decisionKey']))
+        if not composed.get('collegeNote') and reader and not row.get('collegeNote'):
+            note=reader.for_game(row)
+            if note:
+                update={**note,**{key:row[key] for key in ('decisionKey','eventId','home','away')}}
+                composed=apply_college_context(row,update)
+                checked=client.clock()
+                cutoff=timestamp(composed['researchCutoff'])
+                observed=timestamp(note['collegeSourceCheckedAt'])
+                if composed is not row and observed<=checked<cutoff:
+                    db.save('agent-college-context','ncaab',update,checked)
+                    updates[row['decisionKey']]=update
+                elif not observed or observed>checked:
+                    composed=row
+        if client.clock()<timestamp(composed.get('researchCutoff') or composed['kickoff']):
+            out.append(composed)
+    return out,updates
+
+
+
+def coverage_receipt(snapshot, rows, now, refresh_failed=False):
+    """A feed receipt, not evidence scoring; collection and freshness are independent."""
+    captured=timestamp((snapshot or {}).get('ingestedAt'))
+    has_snapshot=bool(captured and captured<=now)
+    matches=len(rows)
+    with_context=sum(bool(r.get('collegeNote') or any(
+        e.get('kind') in ('availability','rest','venue','weather') for e in r.get('evidence',[]))) for r in rows)
+    return {'marketSnapshotStatus': 'refresh_failed' if refresh_failed else 'saved' if has_snapshot else 'not_collected',
+            'marketSnapshotAt':captured.isoformat() if has_snapshot else None,
+            'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
+
+
 def run(client, collect=False, venues=None, college_official_notes=False):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
@@ -257,6 +324,7 @@ def run(client, collect=False, venues=None, college_official_notes=False):
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         for league in LEAGUES:
             warnings=[]
+            odds_refresh_failed=False
             older=db.recent('odds',f'{league}:spreads',2)
             snap=older[0] if older else None
             prior=older[1] if len(older)>1 else None
@@ -267,6 +335,7 @@ def run(client, collect=False, venues=None, college_official_notes=False):
                     # Never present a failed fetch as a quiet market or freeze a new decision.
                     # BudgetExceeded is deliberately not caught.
                     snap=None
+                    odds_refresh_failed=True
                     warnings.append('Could not refresh spreads. Any briefs below use earlier saved offers.')
                 if snap and older and snap['snapshotId']!=older[0]['snapshotId']:
                     prior=older[0]
@@ -299,6 +368,9 @@ def run(client, collect=False, venues=None, college_official_notes=False):
                     InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
                     venues if collect else None,nba_schedule=schedule,college_notes=notes)
             visible=saved_upcoming(db,league,client.clock())
+            college_updates={}
+            if league=='ncaab':
+                visible,college_updates=enrich_saved_college(client,visible,notes)
             score=db.latest('odds-finals',league)
             if collect and pending[league]:
                 try:
@@ -314,9 +386,18 @@ def run(client, collect=False, venues=None, college_official_notes=False):
                     settled={'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
+            grades=recent_grades(db,league,client.clock())
+            for grade in grades:
+                settled_decision=grade['decision']
+                enriched=apply_college_context(settled_decision,college_updates.get(grade['decisionKey']))
+                if enriched is not settled_decision:
+                    grade['laterCollegeContext']=enriched
+            report_at=client.clock()
+            last_scan=snap or (older[0] if older else None)
             report['leagues'][league]={'decisions':visible,'settlements':closed,
-                'upcoming':upcoming(snap or (older[0] if older else None),client.clock()),
-                'warnings':warnings,'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
+                'coverage':coverage_receipt(last_scan,visible,report_at,odds_refresh_failed),
+                'upcoming':upcoming(last_scan,report_at),
+                'warnings':warnings,'recentGrades':grades,'stillPending':len(pending[league])-len(closed)}
     report['collegeOfficialNotesStatus']=notes.status if notes else 'disabled'
     report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
     return report

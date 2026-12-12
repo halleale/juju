@@ -122,3 +122,59 @@ class AgentCycleTests(unittest.TestCase):
         self.assertIn('A 5-point loss loses at +4.5 and pushes at +5',text)
         self.assertIn('lower payout',text)
         self.assertIn('Without a tested cover forecast',text)
+
+    def test_pregame_college_supplement_does_not_mutate_the_frozen_offer(self):
+        from unittest.mock import patch
+        src='https://example.com/official'
+        self.store.save('odds','ncaab:spreads',{'quotes':self.quotes('ncaab')},self.now)
+        original=run(self.client)['leagues']['ncaab']['decisions'][0]
+        self.now+=timedelta(minutes=20)
+        note=dict(researchCutoff=self.start.isoformat(),collegeSourceCheckedAt=self.now.isoformat(),
+                  collegeDiscovery=src,collegeNote=[dict(title='Sourced case',text='Evidence.',sources=[src])])
+        with patch('backend.agent_cycle.OfficialNotes') as reader:
+            reader.return_value.status='verified'
+            reader.return_value.for_game.return_value=note
+            enriched=run(self.client,college_official_notes=True)['leagues']['ncaab']['decisions'][0]
+            self.assertEqual(reader.return_value.for_game.call_count,1)
+            self.assertEqual(run(self.client,college_official_notes=True)['leagues']['ncaab']['decisions'][0],enriched)
+            self.assertEqual(reader.return_value.for_game.call_count,1)
+        self.assertTrue(enriched['collegeContextAddedLater'])
+        self.assertEqual(enriched['offers'],original['offers'])
+        self.assertEqual(enriched['decisionKey'],original['decisionKey'])
+        self.assertEqual(enriched,run(self.client)['leagues']['ncaab']['decisions'][0])
+        self.assertEqual(self.store.latest('agent-decision','ncaab')['data'],original)
+        self.assertEqual(len(self.store.recent('agent-college-context','ncaab')),1)
+        self.now=self.start+timedelta(hours=4)
+        finals=normalize_finals([self.final('ncaab')],'ncaab',self.now)
+        self.store.save('odds-finals','ncaab',{'results':finals},self.now)
+        result=run(self.client)['leagues']['ncaab']['recentGrades'][0]
+        self.assertEqual(result['decision'],original)
+        self.assertEqual(result['laterCollegeContext']['offers'],original['offers'])
+        from backend.agent_slate import render
+        self.assertIn('Research added before tip',render(run(self.client)))
+
+    def test_pregame_college_supplement_rejects_mismatched_and_post_tip_context(self):
+        from backend.agent_cycle import apply_college_context
+        self.store.save('odds','ncaab:spreads',{'quotes':self.quotes('ncaab')},self.now)
+        row=run(self.client)['leagues']['ncaab']['decisions'][0]
+        update={k:row[k] for k in ('home','away','decisionKey','eventId','researchCutoff')}
+        update.update(collegeSourceCheckedAt=self.now.isoformat(),collegeDiscovery='https://example.com',
+                      collegeNote=[{'title':'Sourced case'}])
+        self.assertIsNot(apply_college_context(row,update),row)
+        for bad in (dict(away='Wrong team'),dict(decisionKey='Wrong quote'),
+                    dict(collegeSourceCheckedAt=self.start.isoformat()),
+                    dict(researchCutoff=self.now.isoformat())):
+            self.assertIs(apply_college_context(row,{**update,**bad}),row)
+
+    def test_coverage_receipt_separates_source_gaps_from_market_failure(self):
+        from backend.agent_cycle import coverage_receipt
+        from backend.agent_slate import coverage_caption
+        snapshot={'ingestedAt':self.now.isoformat()}
+        ok=coverage_receipt(snapshot,[{'collegeNote':[{'title':'note'}]},{}],self.now)
+        self.assertEqual((ok['upcomingBriefs'],ok['withVerifiedContext'],ok['marketOnly']),(2,1,1))
+        self.assertIn('1 of 2 upcoming briefs have verified context',coverage_caption({'coverage':ok}))
+        failed=coverage_receipt(snapshot,[{}],self.now,True)
+        self.assertEqual(failed['marketSnapshotAt'],self.now.isoformat())
+        self.assertIn('Market refresh failed',coverage_caption({'coverage':failed}))
+        missing=coverage_receipt(None,[],self.now)
+        self.assertIn('No saved market scan',coverage_caption({'coverage':missing}))
