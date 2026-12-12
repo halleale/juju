@@ -177,7 +177,7 @@ def for_game(result,q,now,team=None):
         if row['status'] in {'Out','Doubtful','Questionable','Probable'}:
             reason=f" · {row['reason']}" if row['reason'] else ''
             evidence.append({'kind':'availability','title':'Official NBA injury report','detail':f"{row['player']} ({row['team']}) · {row['status']}{reason}",
-                             'url':result['url'],'team':row['team'],'player':row['player'],'status':row['status'],
+                             'url':result['url'],'team':team or row['team'],'player':row['player'],'status':row['status'],
                              'observedAt':published.isoformat(),
                              'validThrough':min(kickoff,published+timedelta(minutes=60)).isoformat()})
     return evidence[:4] if team else evidence[:12]

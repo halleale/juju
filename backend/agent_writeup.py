@@ -34,6 +34,12 @@ def evidence_moves(snap, earlier, event, home):
     return moves
 
 
+def teams_without_availability(row):
+    """A named player's status is evidence only for that player's team."""
+    covered={e.get('team') for e in row['evidence'] if e['kind']=='availability'}
+    return [team for team in (row['away'],row['home']) if team not in covered]
+
+
 def narrative(row):
     parts=[]
     moves=row['moves']
@@ -111,12 +117,13 @@ def narrative(row):
     if status and not any(x.get('team') in (row['away'],row['home']) for x in status):
         parts.append({'title':'What the reports say','text':'; '.join(x['detail'] for x in status[:3])+'.',
                       'sources':list(dict.fromkeys(x['sourceUrl'] for x in status[:3] if x.get('sourceUrl')))})
-    elif not status:
-        if row['league']=='ncaab':
+    missing=teams_without_availability(row)
+    if missing:
+        if row['league']=='ncaab' and len(missing)==2:
             gap='Juju hasn’t verified player availability, opponent-adjusted team strength, or the effect of venue and pace here.'
         else:
-            gap='Juju didn’t verify player availability for this pairing at the time of the check.'
-        parts.append({'title':'What’s missing','text':gap+' No report does not mean everyone is available.','sources':[]})
+            gap=f"Juju did not verify any player status to show for {' or '.join(missing)} at the time of the check."
+        parts.append({'title':'What’s missing','text':gap+' That does not mean everyone is available.','sources':[]})
     for w in weather[:1]:
         parts.append({'title':'Kickoff weather','text':w['detail']+' That is forecast context, not a spread adjustment.',
                       'sources':[w['sourceUrl']] if w.get('sourceUrl') else []})

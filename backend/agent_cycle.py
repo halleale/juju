@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .briefing import active_quotes
 from .agent_schedule import upcoming
-from .agent_writeup import evidence_moves, narrative
+from .agent_writeup import evidence_moves, narrative, teams_without_availability
 from .injuries import InjuryReader, SOURCE as NFL_INJURIES
 from .live_pilot import LEAGUES, available_credits
 from .nba_injuries import ET, collect_report, for_game
@@ -200,8 +200,8 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
         # Same-book changes are observable data, never claimed to explain a move or predict a cover.
         moves=evidence_moves(snap,prior,event,q['home'])
         context_missing=[]
-        if not any(row['kind']=='availability' for row in evidence):
-            context_missing.append('Player availability not verified for this matchup.')
+        for team in teams_without_availability({**q,'evidence':evidence}):
+            context_missing.append(f'{team}: no verified player status shown.')
         if league=='nfl' and not any(row['kind']=='weather' for row in evidence):
             context_missing.append('No verified outdoor kickoff forecast for this matchup.')
         context_missing.append('No validated cover probability; no betting recommendation.')

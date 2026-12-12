@@ -29,3 +29,14 @@ class UpcomingTests(unittest.TestCase):
         self.assertNotIn('Pass',why)
         self.assertEqual(brief_summary(dict(league='ncaab',evidence=[]))[0],'Research only')
         self.assertEqual(brief_summary(dict(league='nba',evidence=[dict(player='Sample',status='Out')]))[0],'Research only')
+
+    def test_one_sided_injuries_and_other_side_rest_do_not_hide_coverage_gap(self):
+        from backend.agent_writeup import narrative
+        row=dict(league='nba',away='Away',home='Home',moves=[],sourceUrl='https://example.com',
+                 evidence=[dict(kind='availability',team='Away',detail='A player is out.'),
+                           dict(kind='rest',team='Home',detail='Home played yesterday.')])
+        blocks=narrative(row)
+        missing=[b['text'] for b in blocks if b['title']=='What’s missing']
+        self.assertEqual(len(missing),1)
+        self.assertIn('status to show for Home',missing[0])
+        self.assertNotIn('Away',missing[0])
