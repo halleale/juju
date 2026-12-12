@@ -23,7 +23,7 @@ The research case demonstrates an evidence order: line movement and injuries dri
 
 ## Live research (pregame spreads)
 
-Start the existing FastAPI service with a server-side key and run the guarded briefing collector as described in [backend setup](../backend/README.md). Set `EXPO_PUBLIC_RESEARCH_API_URL` to the service's non-secret origin before starting Expo. On an iPhone this needs a reachable private development server; never embed the provider key in the app. Without a backend origin, Live research explains the gap and Demo replay remains explicitly separate.
+Start the existing FastAPI service with a server-side key and run the guarded briefing collector as described in [backend setup](../backend/README.md). Set `EXPO_PUBLIC_RESEARCH_API_URL` to the service's non-secret origin before starting Expo. Live research on an iPhone requires a private gateway that authenticates the tester and connects to the backend server-side. The local development exception is loopback-only; do not embed provider or service keys in the app. The Expo client does not yet implement public per-user authentication. Without a backend origin, Live research explains the gap and Demo replay remains explicitly separate.
 
 One card per matchup leads with a verified move when available, the exact number and price, and official NFL game status if the report matches. Evidence expands to show both timestamps and the exact offers by side and spread. Quotes without fresh market timestamps are hidden by default. The live screen refreshes the existing snapshot while open, not the provider. Live research never falls back to demo data. Switch to the sample replay in Preferences. No live picks, validated edge, weather, or notifications are enabled.
 

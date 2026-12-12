@@ -1,0 +1,54 @@
+# Juju release review · December 12, 2026
+
+**Decision: keep the current build owner-only and research-only.** It can
+verify and display research; it cannot yet reliably suggest what to bet.
+
+| Gate | Verified now | What must be true before release |
+| --- | --- | --- |
+| User journey | The phone preview's college cards lead with the verdict, exact saved spread and price, cited reasons, and what could change the read. It correctly separated 2 sourced write-ups from 67 market-only games. | Keep demo clearly separate; give users a useful ranked brief rather than a wall of market-only games. Test repeated use across multiple slates, including thin and conflicting evidence. |
+| Forecasting | The simpler and nonlinear NFL passing/rest candidates lost to the no-vig baseline. The nonlinear test reused 616 held-out closing half-point spreads; there is no qualified NBA or college model. | Validate each league/market separately at a fixed decision time. Show calibrated cover/push/loss probabilities at an exact quote only after qualification. Pass if edge is too small after price and uncertainty. |
+| Native build | There are two Expo entry points: root `src/App.tsx` starts with sample picks; `mobile/` has a research client and a separate demo. The private preview is generated HTML, not a native release build. | Pick one canonical app, route it to the same research contract, keep demo out of the default path, and verify a signed build on device. No TestFlight release is claimed. |
+| Access and storage | Added a fail-closed gate to staging API routes. The API smoke test rejected anonymous requests and served archived data only to an authenticated caller. The phone preview is separate. | Per-user sign-in at a trusted gateway; no shared credential in Expo. Managed durable storage, access logging, backup/restore, a rollback drill, monitored failures, and no quote reclassification from saved to live. |
+| Operation | A manual bounded worker can freeze and grade exact saved offers; it does not depend on the model or the preview. A fixed input can be replayed without spending provider credits. | Run a hosted three-league scheduler with budget ceilings, input freshness, end-to-end receipts, alerts for feed/source failure, and a proven rollback. A feed outage must not appear as no games or no edge. |
+| Distribution | Research-only, no wager placement. Public GitHub is code only; private ledgers stay outside the repo. | Confirm provider display/storage rights, privacy and age/responsible-use design, and obtain a platform/legal review before sportsbook links or public distribution. [Apple's guidelines](https://developer.apple.com/app-store/review/guidelines/#gaming-gambling-and-lotteries) are not a determination of Juju's classification. |
+
+## What a qualified card ranks
+
+Show both **cover likelihood** and **value at the price**. The matchup
+projection estimates the chance to cover the exact handicap. Recommendation
+requires the price to leave a credible edge after uncertainty. Illustration:
+a hypothetical 57% cover estimate at −150 is worse value than a 55%
+estimate at −110, assuming no push. Neither is a model output or a live
+recommendation. Never sort by payout as a substitute for this comparison.
+
+## Fastest path to a trustworthy first recommendation
+
+1. **Capture and replay college spreads first, keep NFL and NBA in the
+   research experience.** Start with a single decision cutoff and a paired,
+   same-book offer with timestamps. Join only pre-cutoff efficiency, pace
+   and neutral-site inputs. [CBBD historical daily
+   ratings](https://api.collegebasketballdata.com/data-availability) are a
+   candidate input; earlier seasons are on Tier 3. Its [lines
+   schema](https://api.collegebasketballdata.com/api/lines) does not list an
+   observation timestamp for each price, so do not substitute it for a
+   verified offer at the selected cutoff. [The Odds API historical
+   snapshots](https://the-odds-api.com/historical-odds-data/) or Juju's own
+   collection can supply timestamped quotes. No subscriptions purchased
+   or historical credits spent in this review.
+2. **Run a blind comparison.** Use expanding chronological folds, exact
+   identical offers, and a fixed feature recipe. Compare no-vig market,
+   regularized matchup-only, and market-plus-matchup. Record coverage,
+   calibration, log loss and Brier, and use a date-block uncertainty
+   estimate. Assess push probability on whole-point lines separately.
+   Close price is a diagnostic, not a feature for an earlier decision.
+3. **Earn the right to show picks.** Freeze the model version, book, line,
+   price and rationale before tip. Run unpublished predictions across
+   multiple fresh slates. Do not expose a pick or lean until independent
+   evaluation supports the league/market and the current offer clears a
+   conservative threshold. The app explains verified drivers and the
+   countercase; an LLM may summarize those inputs, never invent a price,
+   injury, edge, or percentage.
+4. **Open an authenticated beta, not a public launch.** Prove sustained
+   coverage, failure recovery, original-line grading and quality on an
+   actual mobile build before widening access. Leave wagering and
+   sportsbook handoff out of this release path.

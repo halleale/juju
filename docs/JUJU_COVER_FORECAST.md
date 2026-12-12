@@ -49,3 +49,27 @@ python -m backend.nfl_cover_replay games.csv stats_team_week_*.csv
    NBA: expected minutes and player impact, then rest/travel. Men's college:
    opponent-adjusted efficiency, pace and neutral venues. Approve metrics for
    each league/market separately; unsourced or untested notes stay in evidence.
+
+## Nonlinear challenger (Dec 12, 2026)
+
+Added a shallow, strongly regularized histogram gradient-boosted classifier
+and a pre-specified blend that puts 75% weight on the no-vig market and 25%
+on the challenger. They used the same 616 offers and prior-season training
+folds as the earlier passing/rest run.
+
+| Candidate | Held-out log loss ↓ | Brier ↓ |
+| --- | ---: | ---: |
+| No-vig market | 0.692153 | 0.249504 |
+| Boosted | 0.695969 | 0.251405 |
+| 75% market / 25% boosted | 0.692422 | 0.249638 |
+
+Both nonlinear candidates performed worse. This experiment did not test
+per-game lineup inputs or as-of book prices. It is an NFL benchmark, not
+NBA or college validation, and publishes nothing. Do not tune on these
+same held-out seasons until the result looks good.
+
+```sh
+OMP_NUM_THREADS=1 python -m backend.nfl_nonlinear_replay games.csv team-*.csv
+```
+
+Run with the research/test dependencies in `backend/requirements-dev.txt`.

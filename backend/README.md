@@ -9,10 +9,17 @@ From the repository root:
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
-.venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
+RESEARCH_ALLOW_LOOPBACK_DEV=1 .venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
-The read-only API serves cached snapshots; app requests never trigger provider calls. SQLite is a local prototype store; migrate to PostgreSQL and managed ingestion before a shared public deployment. This local API has no user accounts or production authentication and should stay on loopback until deployment access controls are implemented.
+The read-only API serves cached snapshots; app requests never trigger provider calls. SQLite is a local prototype store; migrate to PostgreSQL and managed ingestion before a shared public deployment. The API is closed by default except for a data-free liveness probe. For private
+server-to-server staging, inject a random 32–128 character URL-safe
+`JUJU_RESEARCH_SERVICE_TOKEN` through the server's secret manager and send it
+as a bearer header over TLS. Never put this service credential in Expo, web
+JavaScript, a preview, or a repository. The eventual mobile client needs
+per-user authentication at a trusted backend gateway; the shared service
+token is not a public launch solution. Leave `RESEARCH_ALLOW_LOOPBACK_DEV`
+unset outside direct localhost-only development.
 
 ## Credentials and collection
 
