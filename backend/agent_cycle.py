@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .briefing import active_quotes
+from .agent_schedule import upcoming
 from .agent_writeup import evidence_moves, narrative
 from .injuries import InjuryReader, SOURCE as NFL_INJURIES
 from .live_pilot import LEAGUES, available_credits
@@ -208,7 +209,7 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
                {'capturedAt':snap['ingestedAt']} for x in rows]
         row={'decisionKey':f"{snap['snapshotId']}:{event}",'eventId':event,
              'league':league,'home':q['home'],'away':q['away'],'kickoff':q['kickoff'],
-             'savedAt':snap['ingestedAt'],'sourceUrl':ODDS_SOURCE,'verdict':'pass','coverProbability':None,
+             'savedAt':snap['ingestedAt'],'sourceUrl':ODDS_SOURCE,'verdict':'research','coverProbability':None,
              'officialTip':official['tip'] if official else None,'researchCutoff':start.isoformat(),'moves':moves,'evidence':evidence,'gaps':context_missing,'offers':saved}
         row['writeup']=narrative(row)
         if client.clock() >= start:
@@ -307,6 +308,7 @@ def run(client, collect=False, venues=None):
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             report['leagues'][league]={'decisions':visible,'settlements':closed,
+                'upcoming':upcoming(snap or (older[0] if older else None),client.clock()),
                 'warnings':warnings,'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
     report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
     return report

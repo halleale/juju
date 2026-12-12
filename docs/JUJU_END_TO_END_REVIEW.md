@@ -49,3 +49,35 @@ available under its own route. The publishing loop can render the JSON with
   listed player starts, that news moved a line, or that the matchup signal
   creates a betting edge. NFL passing-matchup and college efficiency feeds
   remain unverified integration work.
+
+## December 11 evening: slate and write-up audit
+
+The private research home now separates a date-grouped upcoming schedule
+from researched spreads. The schedule is derived from the latest saved
+provider slate (up to seven days, only games that feed listed), independently
+of the agent's 28-hour research window. It is not an official complete
+schedule, a live quote, or a bet recommendation.
+
+The user-facing status is Research only, or Watch if there is a specific
+question about a named player's availability to revisit. Watch is not a lean
+or alert. Don't use Pass until a version of the model has evaluated an offer.
+Older records remain frozen, including their original language in storage.
+
+Audit of the 7:10 p.m. ET live run:
+- NBA: 8 of 9 briefs matched published injury status. Independently fetched
+  the NBA’s Dec 11 7:00 p.m. ET report and daily games page, and verified
+  the Knicks–Heat tip and each stored status for that matchup. The brief
+  does not estimate rotation impact.
+- Men’s college: 78 briefs had saved spreads but no verified matchup
+  evidence (availability, efficiency, or venue/pace). Don't treat these as
+  matchup analyses. The template should tell the reader what is missing.
+- NFL: no new briefs within the research window; later games still appear in
+  Upcoming. This run does not validate autonomous NFL matchup write-ups.
+- The two available spread snapshots were nearly 25 hours apart, beyond the
+  comparison window. No verified movement is not proof of unchanged odds.
+
+Next release gate for readable research: have the app source specific
+matchup evidence (e.g. who absorbs unavailable minutes and what that
+changes), synthesize a case and countercase, cite each material claim, and
+say when it cannot. Do not publish a probability or a pick merely because a
+write-up can be generated.

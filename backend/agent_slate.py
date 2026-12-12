@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from .agent_schedule import attach_saved_schedule
 from .agent_writeup import BOOK_NAMES, narrative
 from .providers import timestamp
 
@@ -24,14 +25,20 @@ nav{display:flex;gap:.38rem;flex-wrap:wrap;margin:1.1rem 0}.filter{font:inherit;
 .match{border:1px solid var(--line);margin:.55rem 0;border-radius:.7rem;background:#181f1a}.match summary{padding:.68rem .77rem;cursor:pointer;min-height:2.9rem}.match summary::marker{color:var(--accent)}
 .match summary .name{font-weight:620}.match summary .sub{display:block;padding-left:.9rem;margin-top:.22rem}.match-body{padding:.35rem .8rem .9rem;border-top:1px solid var(--line)}.brief{margin:.7rem 0}.brief p{margin-top:.23rem;font-size:.94rem;color:#dce3db}.sources{font-size:.875rem;display:inline-flex;flex-wrap:wrap;gap:.5em}
 table{border-collapse:collapse;width:100%;margin:.5rem 0;table-layout:fixed;text-align:left}th,td{padding:.42rem .2rem;border-bottom:1px solid var(--line);font-size:.88rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-footer{border-top:1px solid var(--line);margin-top:1.65rem;padding-top:.7rem;font-size:.875rem;color:var(--dim)}.verdict{color:#ebd8a9}.end{margin-top:.9rem}
+[hidden]{display:none!important}.schedule{margin:.55rem 0 1rem;background:#172019;border:1px solid var(--line);border-radius:.7rem;padding:.72rem .8rem}.schedule summary{cursor:pointer;font-weight:600}.schedule h3{margin-top:.7rem}.schedule-game{display:flex;justify-content:space-between;gap:.45rem;padding:.44rem 0;border-bottom:1px solid var(--line);font-size:.9rem}.schedule-game time{color:var(--dim);white-space:nowrap;font-size:.82rem}.take{color:#dce3db;margin:.6rem 0}.watch{color:#ebd8a9}footer{border-top:1px solid var(--line);margin-top:1.65rem;padding-top:.7rem;font-size:.875rem;color:var(--dim)}.verdict{color:#ebd8a9}.end{margin-top:.9rem}
 """
 JS="""<script>
 const nav=[...document.querySelectorAll('.filter')], view=[...document.querySelectorAll('.panel')];
 function choose(id){if(!view.some(p=>p.id===id))return;view.forEach(p=>p.hidden=p.id!==id);nav.forEach(a=>{if(a.hash==='#'+id)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current');});}
 nav.forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'',a.hash);choose(a.hash.slice(1));}));
 choose(view.some(p=>p.id===location.hash.slice(1))?location.hash.slice(1):view.find(p=>p.querySelector('.match'))?.id||'nfl');
-function age(){document.querySelectorAll('[data-tip]').forEach(x=>{let t=Date.parse(x.dataset.tip);if(Number.isFinite(t)&&Date.now()>=t)x.textContent='Pregame archive · no final in this report';});}
+function age(){
+ document.querySelectorAll('[data-tip]').forEach(x=>{let t=Date.parse(x.dataset.tip);if(Number.isFinite(t)&&Date.now()>=t)x.textContent='Pregame archive · no final in this report';});
+ document.querySelectorAll('[data-game-start]').forEach(x=>{x.hidden=Date.now()>=Date.parse(x.dataset.gameStart);});
+ document.querySelectorAll('.schedule-day').forEach(x=>{x.hidden=!x.querySelector('.schedule-game:not([hidden])');});
+ document.querySelectorAll('.schedule').forEach(x=>{let n=x.querySelectorAll('.schedule-game:not([hidden])').length;
+ x.querySelector('.upcoming-total').textContent=n?' · '+n:''; x.querySelector('.none-upcoming').hidden=n>0;});
+}
 age();setInterval(age,60000);
 </script>"""
 
@@ -58,15 +65,60 @@ def sources(urls):
 
 
 def reasoning(row):
-    return ''.join(f'<div class="brief"><h3>{esc(b["title"])}</h3><p>{esc(b["text"])}</p>{sources(b["sources"])}</div>'
+    return ''.join(f'<div class="brief"><h3>{esc('Why there’s no pick' if b["title"]=='Why Juju passed' else b["title"])}</h3><p>{esc(b["text"])}</p>{sources(b["sources"])}</div>'
                    for b in row.get('writeup') or narrative(row))
+
+
+def display_player(value):
+    last, separator, first=value.partition(',')
+    return f'{first.strip()} {last.strip()}' if separator and first.strip() else value
+
+
+def brief_summary(row):
+    """Editorial display only; never convert evidence coverage into a pick."""
+    evidence=row.get('evidence',[])
+    flags=[e for e in evidence if e.get('player') and
+           (e.get('status')=='Doubtful' or (row['league']=='nfl' and e.get('position')=='QB' and e.get('status')=='Questionable'))]
+    if flags:
+        e=flags[0]
+        return 'Watch',f"Recheck {display_player(e['player'])}’s availability before the game. Listed as {e['status'].lower()} when checked; Juju hasn’t measured an impact on the spread."
+    statuses=[e for e in evidence if e.get('player') and e.get('status') in ('Out','Questionable','Probable')]
+    if statuses:
+        e=statuses[0]
+        return 'Research only',f"{display_player(e['player'])} was listed {e['status'].lower()}. The missing piece is how the expected lineup changes the matchup; no cover forecast yet."
+    if row.get('moves'):
+        return 'Research only','Juju found a change in the saved market. The move alone doesn’t tell us which team is undervalued.'
+    return 'Research only','Juju has saved spreads, but not enough verified matchup evidence to make a case for either side.'
+
+
+def schedule_view(rows, open_by_default=False):
+    sections=defaultdict(list)
+    for row in rows:
+        tip=timestamp(row.get('kickoff'))
+        if tip:
+            sections[tip.astimezone(ET).date()].append((tip,row))
+    opened=' open' if open_by_default else ''
+    out=[f'<details class="schedule"{opened}><summary>Upcoming games<span class="upcoming-total"> · {len(rows)}</span></summary>',
+         '<p class="muted">Next 7 days in the saved feed. Schedule only; times can change.</p>']
+    if rows:
+        out.append(f'<p class="stamp">Schedule saved {time(rows[0].get("savedAt"))}</p>')
+    out.append(f'<p class="muted none-upcoming"{" hidden" if rows else ""}>No upcoming games in this saved feed.</p>')
+    for day,pairs in sorted(sections.items()):
+        out.append(f'<div class="schedule-day"><h3>{esc(day.strftime("%A, %b %-d"))}</h3>')
+        for tip,row in sorted(pairs,key=lambda v:(v[0],v[1]['home'],v[1]['away'])):
+            out.append(f'<div class="schedule-game" data-game-start="{esc(row["kickoff"])}">'
+                       f'<span>{esc(row["away"])} at {esc(row["home"])}</span>'
+                       f'<time datetime="{esc(row["kickoff"])}">{esc(tip.astimezone(ET).strftime("%-I:%M %p ET"))}</time></div>')
+        out.append('</div>')
+    return ''.join(out)+'</details>'
 
 
 def matchup(row):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
-    out=[f'<details class="match"><summary><span class="name">{esc(name)}</span><span class="sub muted">{stamp}</span></summary>',
-         '<div class="match-body"><p class="brief"><strong class="verdict">Pass</strong> · No proven edge at the recorded prices.</p>']
+    label, takeaway=brief_summary(row)
+    out=[f'<details class="match"><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
+         f'<div class="match-body"><p class="take">{esc(takeaway)}</p>']
     match_time=time(row.get('officialTip') or row['kickoff'])
     out.append(f'<p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
     blocks=row.get('writeup') or narrative(row)
@@ -95,7 +147,7 @@ def final(row):
         payout=f' ({q["odds"]:+d})' if 'odds' in q else ''
         bits.append(f'<p>{esc(q["selection"])} {q["line"]:+g}{payout} · {esc(BOOK_NAMES.get(q["bookKey"],q["bookKey"]))} · <strong>{esc(q["settlement"])}</strong></p>')
     if row.get('decision'):
-        bits.append('<details><summary>Saved pregame reasoning</summary><p class="stamp">Pass · frozen before the game</p>'
+        bits.append('<details><summary>Saved pregame reasoning</summary><p class="stamp">No pick issued · frozen before the game</p>'
                     +reasoning(row['decision'])+'</details>')
     return ''.join(bits)+f'<p class="stamp">Quotes saved {time(offer["capturedAt"])} · {sources([offer["resultSourceUrl"]])}</p></div></details>'
 
@@ -111,12 +163,13 @@ def render(report):
     out=[f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Juju · Research</title><style>{CSS}</style><main>',
          '<header><div class="brand">juju.</div><a class="demo" href="/demo.html">Sample demo</a></header>',
          '<div class="hero"><p class="kicker">PRIVATE RESEARCH BETA</p><h1>Saved research</h1>'
-         '<p class="state">See what Juju found, the offers it checked, and why it passed.</p>'
+         '<p class="state">Browse the upcoming slate and see what Juju could verify. No picks are issued in this beta.</p>'
          f'<p class="stamp">{mode} · {time(report["startedAt"])}<br>{total} matchup briefs{grade_text}. Saved, not live.</p></div>']
     out.append('<nav aria-label="League">'+''.join(f'<a class="filter" href="#{k}">{title}</a>' for k,title in SPORTS.items())+'</nav>')
     for league,title in SPORTS.items():
         group=report['leagues'][league]
         out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>')
+        out.append(schedule_view(group.get('upcoming',[]),open_by_default=not group['decisions']))
         for warning in group.get('warnings',[]):
             out.append(f'<p class="muted">{esc(warning)}</p>')
         for row in sorted(group['decisions'],key=lambda r:r['kickoff']):
@@ -138,8 +191,12 @@ def main():
     p=ArgumentParser(description=__doc__)
     p.add_argument('report',type=Path)
     p.add_argument('output',type=Path)
+    p.add_argument('--saved-schedule-db',type=Path,help='Attach schedule to an archived pilot report from its read-only ledger.')
     a=p.parse_args()
-    a.output.write_text(render(json.loads(a.report.read_text(encoding='utf-8'))),encoding='utf-8')
+    report=json.loads(a.report.read_text(encoding='utf-8'))
+    if a.saved_schedule_db:
+        attach_saved_schedule(report,a.saved_schedule_db)
+    a.output.write_text(render(report),encoding='utf-8')
 
 
 if __name__=='__main__':

@@ -120,5 +120,5 @@ def narrative(row):
     for w in weather[:1]:
         parts.append({'title':'Kickoff weather','text':w['detail']+' That is forecast context, not a spread adjustment.',
                       'sources':[w['sourceUrl']] if w.get('sourceUrl') else []})
-    parts.append({'title':'Why Juju passed','text':'These checks can flag a game worth looking at. Without a tested cover forecast, they cannot establish a betting edge at this spread and price.','sources':[]})
+    parts.append({'title':'Why there’s no pick','text':'These checks can flag a game worth looking at. Without a tested cover forecast, they cannot establish a betting edge at this spread and price.','sources':[]})
     return parts
