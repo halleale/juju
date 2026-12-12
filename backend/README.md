@@ -195,3 +195,33 @@ First run: 617 held-out games. The challenger underperformed the closing market 
 reads saved NFL, NBA or men’s college basketball spread/total research without calling providers, spending credits or writing to the database. It excludes quotes not verifiably fresh at the cutoff and evidence ingested later, even if the evidence's payload uses an earlier timestamp. A benchmark requires at least two other books' fresh, paired odds at the identical half-point line. No published predictions, opening or closing-line inference, or historical paid backfill. Old snapshots can have no benchmark; do not fill gaps. Keep raw exports internal unless data rights are verified.
 
 NBA replay includes an official report only if Juju had stored it by the cutoff. It records which teams actually have listed players; neither absent teams nor unlisted players imply healthy or available. Curated SEC availability links are allowed in reviewed college evidence imports; no automatic SEC feed is claimed.
+
+### Private three-league live feed pilot
+
+With the server-only Odds API key configured and the intended research database selected,
+run `python -m backend.live_pilot`. It verifies the remaining credits with a free request,
+then runs one pregame spread scan per league (NFL, NBA and men's college basketball);
+maximum three normal odds credits, no retries or background schedule. It optionally reads
+the official NBA injury report; retrieval does not imply availability coverage for every matchup.
+Preserve the run summary separately from provider credentials.
+
+Use `python -m backend.pilot_report --db PATH --report RUN.json --output report.html`
+to create a small private, clearly dated record with at most one example per league.
+Do not commit the output or the private database. The recorded report does not refresh
+or place bets. The Expo app's continuous-data mode still needs an authenticated deployment
+of the read API before using real data on a phone outside the development environment.
+
+### Private saved-spreads phone beta
+
+Set RESEARCH_DB_PATH and run python -m backend.phone_today --out FILE for the
+offline view. It shows verified spreads as of each league's capture and charts
+real same-book, same-side observations. Page refreshes do not spend odds credits.
+Unavailable injury or weather evidence stays unverified.
+
+To refresh the underlying snapshot, use python -m backend.phone_refresh --slot
+YYYY-MM-DD-label --out FILE with the existing protected odds credential and
+database. The job has no retries and produces a replacement only if all three
+leagues have a new usable capture. Each dated slot can run once. Publish the
+generated page only to the owner-private preview. Never commit the database,
+generated report, or credentials to the application repo. This is periodic
+saved data, not a continuous feed or a live recommendation system.

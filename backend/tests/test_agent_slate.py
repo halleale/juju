@@ -1,0 +1,71 @@
+import unittest
+
+from backend.agent_slate import render
+
+
+class SlateTests(unittest.TestCase):
+    def test_real_replay_and_demo_are_explicit_and_empty_is_not_a_pick(self):
+        blank={'decisions':[],'settlements':[],'stillPending':0}
+        r=dict(mode='saved_replay',startedAt='2026-12-11T00:29:00Z',recommendationsEnabled=False,
+               leagues=dict.fromkeys(('nfl','nba','ncaab'),blank))
+        page=render(r)
+        self.assertIn('Replay of real saved data',page)
+        self.assertIn('href="/demo.html"',page)
+        self.assertIn('No finals graded in this report',page)
+        self.assertEqual(page.count('No eligible pregame matchups'),3)
+        with self.assertRaises(ValueError):
+            render(dict(r,recommendationsEnabled=True))
+
+    def test_verified_final_can_show_a_push_without_a_recommendation(self):
+        blank={'decisions':[],'settlements':[],'stillPending':0}
+        offer=dict(home='Home',away='Away',homeScore=24,awayScore=20,selection='Home',line=-4,
+                   capturedAt='2026-12-11T00:14:00Z',bookKey='draftkings',
+                   settlement='push',resultSourceUrl='https://the-odds-api.com/liveapi/guides/v4/')
+        r=dict(mode='live',startedAt='2026-12-12T00:29:00Z',recommendationsEnabled=False,
+               leagues={**dict.fromkeys(('nba','ncaab'),blank),'nfl':{**blank,'settlements':[{'offers':[offer]}]}})
+        page=render(r)
+        self.assertIn('Away 20, Home 24',page)
+        self.assertIn('Home -4 · DraftKings · <strong>push</strong>',page)
+        self.assertIn('1 graded saved research record',page)
+
+    def test_college_card_separates_sourced_no_pick_and_missing_data(self):
+        from backend.agent_slate import matchup
+        stamp='2026-12-12T00:00:00Z'
+        row=dict(home='Home',away='Away',league='ncaab',kickoff='2026-12-12T21:00:00Z',
+                 savedAt=stamp,offers=[dict(bookKey='fanduel',selection=team,line=line,odds=-110,providerUpdatedAt=stamp)
+                                      for team,line in [('Away',4),('Home',-4)]],moves=[],evidence=[])
+        self.assertIn('No read · matchup evidence missing',matchup(row,True))
+        self.assertIn('No read · incomplete market',matchup({**row,'offers':row['offers'][:1]},True))
+        row['collegeNote']=[dict(title='A sourced angle',text='Details here',sources=['https://example.com/game'])]
+        view=matchup(row,True)
+        self.assertLess(view.index('No pick · matchup reviewed'),view.index('A sourced angle'))
+        self.assertIn('Home needs to win by 5 or more to cover. A 4-point win pushes.',view)
+        self.assertIn('Not a live offer.',view)
+        self.assertIn('No price trigger or cover probability is validated',view)
+        self.assertIn('What would change it',view)
+        self.assertNotIn('Why Juju passed',view)
+
+    def test_college_chart_matches_reference_and_labels_conflicting_move(self):
+        from backend.agent_slate import saved_movement
+        prior='2026-12-12T00:00:00Z'
+        current='2026-12-12T01:00:00Z'
+        offer={'line':-4.5,'odds':-110,'providerUpdatedAt':current}
+        move=dict(kind='spread',selection='Home',bookKey='fanduel',fromLine=-3.5,toLine=-4.5,
+                  fromOdds=-110,toOdds=-110,fromUpdatedAt=prior,toUpdatedAt=current)
+        discord={**move,'bookKey':'draftkings','fromLine':-5}
+        view=saved_movement(dict(home='Home',moves=[move,discord]),'fanduel',{'Home':offer})
+        for expected in ('<svg','-3.5 (-110)','-4.5 (-110)','not the opener','No verified explanation','other way'):
+            self.assertIn(expected,view)
+        self.assertNotIn('<svg',saved_movement(dict(home='Home',moves=[discord]),'fanduel',{'Home':offer}))
+        self.assertNotIn('<svg',saved_movement(dict(home='Home',moves=[{**move,'toUpdatedAt':prior}]),'fanduel',{'Home':offer}))
+
+    def test_college_chart_does_not_present_price_only_as_spread_movement(self):
+        from backend.agent_slate import saved_movement
+        prior='2026-12-12T00:00:00Z'
+        current='2026-12-12T01:00:00Z'
+        offer={'line':-4.5,'odds':-101,'providerUpdatedAt':current}
+        move=dict(kind='price',selection='Home',bookKey='fanduel',fromLine=-4.5,toLine=-4.5,
+                  fromOdds=-115,toOdds=-101,fromUpdatedAt=prior,toUpdatedAt=current)
+        view=saved_movement(dict(home='Home',moves=[move]),'fanduel',{'Home':offer})
+        self.assertIn('payout changed; spread held',view)
+        self.assertNotIn('<svg',view)
