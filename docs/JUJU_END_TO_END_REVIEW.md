@@ -132,3 +132,18 @@ cover probabilities on unseen data at exact offers; clear licensing and
 release checks. Keep production and test secrets separated. An optional
 OpenAI-backed search/writer would use Juju's server-side credential and its
 own budget; interaction in ChatGPT is not a deployment dependency.
+
+### Verdict-first college cards
+
+A sourced case is **No pick · matchup reviewed**, not a model-verified pass.
+A market-only game is **No read · matchup evidence missing**. The card starts
+with the reason and one complete, mirrored same-book quote, flags it as
+saved, and explains what margin covers that exact spread. It follows with
+the two sourced angles and the evidence that could change the read. Price
+or news triggers and cover percentages are not displayed without validation.
+
+The movement view uses an earlier and latest verified observation of the
+same book, side and market. The first observed quote is not assumed to be
+the opener. Price-only changes are separate, contradictory book moves are
+flagged, and no cause is inferred. When the saved quote has no comparable
+movement, this is a coverage gap, not a claim that the market was quiet.

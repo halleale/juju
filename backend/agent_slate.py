@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
+from math import floor, isfinite
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +30,7 @@ nav{display:flex;gap:.38rem;flex-wrap:wrap;margin:1.1rem 0}.filter{font:inherit;
 table{border-collapse:collapse;width:100%;margin:.5rem 0;table-layout:fixed;text-align:left}th,td{padding:.42rem .2rem;border-bottom:1px solid var(--line);font-size:.88rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}.schedule{margin:.55rem 0 1rem;background:#172019;border:1px solid var(--line);border-radius:.7rem;padding:.72rem .8rem}.schedule summary{cursor:pointer;font-weight:600}.schedule h3{margin-top:.7rem}.schedule-game{display:flex;justify-content:space-between;gap:.45rem;padding:.44rem 0;border-bottom:1px solid var(--line);font-size:.9rem}.schedule-game time{color:var(--dim);white-space:nowrap;font-size:.82rem}.take{color:#dce3db;margin:.6rem 0}.watch{color:#ebd8a9}.college-filter{display:block;margin:.6rem 0;width:100%;border:1px solid var(--line);border-radius:.5rem;background:#181f1a;color:var(--ink);padding:.65rem .75rem;font:inherit}
 .college-review{margin:.75rem 0 1.16rem}.college-review .stamp{margin-bottom:.5rem}
+.verdict-panel{margin:.55rem 0 .85rem;padding:.7rem .75rem;border-left:3px solid var(--accent);border-radius:.3rem;background:#202c22}.verdict-panel h3{margin:.08rem 0 .3rem}.quote-pair{display:grid;gap:.28rem;font-variant-numeric:tabular-nums}.quote-pair strong{font-weight:620}.college-part{margin:.7rem 0}.college-part p{margin-top:.24rem}.college-part>summary{cursor:pointer;font-weight:620}.line-history{margin:.6rem 0}.line-history figcaption{font-size:.875rem;color:var(--dim)}.line-history svg{width:100%;height:2.15rem;display:block;color:var(--accent)}.trend-labels{display:flex;justify-content:space-between;gap:.4rem;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 footer{border-top:1px solid var(--line);margin-top:1.65rem;padding-top:.7rem;font-size:.875rem;color:var(--dim)}.verdict{color:#ebd8a9}.end{margin-top:.9rem}
 """
 JS="""<script>
@@ -79,7 +81,7 @@ def time(x):
 
 def sources(urls):
     names={'the-odds-api.com':'Odds feed','www.nfl.com':'NFL injury report',
-           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast','goheels.com':'Official team game notes'}
+           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast','goheels.com':'Official team game notes','ukathletics.com':'UK Athletics game notes','storage.googleapis.com':'Official team game notes PDF'}
     links=[]
     for u in dict.fromkeys(urls):
         p=urlsplit(u)
@@ -137,46 +139,125 @@ def schedule_view(rows, open_by_default=False):
     return ''.join(out)+'</details>'
 
 
+
+def college_reference(row):
+    """Use a complete two-way quote from one book, not a synthetic best line."""
+    offers=defaultdict(dict)
+    for q in row.get('offers',[]):
+        line,odds=q.get('line'),q.get('odds')
+        if (q.get('bookKey') in BOOK_NAMES and q.get('selection') in (row['away'],row['home'])
+            and isinstance(line,(int,float)) and not isinstance(line,bool) and isfinite(line)
+            and type(odds) is int and abs(odds)>=100):
+            offers[q['bookKey']][q['selection']]=q
+    for book in BOOK_NAMES:
+        pair=offers[book]
+        if len(pair)==2 and pair[row['home']]['line']==-pair[row['away']]['line']:
+            return book,pair
+    return None,{}
+
+
+def win_threshold(row, pair):
+    favorite=next((team for team in (row['away'],row['home']) if pair[team]['line']<0),None)
+    if not favorite:
+        return 'At pick’em, the game winner covers.'
+    points=abs(pair[favorite]['line'])
+    push=f' A {points:g}-point win pushes.' if float(points).is_integer() else ''
+    return f'{favorite} needs to win by {floor(points)+1} or more to cover.{push}'
+
+
+def saved_movement(row, book, pair):
+    """Render only comparable, timestamped same-book observations."""
+    home=row['home']
+    saved=timestamp((pair.get(home) or {}).get('providerUpdatedAt'))
+    if not saved:
+        return '<p>Not enough comparable saved quotes to verify movement.</p>'
+    current=pair[home]
+    moves=row.get('moves') or []
+    m=next((m for m in moves if m.get('bookKey')==book and m.get('selection')==home
+            and m.get('kind') in ('spread','price')
+            and m.get('toLine')==current['line'] and m.get('toOdds')==current['odds']
+            and (start:=timestamp(m.get('fromUpdatedAt'))) and start<saved
+            and timestamp(m.get('toUpdatedAt'))==saved),None)
+    if m is None:
+        return '<p>No material move verified for this saved quote. That doesn’t mean the market stayed put.</p>'
+    earlier,later=time(m['fromUpdatedAt']),time(m['toUpdatedAt'])
+    heading=f'{home} at {BOOK_NAMES[book]}'
+    pre=f'{m["fromLine"]:+g} ({m["fromOdds"]:+d})'
+    post=f'{m["toLine"]:+g} ({m["toOdds"]:+d})'
+    details=(f'<div class="trend-labels"><span>Earlier: {esc(pre)}<br>{earlier}</span>'
+             f'<span>Latest saved: {esc(post)}<br>{later}</span></div>')
+    if m['kind']=='price':
+        return f'<p>{esc(heading)}: payout changed; spread held.</p>'+details+'<p>No verified explanation for the move.</p>'
+    dir_=m['toLine']>m['fromLine']
+    y1,y2=(30,8) if dir_ else (8,30)
+    chart=(f'<svg viewBox="0 0 180 38" preserveAspectRatio="none" aria-hidden="true">'
+           f'<path d="M5 {y1} L175 {y2}" stroke="currentColor" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"/>'
+           f'<circle cx="5" cy="{y1}" r="3" fill="currentColor"/><circle cx="175" cy="{y2}" r="3" fill="currentColor"/></svg>')
+    conflict=any(other.get('kind')=='spread' and other.get('selection')==home and other.get('bookKey')!=book
+                 and (other['toLine']>other['fromLine'])!=dir_ for other in moves)
+    note=' Another tracked book moved the other way.' if conflict else ''
+    return (f'<figure class="line-history"><figcaption>{esc(heading)} · two saved spread observations, not the opener</figcaption>'
+            f'{chart}{details}</figure><p>No verified explanation for the move.{note}</p>')
+
+
+def college_brief(row):
+    sourced=bool(row.get('collegeNote'))
+    book,pair=college_reference(row)
+    if sourced and pair:
+        title='No pick · matchup reviewed'
+        explanation='The official notes give a case for both sides, but not enough to say either side is undervalued at these prices.'
+    elif not pair:
+        title='No read · incomplete market'
+        explanation='Juju hasn’t saved a complete two-way quote from one book for this game.'
+    else:
+        title='No read · matchup evidence missing'
+        explanation='Juju only has the market here. That’s not a recommendation to bet or a conclusion that there’s no value.'
+    out=[f'<div class="verdict-panel"><h3>{esc(title)}</h3><p>{esc(explanation)}</p></div>']
+    if pair:
+        captured=time(row.get('savedAt'))
+        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
+                     for team in (row['away'],row['home']))
+        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
+                   f'<p class="stamp">Saved {captured}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
+    out.append('<div class="college-part"><h3>Why</h3>')
+    if sourced:
+        out.append(reasoning({**row,'writeup':row['collegeNote']}))
+        if row.get('collegeDiscovery'):
+            out.append(f'<p class="stamp">Source checked {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
+    else:
+        out.append('<p>No verified matchup write-up for this game. A line or price move alone doesn’t explain who will cover.</p>')
+    out.append('</div><div class="college-part"><h3>What would change it</h3>')
+    reason=('Verify the expected rotations and compare how the teams perform against similar opponents and at a similar pace. Then recheck the current spread and price.'
+            if sourced else 'Start with verified lineup and matchup evidence, then check a current two-way offer.')
+    out.append(f'<p>{esc(reason)} No price trigger or cover probability is validated for this game.</p></div>')
+    if book:
+        out.append('<details class="college-part"><summary>Saved line movement</summary>'+saved_movement(row,book,pair)+'</details>')
+    return ''.join(out)
+
+
 def matchup(row, college=False):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
     label, takeaway=brief_summary(row)
     coverage='sourced' if row.get('collegeNote') else 'market'
     if college and coverage=='market':
-        label='Spreads only'
+        label='Spreads only · No read'
     elif college:
-        label='Matchup context'
-        takeaway='Here’s what the published team numbers suggest for each side, and what they can’t tell us about the spread.'
+        label='Matchup context · No pick'
     college_attrs=(f' data-college-tip="{esc(row.get("researchCutoff") or row["kickoff"])}" data-teams="{esc(name)}" data-coverage="{coverage}"' if college else '')
     out=[f'<details class="match"{college_attrs}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
-         f'<div class="match-body"><p class="take">{esc(takeaway)}</p>']
+         '<div class="match-body">']
     match_time=time(row.get('officialTip') or row['kickoff'])
-    out.append(f'<p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
-    if row.get('collegeNote'):
-        by_book=defaultdict(dict)
-        for offer in row['offers']:
-            by_book[offer['bookKey']][offer['selection']]=offer
-        paired=next(((book,offers) for book,offers in by_book.items() if
-                     row['home'] in offers and row['away'] in offers),None)
-        if paired:
-            book,quotes=paired
-            legs=' / '.join(f"{team} {quotes[team]['line']:+g} ({quotes[team]['odds']:+d})"
-                             for team in (row['away'],row['home']))
-            out.append(f'<p class="stamp">Saved reference at {esc(BOOK_NAMES.get(book,book))}: {esc(legs)}. Not a current offer.</p>')
-        out.append(reasoning({**row,'writeup':row['collegeNote']}))
-        if row.get('collegeDiscovery'):
-            out.append(f'<p class="stamp">Source checked {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
-        out.append('<p class="stamp">Generated from official team notes. No pick issued.</p>')
-    blocks=row.get('writeup') or narrative(row)
-    if row.get('collegeNote'):
-        blocks=[b for b in blocks if b['title']!='What’s missing']
-        blocks.append({'title':'What we haven’t verified',
-                       'text':'Player availability and opponent-adjusted team strength. The team notes are context, not a cover forecast.',
-                       'sources':[]})
-    def priority(block):
-        title=block['title']
-        return 0 if title.endswith('what could change the matchup') else 1 if title=='What changed' else 2
-    out.append(reasoning({**row,'writeup':sorted(blocks,key=priority)}))
+    if college:
+        out.append(college_brief(row))
+        out.append(f'<p class="stamp">Scheduled start {match_time}</p>')
+    else:
+        out.append(f'<p class="take">{esc(takeaway)}</p><p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
+        blocks=row.get('writeup') or narrative(row)
+        def priority(block):
+            title=block['title']
+            return 0 if title.endswith('what could change the matchup') else 1 if title=='What changed' else 2
+        out.append(reasoning({**row,'writeup':sorted(blocks,key=priority)}))
     offers=defaultdict(dict)
     for q in row['offers']:
         offers[q['bookKey']][q['selection']]=f'{q["line"]:+g} ({q["odds"]:+d})'
