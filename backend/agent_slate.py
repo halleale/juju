@@ -1,6 +1,7 @@
 """Private Juju research home, rendered from an agent run without additional provider calls."""
 from argparse import ArgumentParser
 from collections import defaultdict
+from datetime import datetime, timezone
 from html import escape
 import json
 from pathlib import Path
@@ -9,7 +10,8 @@ from zoneinfo import ZoneInfo
 
 from .agent_schedule import attach_saved_schedule
 from .agent_writeup import BOOK_NAMES, narrative
-from .providers import timestamp
+from .college_matchup_notes import official_brief
+from .providers import ProviderError, timestamp
 
 SPORTS={'nfl':'NFL','nba':'NBA','ncaab':'College basketball'}
 ET=ZoneInfo('America/New_York')
@@ -25,20 +27,42 @@ nav{display:flex;gap:.38rem;flex-wrap:wrap;margin:1.1rem 0}.filter{font:inherit;
 .match{border:1px solid var(--line);margin:.55rem 0;border-radius:.7rem;background:#181f1a}.match summary{padding:.68rem .77rem;cursor:pointer;min-height:2.9rem}.match summary::marker{color:var(--accent)}
 .match summary .name{font-weight:620}.match summary .sub{display:block;padding-left:.9rem;margin-top:.22rem}.match-body{padding:.35rem .8rem .9rem;border-top:1px solid var(--line)}.brief{margin:.7rem 0}.brief p{margin-top:.23rem;font-size:.94rem;color:#dce3db}.sources{font-size:.875rem;display:inline-flex;flex-wrap:wrap;gap:.5em}
 table{border-collapse:collapse;width:100%;margin:.5rem 0;table-layout:fixed;text-align:left}th,td{padding:.42rem .2rem;border-bottom:1px solid var(--line);font-size:.88rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-[hidden]{display:none!important}.schedule{margin:.55rem 0 1rem;background:#172019;border:1px solid var(--line);border-radius:.7rem;padding:.72rem .8rem}.schedule summary{cursor:pointer;font-weight:600}.schedule h3{margin-top:.7rem}.schedule-game{display:flex;justify-content:space-between;gap:.45rem;padding:.44rem 0;border-bottom:1px solid var(--line);font-size:.9rem}.schedule-game time{color:var(--dim);white-space:nowrap;font-size:.82rem}.take{color:#dce3db;margin:.6rem 0}.watch{color:#ebd8a9}footer{border-top:1px solid var(--line);margin-top:1.65rem;padding-top:.7rem;font-size:.875rem;color:var(--dim)}.verdict{color:#ebd8a9}.end{margin-top:.9rem}
+[hidden]{display:none!important}.schedule{margin:.55rem 0 1rem;background:#172019;border:1px solid var(--line);border-radius:.7rem;padding:.72rem .8rem}.schedule summary{cursor:pointer;font-weight:600}.schedule h3{margin-top:.7rem}.schedule-game{display:flex;justify-content:space-between;gap:.45rem;padding:.44rem 0;border-bottom:1px solid var(--line);font-size:.9rem}.schedule-game time{color:var(--dim);white-space:nowrap;font-size:.82rem}.take{color:#dce3db;margin:.6rem 0}.watch{color:#ebd8a9}.college-filter{display:block;margin:.6rem 0;width:100%;border:1px solid var(--line);border-radius:.5rem;background:#181f1a;color:var(--ink);padding:.65rem .75rem;font:inherit}
+.college-review{margin:.75rem 0 1.16rem}.college-review .stamp{margin-bottom:.5rem}
+footer{border-top:1px solid var(--line);margin-top:1.65rem;padding-top:.7rem;font-size:.875rem;color:var(--dim)}.verdict{color:#ebd8a9}.end{margin-top:.9rem}
 """
 JS="""<script>
+const etDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+const dateKey=d=>{const parts=Object.fromEntries(etDate.formatToParts(d).map(p=>[p.type,p.value]));return parts.year+'-'+parts.month+'-'+parts.day;};
 const nav=[...document.querySelectorAll('.filter')], view=[...document.querySelectorAll('.panel')];
 function choose(id){if(!view.some(p=>p.id===id))return;view.forEach(p=>p.hidden=p.id!==id);nav.forEach(a=>{if(a.hash==='#'+id)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current');});}
 nav.forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'',a.hash);choose(a.hash.slice(1));}));
-choose(view.some(p=>p.id===location.hash.slice(1))?location.hash.slice(1):view.find(p=>p.querySelector('.match'))?.id||'nfl');
+choose(view.some(p=>p.id===location.hash.slice(1))?location.hash.slice(1):'ncaab');
 function age(){
+ const cards=[...document.querySelectorAll('[data-college-tip]')], date=dateKey(new Date());
+ for(const item of cards){const tip=new Date(item.dataset.collegeTip), today=tip.getTime()>Date.now()&&dateKey(tip)===date;
+  const dest=document.getElementById(today?'today-college':'other-college');
+  if(item.parentElement!==dest)dest.append(item);
+ }
+ collegeFilter();
  document.querySelectorAll('[data-tip]').forEach(x=>{let t=Date.parse(x.dataset.tip);if(Number.isFinite(t)&&Date.now()>=t)x.textContent='Pregame archive · no final in this report';});
  document.querySelectorAll('[data-game-start]').forEach(x=>{x.hidden=Date.now()>=Date.parse(x.dataset.gameStart);});
  document.querySelectorAll('.schedule-day').forEach(x=>{x.hidden=!x.querySelector('.schedule-game:not([hidden])');});
  document.querySelectorAll('.schedule').forEach(x=>{let n=x.querySelectorAll('.schedule-game:not([hidden])').length;
  x.querySelector('.upcoming-total').textContent=n?' · '+n:''; x.querySelector('.none-upcoming').hidden=n>0;});
 }
+function collegeFilter(){
+ const field=document.getElementById('college-search'),today=document.getElementById('today-college');
+ const q=field?.value.trim().toLowerCase()||'';
+ if(!today)return;
+ const only=document.getElementById('college-evidence-toggle')?.checked;
+ for(const item of today.children)item.hidden=!item.dataset.teams.toLowerCase().includes(q)||(only&&item.dataset.coverage!=='sourced');
+ const count=today.querySelectorAll(':scope > :not([hidden])').length;
+ document.getElementById('college-count').textContent=count ? count+' games with saved research' :
+ (q?'No matches. Try a team name or turn off the sourced filter.':only?'No remaining games today with sourced matchup context.':'No upcoming games today with saved research. Check the schedule below.');
+}
+document.getElementById('college-search')?.addEventListener('input',collegeFilter);
+document.getElementById('college-evidence-toggle')?.addEventListener('change',collegeFilter);
 age();setInterval(age,60000);
 </script>"""
 
@@ -55,7 +79,7 @@ def time(x):
 
 def sources(urls):
     names={'the-odds-api.com':'Odds feed','www.nfl.com':'NFL injury report',
-           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast'}
+           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast','goheels.com':'Official team game notes'}
     links=[]
     for u in dict.fromkeys(urls):
         p=urlsplit(u)
@@ -113,15 +137,40 @@ def schedule_view(rows, open_by_default=False):
     return ''.join(out)+'</details>'
 
 
-def matchup(row):
+def matchup(row, college=False):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
     label, takeaway=brief_summary(row)
-    out=[f'<details class="match"><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
+    coverage='sourced' if row.get('collegeNote') else 'market'
+    if college and coverage=='market':
+        label='Spreads only'
+    elif college:
+        label='Matchup context'
+        takeaway='Here’s what the published team numbers suggest for each side, and what they can’t tell us about the spread.'
+    college_attrs=(f' data-college-tip="{esc(row.get("researchCutoff") or row["kickoff"])}" data-teams="{esc(name)}" data-coverage="{coverage}"' if college else '')
+    out=[f'<details class="match"{college_attrs}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
          f'<div class="match-body"><p class="take">{esc(takeaway)}</p>']
     match_time=time(row.get('officialTip') or row['kickoff'])
     out.append(f'<p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')
+    if row.get('collegeNote'):
+        by_book=defaultdict(dict)
+        for offer in row['offers']:
+            by_book[offer['bookKey']][offer['selection']]=offer
+        paired=next(((book,offers) for book,offers in by_book.items() if
+                     row['home'] in offers and row['away'] in offers),None)
+        if paired:
+            book,quotes=paired
+            legs=' / '.join(f"{team} {quotes[team]['line']:+g} ({quotes[team]['odds']:+d})"
+                             for team in (row['away'],row['home']))
+            out.append(f'<p class="stamp">Saved reference at {esc(BOOK_NAMES.get(book,book))}: {esc(legs)}. Not a current offer.</p>')
+        out.append(reasoning({**row,'writeup':row['collegeNote']}))
+        out.append('<p class="stamp">App-written from registered official team notes. No pick issued.</p>')
     blocks=row.get('writeup') or narrative(row)
+    if row.get('collegeNote'):
+        blocks=[b for b in blocks if b['title']!='What’s missing']
+        blocks.append({'title':'What we haven’t verified',
+                       'text':'Player availability and opponent-adjusted team strength. The team notes are context, not a cover forecast.',
+                       'sources':[]})
     def priority(block):
         title=block['title']
         return 0 if title.endswith('what could change the matchup') else 1 if title=='What changed' else 2
@@ -152,9 +201,10 @@ def final(row):
     return ''.join(bits)+f'<p class="stamp">Quotes saved {time(offer["capturedAt"])} · {sources([offer["resultSourceUrl"]])}</p></div></details>'
 
 
-def render(report):
+def render(report, now=None):
     if report.get('recommendationsEnabled') is not False:
         raise ValueError('This research-only view cannot publish active picks.')
+    now=now or datetime.now(timezone.utc)
     total=sum(len(x['decisions']) for x in report['leagues'].values())
     grades=sum(len(x.get('recentGrades',x['settlements'])) for x in report['leagues'].values())
     grade_text=(f' · {grades} graded saved research '+('record' if grades==1 else 'records')) if grades else ' · No finals graded in this report'
@@ -169,11 +219,28 @@ def render(report):
     for league,title in SPORTS.items():
         group=report['leagues'][league]
         out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>')
+        if league=='ncaab':
+            out.append('<div class="college-review"><h3>Today’s college slate</h3>'
+                       '<p class="stamp">Pregame only · Eastern time · saved spreads, not live offers</p>'
+                       '<label for="college-search">Find a team</label><input type="search" class="college-filter" id="college-search" placeholder="e.g. North Carolina">'
+                       '<label><input id="college-evidence-toggle" type="checkbox"> Only show games with matchup context</label>'
+                       '<p class="muted" id="college-count" aria-live="polite"></p><div id="today-college">')
+            today=[]
+            other=[]
+            for row in sorted(group['decisions'],key=lambda r:(not bool(r.get('collegeNote')),r['kickoff'])):
+                tip=timestamp(row.get('researchCutoff') or row['kickoff'])
+                bucket=today if tip and tip>now and tip.astimezone(ET).date()==now.astimezone(ET).date() else other
+                bucket.append(matchup(row,college=True))
+            out.extend(today)
+            out.append('</div><details class="end"><summary>Other dates and pregame archive</summary><div id="other-college">')
+            out.extend(other)
+            out.append('</div></details></div>')
         out.append(schedule_view(group.get('upcoming',[]),open_by_default=not group['decisions']))
         for warning in group.get('warnings',[]):
             out.append(f'<p class="muted">{esc(warning)}</p>')
-        for row in sorted(group['decisions'],key=lambda r:r['kickoff']):
-            out.append(matchup(row))
+        if league!='ncaab':
+            for row in sorted(group['decisions'],key=lambda r:r['kickoff']):
+                out.append(matchup(row))
         if not group['decisions']:
             out.append('<p class="muted">No eligible pregame matchups in this report.</p>')
         archive=group.get('recentGrades',group['settlements'])
@@ -192,10 +259,18 @@ def main():
     p.add_argument('report',type=Path)
     p.add_argument('output',type=Path)
     p.add_argument('--saved-schedule-db',type=Path,help='Attach schedule to an archived pilot report from its read-only ledger.')
+    p.add_argument('--registered-college-notes',action='store_true',help='Fetch one registered official pregame notes PDF; no odds calls.')
     a=p.parse_args()
     report=json.loads(a.report.read_text(encoding='utf-8'))
     if a.saved_schedule_db:
         attach_saved_schedule(report,a.saved_schedule_db)
+    if a.registered_college_notes:
+        try:
+            found=official_brief(report,datetime.now(timezone.utc))
+            if not found:
+                p.exit(3,'No registered pregame note matched this report.\n')
+        except (ProviderError,ValueError) as exc:
+            p.exit(3,f'{exc}\n')
     a.output.write_text(render(report),encoding='utf-8')
 
 

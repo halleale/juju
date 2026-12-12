@@ -81,3 +81,23 @@ matchup evidence (e.g. who absorbs unavailable minutes and what that
 changes), synthesize a case and countercase, cite each material claim, and
 say when it cannot. Do not publish a probability or a pick merely because a
 write-up can be generated.
+
+## December 12: college bettor walkthrough
+
+1. **Find today's board.** College defaults to today's unstarted ET games,
+   with team search. Later dates and archive are separate. Verified on the
+   saved December 12 slate and in an ET-midnight regression test.
+2. **Separate research from listing.** Spreads-only is explicit. Games with
+   matchup context appear first and have their own filter; there is no
+   fabricated "best bets" ranking.
+3. **Read both cases at the line.** The UNC–Georgetown pilot reads the
+   official pregame PDF on demand, validates matchup/date and extracts
+   three pairs of percentages. It generates two evidence-linked angles
+   and a saved two-way quote; none of these are a prediction. Source
+   registration is manual, the text is generated, and no credit or AI
+   key is needed. The pilot will not attach after the confirmed tip.
+
+Not release-ready for wagering decisions: the snapshot is not a fresh
+market feed, one registered game is not slate-wide research, availability
+and opponent-adjusted performance are incomplete, and no cover model
+has qualified.
