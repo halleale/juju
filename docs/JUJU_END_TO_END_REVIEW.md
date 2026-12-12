@@ -101,3 +101,27 @@ Not release-ready for wagering decisions: the snapshot is not a fresh
 market feed, one registered game is not slate-wide research, availability
 and opponent-adjusted performance are incomplete, and no cover model
 has qualified.
+
+### Production-path staging test
+
+The worker's optional `--college-official-notes` path discovers a supported
+official PDF from a first-party media index. The worker checks identity,
+date and tip, verifies the stat table, writes both sides with source links,
+and freezes the write-up alongside the original market offer. It does not
+add anything to a finished game; an unavailable or ambiguous source leaves
+the market-only card intact. One college matchup format is supported, with
+a bounded one-lookup budget. No AI credentials or additional odds requests
+are needed for this provider path.
+
+We ran the actual worker and renderer using a saved real market snapshot in
+a fresh staging ledger and fetched live official notes. This tests ingest,
+source match, write, persist, and render without rewriting the prior pilot.
+It does not test fresh odds, broad discovery, or calibrated picks.
+
+Promotion gates: deploy a private authenticated server and scheduled worker;
+verify current feed freshness and observable failures for multiple slates;
+extend league coverage through repeatable first-party sources; qualify
+cover probabilities on unseen data at exact offers; clear licensing and
+release checks. Keep production and test secrets separated. An optional
+OpenAI-backed search/writer would use Juju's server-side credential and its
+own budget; interaction in ChatGPT is not a deployment dependency.

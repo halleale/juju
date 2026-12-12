@@ -58,7 +58,7 @@ function collegeFilter(){
  const only=document.getElementById('college-evidence-toggle')?.checked;
  for(const item of today.children)item.hidden=!item.dataset.teams.toLowerCase().includes(q)||(only&&item.dataset.coverage!=='sourced');
  const count=today.querySelectorAll(':scope > :not([hidden])').length;
- document.getElementById('college-count').textContent=count ? count+' games with saved research' :
+ document.getElementById('college-count').textContent=count ? count+(count===1?' game with saved research':' games with saved research') :
  (q?'No matches. Try a team name or turn off the sourced filter.':only?'No remaining games today with sourced matchup context.':'No upcoming games today with saved research. Check the schedule below.');
 }
 document.getElementById('college-search')?.addEventListener('input',collegeFilter);
@@ -164,7 +164,9 @@ def matchup(row, college=False):
                              for team in (row['away'],row['home']))
             out.append(f'<p class="stamp">Saved reference at {esc(BOOK_NAMES.get(book,book))}: {esc(legs)}. Not a current offer.</p>')
         out.append(reasoning({**row,'writeup':row['collegeNote']}))
-        out.append('<p class="stamp">App-written from registered official team notes. No pick issued.</p>')
+        if row.get('collegeDiscovery'):
+            out.append(f'<p class="stamp">Source checked {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
+        out.append('<p class="stamp">Generated from official team notes. No pick issued.</p>')
     blocks=row.get('writeup') or narrative(row)
     if row.get('collegeNote'):
         blocks=[b for b in blocks if b['title']!='What’s missing']
@@ -197,6 +199,8 @@ def final(row):
         bits.append(f'<p>{esc(q["selection"])} {q["line"]:+g}{payout} · {esc(BOOK_NAMES.get(q["bookKey"],q["bookKey"]))} · <strong>{esc(q["settlement"])}</strong></p>')
     if row.get('decision'):
         bits.append('<details><summary>Saved pregame reasoning</summary><p class="stamp">No pick issued · frozen before the game</p>'
+                    +(reasoning({**row['decision'],'writeup':row['decision']['collegeNote']})
+                      if row['decision'].get('collegeNote') else '')
                     +reasoning(row['decision'])+'</details>')
     return ''.join(bits)+f'<p class="stamp">Quotes saved {time(offer["capturedAt"])} · {sources([offer["resultSourceUrl"]])}</p></div></details>'
 
@@ -259,7 +263,7 @@ def main():
     p.add_argument('report',type=Path)
     p.add_argument('output',type=Path)
     p.add_argument('--saved-schedule-db',type=Path,help='Attach schedule to an archived pilot report from its read-only ledger.')
-    p.add_argument('--registered-college-notes',action='store_true',help='Fetch one registered official pregame notes PDF; no odds calls.')
+    p.add_argument('--registered-college-notes',action='store_true',help='Discover one supported official pregame notes PDF; no odds calls.')
     a=p.parse_args()
     report=json.loads(a.report.read_text(encoding='utf-8'))
     if a.saved_schedule_db:
@@ -268,7 +272,7 @@ def main():
         try:
             found=official_brief(report,datetime.now(timezone.utc))
             if not found:
-                p.exit(3,'No registered pregame note matched this report.\n')
+                p.exit(3,'No verified pregame note matched this report.\n')
         except (ProviderError,ValueError) as exc:
             p.exit(3,f'{exc}\n')
     a.output.write_text(render(report),encoding='utf-8')

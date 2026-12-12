@@ -37,3 +37,29 @@ class CollegeDiscoveryTests(unittest.TestCase):
         self.assertIn('Matchup context',today)
         self.assertIn('Spreads only',today)
         self.assertNotIn('>Pass<',today)
+
+    def test_discovery_rejects_old_external_and_ambiguous_links(self):
+        from backend.college_matchup_notes import discover_notes
+        today=datetime(2026,12,12).date()
+        good='<a href="/documents/2026/12/11/10opp-atGeorgetown.pdf">Notes</a>'
+        bad='<a href="https://untrusted.test/documents/2026/12/11/10opp-atGeorgetown.pdf">Notes</a>'
+        old=good.replace('2026','2025')
+        self.assertIsNone(discover_notes((bad+old).encode(),today))
+        self.assertIn('/download/',discover_notes((good+old+bad).encode(),today))
+        self.assertIsNone(discover_notes((good+good.replace('/11/','/10/')).encode(),today))
+
+    def test_reader_never_publishes_after_tip_even_if_fetch_started_before(self):
+        from backend.college_matchup_notes import OfficialNotes, AWAY, HOME, INDEX
+        from backend.providers import timestamp
+        times=iter([timestamp('2026-12-12T16:59:58Z'),timestamp('2026-12-12T17:00:02Z')])
+        requests=[]
+        def transport(url):
+            requests.append(url)
+            raw=b'<a href="/documents/2026/12/11/10opp-atGeorgetown.pdf">Notes</a>' if url==INDEX else b'fixture'
+            return raw,{}
+        reader=OfficialNotes(lambda:next(times),transport,lambda _:TEXT)
+        game=dict(away=AWAY,home=HOME,kickoff='2026-12-12T17:00:43Z')
+        self.assertIsNone(reader.for_game(game))
+        self.assertEqual(reader.status,'tip_passed')
+        self.assertIsNone(reader.for_game(game))
+        self.assertEqual(len(requests),2)

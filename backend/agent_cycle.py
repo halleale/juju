@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .briefing import active_quotes
+from .college_matchup_notes import OfficialNotes
 from .agent_schedule import upcoming
 from .agent_writeup import evidence_moves, narrative, teams_without_availability
 from .injuries import InjuryReader, SOURCE as NFL_INJURIES
@@ -156,7 +157,7 @@ def recent_grades(db, league, now):
     return archive
 
 
-def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True, nba_schedule=None):
+def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True, nba_schedule=None, college_notes=None):
     db, now = client.store, client.clock()
     result=[]
     for event, rows in eligible_spreads(snap, now).items():
@@ -211,6 +212,11 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
              'league':league,'home':q['home'],'away':q['away'],'kickoff':q['kickoff'],
              'savedAt':snap['ingestedAt'],'sourceUrl':ODDS_SOURCE,'verdict':'research','coverProbability':None,
              'officialTip':official['tip'] if official else None,'researchCutoff':start.isoformat(),'moves':moves,'evidence':evidence,'gaps':context_missing,'offers':saved}
+        if league=='ncaab' and college_notes:
+            note=college_notes.for_game(row)
+            if note:
+                row.update(note)
+                start=min(start,timestamp(note['researchCutoff']))
         row['writeup']=narrative(row)
         if client.clock() >= start:
             continue
@@ -232,10 +238,11 @@ def saved_upcoming(db, league, now):
     return list(rows.values())
 
 
-def run(client, collect=False, venues=None):
+def run(client, collect=False, venues=None, college_official_notes=False):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
             'recommendationsEnabled':False,'leagues':{}}
+    notes=OfficialNotes(client.clock,client.transport) if college_official_notes else None
     before=db.usage('odds',at)['monthlyReservedCredits']
     with open(db.path+'.agent.lock','a',encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -290,7 +297,7 @@ def run(client, collect=False, venues=None):
             if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same):
                 decisions(client,league,snap,prior,nba,
                     InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
-                    venues if collect else None,nba_schedule=schedule)
+                    venues if collect else None,nba_schedule=schedule,college_notes=notes)
             visible=saved_upcoming(db,league,client.clock())
             score=db.latest('odds-finals',league)
             if collect and pending[league]:
@@ -310,6 +317,7 @@ def run(client, collect=False, venues=None):
             report['leagues'][league]={'decisions':visible,'settlements':closed,
                 'upcoming':upcoming(snap or (older[0] if older else None),client.clock()),
                 'warnings':warnings,'recentGrades':recent_grades(db,league,client.clock()),'stillPending':len(pending[league])-len(closed)}
+    report['collegeOfficialNotesStatus']=notes.status if notes else 'disabled'
     report['oddsCreditsReserved']=db.usage('odds',client.clock())['monthlyReservedCredits']-before
     return report
 
@@ -374,6 +382,7 @@ def main():
     parser.add_argument('--collect',action='store_true',help='Spend at most 9 credits through the existing budget gates.')
     parser.add_argument('--venues',type=Path,help='Optional reviewed NFL event-to-venue map; cannot override event identity.')
     parser.add_argument('--html',type=Path,help='Write a private, static pilot briefing.')
+    parser.add_argument('--college-official-notes',action='store_true',help='Enable bounded first-party notes discovery in the worker. No AI or additional odds calls.')
     parser.add_argument('--writeup-event',help='NFL-only; live public context plus saved odds, no odds credits.')
     args=parser.parse_args()
     os.umask(0o077)
@@ -382,7 +391,7 @@ def main():
         client=Providers(Store(args.db))
         if args.collect and args.writeup_event:
             parser.error('--collect and --writeup-event are separate modes.')
-        result=writeup_event(client,args.writeup_event,venue) if args.writeup_event else run(client,args.collect,venue)
+        result=writeup_event(client,args.writeup_event,venue) if args.writeup_event else run(client,args.collect,venue,args.college_official_notes)
         if args.html:
             temp=args.html.with_suffix('.tmp')
             temp.write_text(render(result),encoding='utf-8')
