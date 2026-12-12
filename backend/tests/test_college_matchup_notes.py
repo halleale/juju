@@ -63,3 +63,51 @@ class CollegeDiscoveryTests(unittest.TestCase):
         self.assertEqual(reader.status,'tip_passed')
         self.assertIsNone(reader.for_game(game))
         self.assertEqual(len(requests),2)
+
+    def test_kentucky_index_rejects_wrong_day_ambiguous_and_offsite_notes(self):
+        from backend.college_matchup_notes import discover_uk_notes
+        day=datetime(2026,12,12).date()
+        host='https://storage.googleapis.com/ukathletics-com/2026/12/'
+        row=(f'<tr><td>Dec. 12</td><td>Louisville</td>'
+             f'<td><a href="{host}uk.pdf">Kentucky Notes</a></td>'
+             f'<td><a href="{host}lou.pdf">Louisville Notes</a></td></tr>')
+        self.assertEqual(discover_uk_notes(row.encode(),day)['Louisville Notes'],host+'lou.pdf')
+        for raw in (row.replace('Dec. 12','Dec. 19'), row+row,
+                    row.replace(host,'https://not-uk.test/',1), row.replace('lou.pdf','uk.pdf')):
+            self.assertIsNone(discover_uk_notes(raw.encode(),day))
+
+    def test_kentucky_stats_reject_wrong_team_or_results_from_tip_day(self):
+        from backend.college_matchup_notes import uk_box_scores
+        day=datetime(2026,12,12).date()
+        stats="""2026-27 Kentucky Men's Basketball
+All games
+ Field goals-att 295-602 235-619 11/13/2026
+ Field goal pct .490 .380
+ 3 point fg-att 87-242 102-315 12/08/2026
+ 3-point FG pct .360 .324
+"""
+        self.assertEqual(uk_box_scores(stats,day,'Kentucky'),('49.0','38.0','36.0','32.4','40','51'))
+        for bad in (stats.replace('Kentucky','Louisville'),stats.replace('12/08','12/12'),
+                    stats.replace('235-619','235-119')):
+            with self.assertRaises(ValueError):
+                uk_box_scores(bad,day,'Kentucky')
+
+    def test_second_adapter_does_not_consume_first_formats_lookup(self):
+        from unittest.mock import patch
+        from backend.college_matchup_notes import OfficialNotes, UK_PAIR, AWAY, HOME, INDEX
+        from backend.providers import timestamp
+        requests=[]
+        def transport(url):
+            requests.append(url)
+            if url==INDEX:
+                return b'<a href="/documents/2026/12/11/10opp-atGeorgetown.pdf">Notes</a>',{}
+            return b'fixture',{}
+        reader=OfficialNotes(lambda:timestamp('2026-12-12T15:00:00Z'),transport,lambda _:TEXT)
+        uk=dict(zip(('away','home'),UK_PAIR),kickoff='2026-12-12T21:00:00Z')
+        unc=dict(away=AWAY,home=HOME,kickoff='2026-12-12T17:00:00Z')
+        with patch('backend.college_matchup_notes.uk_context',return_value=[{'title':'UK'}]) as ctx:
+            self.assertIsNotNone(reader.for_game(uk))
+            self.assertIsNotNone(reader.for_game(unc))
+            self.assertIsNone(reader.for_game(uk))
+            ctx.assert_called_once()
+        self.assertEqual(len(requests),2)

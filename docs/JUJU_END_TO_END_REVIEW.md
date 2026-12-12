@@ -98,7 +98,7 @@ write-up can be generated.
    key is needed. The pilot will not attach after the confirmed tip.
 
 Not release-ready for wagering decisions: the snapshot is not a fresh
-market feed, one registered game is not slate-wide research, availability
+market feed, two registered games are not slate-wide research, availability
 and opponent-adjusted performance are incomplete, and no cover model
 has qualified.
 
@@ -109,14 +109,21 @@ official PDF from a first-party media index. The worker checks identity,
 date and tip, verifies the stat table, writes both sides with source links,
 and freezes the write-up alongside the original market offer. It does not
 add anything to a finished game; an unavailable or ambiguous source leaves
-the market-only card intact. One college matchup format is supported, with
-a bounded one-lookup budget. No AI credentials or additional odds requests
-are needed for this provider path.
+the market-only card intact. Two registered matchups are supported (UNC–Georgetown and Louisville–Kentucky).
+The Kentucky adapter selects the date/opponent row in the school's official
+index, validates both teams’ PDF covers and checks their stat tables precede
+tip. The worker tries each adapter at most once per cycle; the UK adapter
+fetches one index and two PDFs. No AI credentials or additional odds
+requests are needed for this provider path.
 
 We ran the actual worker and renderer using a saved real market snapshot in
 a fresh staging ledger and fetched live official notes. This tests ingest,
 source match, write, persist, and render without rewriting the prior pilot.
-It does not test fresh odds, broad discovery, or calibrated picks.
+Both adapters ran in the same replay and emitted sourced briefs in the
+private slate renderer for the original saved offers. Already frozen
+decisions are not overwritten; the replay used a separate ledger with the
+saved odds but no prior decision rows. It does not test fresh odds, broad
+discovery, or calibrated picks.
 
 Promotion gates: deploy a private authenticated server and scheduled worker;
 verify current feed freshness and observable failures for multiple slates;
