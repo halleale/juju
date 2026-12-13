@@ -249,7 +249,7 @@ def matchup_stat_take(row):
         attack,defense=teams.get(team,{}),teams.get(opp,{})
         other=teams.get(opp,{})
         if attack.get('passOff',0)>.025 and defense.get('passAllowed',0)>.025:
-            text=f'{team} has the clearer passing angle in the prior-week numbers: above-average passing against a defense that allowed more per dropback than average.'
+            text=f'The prior-week passing numbers favor {team}: above-average passing against a defense that allowed more per dropback than average.'
             if other.get('sackMadeRate',0)>.07 and attack.get('sackTakenRate',0)>.07:
                 text+=' Protection is a counterpoint: both sack rates were over 7%.'
             else:
@@ -269,8 +269,8 @@ def matchup_stat_section(row):
          f'<p class="stamp">Completed games through Week {stats["week"]}. Research only; not used in a cover forecast.</p>']
     for team,opp in ((away,home),(home,away)):
         t,o=teams[team],teams[opp]
-        protection=(f'{team} took sacks on {t["sackTakenRate"]:.1%} of its dropbacks; '
-                    f'{opp} sacked opponents on {o["sackMadeRate"]:.1%} of theirs.')
+        protection=(f'{team}: sacks allowed on {t["sackTakenRate"]:.1%} of dropbacks. '
+                    f'{opp}: sacks on {o["sackMadeRate"]:.1%} of opposing dropbacks.')
         read=(f'{team}’s passing offense was {t["passOff"]:+.2f} EPA per dropback versus league average, '
               f'while {opp}’s pass defense allowed {o["passAllowed"]:+.2f} versus average after adjusting for opponents.')
         out.extend([f'<div class="brief"><h3>{esc(team)} passing offense</h3><p>{esc(read)}</p>',
