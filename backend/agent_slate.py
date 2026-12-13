@@ -41,13 +41,22 @@ const dateKey=d=>{const parts=Object.fromEntries(etDate.formatToParts(d).map(p=>
 const nav=[...document.querySelectorAll('.filter')], view=[...document.querySelectorAll('.panel')];
 function choose(id){if(!view.some(p=>p.id===id))return;view.forEach(p=>p.hidden=p.id!==id);nav.forEach(a=>{if(a.hash==='#'+id)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current');});}
 nav.forEach(a=>a.addEventListener('click',e=>{e.preventDefault();history.replaceState(null,'',a.hash);choose(a.hash.slice(1));}));
-choose(view.some(p=>p.id===location.hash.slice(1))?location.hash.slice(1):'ncaab');
+choose(view.some(p=>p.id===location.hash.slice(1))?location.hash.slice(1):(document.querySelector('main').dataset.defaultLeague||'ncaab'));
 function age(){
  const cards=[...document.querySelectorAll('[data-college-tip]')], date=dateKey(new Date());
  for(const item of cards){const tip=new Date(item.dataset.collegeTip), today=tip.getTime()>Date.now()&&dateKey(tip)===date;
   const dest=document.getElementById(today?'today-college':'other-college');
   if(item.parentElement!==dest)dest.append(item);
  }
+ document.querySelectorAll('[data-brief-league]').forEach(item=>{
+  const past=Date.now()>=Date.parse(item.querySelector('[data-tip]').dataset.tip);
+  const dest=document.getElementById((past?'past-':'current-')+item.dataset.briefLeague);
+  if(item.parentElement!==dest)dest.append(item);
+ });
+ document.querySelectorAll('[data-empty-briefs]').forEach(p=>p.hidden=!!document.getElementById('current-'+p.dataset.emptyBriefs).childElementCount);
+ document.querySelectorAll('[data-archive-wrapper]').forEach(d=>d.hidden=!d.querySelector('.match'));
+ document.querySelectorAll('[data-watch-tip]').forEach(link=>link.parentElement.hidden=Date.now()>=Date.parse(link.dataset.watchTip));
+ document.querySelectorAll('[data-watch-queue]').forEach(box=>box.hidden=!box.querySelector('p:not([hidden]) [data-watch-tip]'));
  collegeFilter();
  document.querySelectorAll('[data-tip]').forEach(x=>{let t=Date.parse(x.dataset.tip);if(Number.isFinite(t)&&Date.now()>=t)x.textContent='Pregame archive · no final in this report';});
  document.querySelectorAll('[data-game-start]').forEach(x=>{x.hidden=Date.now()>=Date.parse(x.dataset.gameStart);});
@@ -68,7 +77,7 @@ function collegeFilter(){
 document.querySelectorAll('[data-open-game]').forEach(link=>link.addEventListener('click',e=>{
  const card=document.getElementById(link.hash.slice(1));
  if(!card)return;
- e.preventDefault();card.open=true;card.querySelector('summary')?.focus();card.scrollIntoView({block:'start'});
+ e.preventDefault();const archive=card.closest('[data-archive-wrapper]');if(archive)archive.open=true;card.open=true;card.querySelector('summary')?.focus();card.scrollIntoView({block:'start'});
 }));
 document.getElementById('college-search')?.addEventListener('input',collegeFilter);
 document.getElementById('college-evidence-toggle')?.addEventListener('change',collegeFilter);
@@ -435,7 +444,8 @@ def matchup(row, college=False):
     college_attrs=(f' data-college-tip="{esc(row.get("researchCutoff") or row["kickoff"])}" data-teams="{esc(name)}" data-coverage="{coverage}"' if college else '')
     nfl_anchor=f' id="{esc(match_anchor(row))}"' if row['league']=='nfl' and row.get('eventId') else ''
     lead=card_why(row,college,takeaway)
-    out=[f'<details class="match"{college_attrs}{nfl_anchor}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span>'
+    slate_attr='' if college else f' data-brief-league="{esc(row["league"])}"'
+    out=[f'<details class="match"{college_attrs}{nfl_anchor}{slate_attr}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span>'
          f'<span class="card-why"><strong>Why:</strong> {esc(lead)}</span></summary><div class="match-body">']
     match_time=time(row.get('officialTip') or row['kickoff'])
     if college or row['league']=='nfl':
@@ -489,12 +499,12 @@ def nfl_watch_list(rows, now):
                 r.get('eventId') and (r.get('nflNextCheck') or {}).get('kind')=='confirm_quarterback']
     if not candidates:
         return ''
-    out=['<section class="verdict-panel"><h3>Lineup questions to resolve</h3>'
+    out=['<section class="verdict-panel" data-watch-queue><h3>Lineup questions to resolve</h3>'
          '<p class="stamp">Research priorities, not picks.</p>']
     for row in sorted(candidates,key=lambda r:r['kickoff'])[:4]:
         task=row['nflNextCheck']
         out.append(f'<p class="schedule-game" data-game-start="{esc(row["kickoff"])}">'
-                   f'<a data-open-game href="#{esc(match_anchor(row))}">{esc(task["player"])} · {esc(row["away"])} at {esc(row["home"])}</a></p>')
+                   f'<a data-open-game data-watch-tip="{esc(row["kickoff"])}" href="#{esc(match_anchor(row))}">{esc(task["player"])} · {esc(row["away"])} at {esc(row["home"])}</a></p>')
     return ''.join(out)+'</section>'
 
 
@@ -524,17 +534,26 @@ def render(report, now=None):
     grade_text=(f' · {grades} graded saved research '+('record' if grades==1 else 'records')) if grades else ' · No finals graded in this report'
     is_live=report.get('mode')=='live'
     mode='Scheduled research run' if is_live else 'Replay of real saved data'
-    out=[f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Juju · Research</title><style>{CSS}</style><main>',
+    default=report.get("defaultLeague") if report.get("defaultLeague") in SPORTS else "ncaab"
+    out=[f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Juju · Research</title><style>{CSS}</style><main data-default-league="{default}">',
          '<header><div class="brand">juju.</div><a class="demo" href="/demo.html">Sample demo</a></header>',
-         '<div class="hero"><p class="kicker">PRIVATE RESEARCH BETA</p><h1>Saved research</h1>'
-         '<p class="state">Browse the upcoming slate and see what Juju could verify. No picks are issued in this beta.</p>'
+         '<div class="hero"><p class="kicker">PRIVATE RESEARCH BETA</p><h1>Pregame briefing</h1>'
+         '<p class="state">See what Juju verified, what changed, and what it still needs to check. No live picks or validated cover forecasts.</p>'
          f'<p class="stamp">{mode} · {time(report["startedAt"])}<br>{total} matchup briefs{grade_text}. Saved, not live.</p></div>']
     out.append('<nav aria-label="League">'+''.join(f'<a class="filter" href="#{k}">{title}</a>' for k,title in SPORTS.items())+'</nav>')
     for league,title in SPORTS.items():
         group=report['leagues'][league]
         out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>'+coverage_caption(group))
+        if group.get('savedResearchAt'):
+            out.append(f'<p class="stamp">Research snapshot: {time(group["savedResearchAt"])}</p>')
         if league=='nfl':
             out.append(nfl_watch_list(group['decisions'],now))
+            shadow=group.get('shadowSummary') or {}
+            if shadow.get('frozen'):
+                out.append(f'<details class="end"><summary>Forecast validation</summary>'
+                           f'<p>{esc(shadow["frozen"])} test forecasts were saved before kickoff. '
+                           f'{esc(shadow["sameCutoff"])} met the evaluation cutoff. '
+                           'Late forecasts are graded separately. These are not picks.</p></details>')
         if league=='ncaab':
             out.append('<div class="college-review"><h3>Today’s college slate</h3>'
                        '<p class="stamp">Pregame only · Eastern time · saved spreads, not live offers</p>'
@@ -555,8 +574,14 @@ def render(report, now=None):
         for warning in group.get('warnings',[]):
             out.append(f'<p class="muted">{esc(warning)}</p>')
         if league!='ncaab':
+            upcoming_briefs, previous_briefs=[],[]
             for row in sorted(group['decisions'],key=lambda r:r['kickoff']):
-                out.append(matchup(row))
+                tip=timestamp(row.get('researchCutoff') or row['kickoff'])
+                (upcoming_briefs if tip and tip>now else previous_briefs).append(matchup(row))
+            out.append(f'<h3 class="end">Pregame briefs</h3><div id="current-{league}">{"".join(upcoming_briefs)}</div>'
+                       f'<p class="muted" data-empty-briefs="{league}"{" hidden" if upcoming_briefs else ""}>No upcoming matchup briefs in this snapshot.</p>')
+            out.append(f'<details class="end" data-archive-wrapper{" hidden" if not previous_briefs else ""}>'
+                       f'<summary>Pregame archive</summary><div id="past-{league}">{"".join(previous_briefs)}</div></details>')
         if not group['decisions']:
             out.append('<p class="muted">No eligible pregame matchups in this report.</p>')
         archive=group.get('recentGrades',group['settlements'])

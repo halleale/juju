@@ -140,3 +140,22 @@ class SlateTests(unittest.TestCase):
         self.assertIn('not a projection for the replacement quarterback',html)
         self.assertIn('Both offenses have a historical passing angle',matchup_stat_take(row))
         self.assertIn('Cover prediction: not validated',html)
+
+    def test_private_mvp_separates_started_games_and_never_prints_forecast_percent(self):
+        from datetime import datetime,timezone
+        stamp='2026-12-13T16:40:00Z'
+        base=dict(league='nba',away='Away',home='Home',offers=[],moves=[],evidence=[],savedAt=stamp,sourceUrl='https://example.com/odds')
+        nba={'decisions':[{**base,'kickoff':'2026-12-12T18:00:00Z'},{**base,'kickoff':'2026-12-13T22:00:00Z'}],
+             'settlements':[],'stillPending':0,'savedResearchAt':stamp}
+        blank={'decisions':[],'settlements':[],'stillPending':0}
+        report=dict(startedAt=stamp,recommendationsEnabled=False,defaultLeague='nfl',
+                    leagues={'nba':nba,'ncaab':blank,'nfl':{**blank,'shadowSummary':{'frozen':9,'sameCutoff':0}}})
+        page=render(report,now=datetime(2026,12,13,18,tzinfo=timezone.utc))
+        self.assertIn('data-default-league="nfl"',page)
+        self.assertIn('9 test forecasts were saved before kickoff. 0 met the evaluation cutoff.',page)
+        self.assertIn('Research snapshot:',page)
+        upcoming=page.split('id="current-nba">',1)[1].split('id="past-nba">',1)[0]
+        past=page.split('id="past-nba">',1)[1].split('</section>',1)[0]
+        self.assertIn('2026-12-13T22:00:00Z',upcoming)
+        self.assertNotIn('2026-12-12T18:00:00Z',upcoming)
+        self.assertIn('2026-12-12T18:00:00Z',past)
