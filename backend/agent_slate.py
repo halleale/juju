@@ -64,6 +64,11 @@ function collegeFilter(){
  document.getElementById('college-count').textContent=count ? count+(count===1?' game with saved research':' games with saved research') :
  (q?'No matches. Try a team name or turn off the sourced filter.':only?'No remaining games today with sourced matchup context.':'No upcoming games today with saved research. Check the schedule below.');
 }
+document.querySelectorAll('[data-open-game]').forEach(link=>link.addEventListener('click',e=>{
+ const card=document.getElementById(link.hash.slice(1));
+ if(!card)return;
+ e.preventDefault();card.open=true;card.querySelector('summary')?.focus();card.scrollIntoView({block:'start'});
+}));
 document.getElementById('college-search')?.addEventListener('input',collegeFilter);
 document.getElementById('college-evidence-toggle')?.addEventListener('change',collegeFilter);
 age();setInterval(age,60000);
@@ -327,6 +332,10 @@ def nfl_brief(row):
     return ''.join(out)
 
 
+def match_anchor(row):
+    return 'game-'+str(row.get('eventId') or '')
+
+
 def matchup(row, college=False):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
@@ -337,7 +346,8 @@ def matchup(row, college=False):
     elif college:
         label='Matchup context · No pick'
     college_attrs=(f' data-college-tip="{esc(row.get("researchCutoff") or row["kickoff"])}" data-teams="{esc(name)}" data-coverage="{coverage}"' if college else '')
-    out=[f'<details class="match"{college_attrs}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
+    nfl_anchor=f' id="{esc(match_anchor(row))}"' if row['league']=='nfl' and row.get('eventId') else ''
+    out=[f'<details class="match"{college_attrs}{nfl_anchor}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
          '<div class="match-body">']
     match_time=time(row.get('officialTip') or row['kickoff'])
     if college or row['league']=='nfl':
@@ -384,6 +394,21 @@ def final(row):
 
 
 
+
+def nfl_watch_list(rows, now):
+    candidates=[r for r in rows if timestamp(r.get('kickoff')) and timestamp(r['kickoff'])>now and
+                r.get('eventId') and (r.get('nflNextCheck') or {}).get('kind')=='confirm_quarterback']
+    if not candidates:
+        return ''
+    out=['<section class="verdict-panel"><h3>Lineup questions to resolve</h3>'
+         '<p class="stamp">Research priorities, not picks.</p>']
+    for row in sorted(candidates,key=lambda r:r['kickoff'])[:4]:
+        task=row['nflNextCheck']
+        out.append(f'<p class="schedule-game" data-game-start="{esc(row["kickoff"])}">'
+                   f'<a data-open-game href="#{esc(match_anchor(row))}">{esc(task["player"])} · {esc(row["away"])} at {esc(row["home"])}</a></p>')
+    return ''.join(out)+'</section>'
+
+
 def coverage_caption(group):
     c=group.get('coverage')
     if not c:
@@ -419,6 +444,8 @@ def render(report, now=None):
     for league,title in SPORTS.items():
         group=report['leagues'][league]
         out.append(f'<section class="panel" id="{league}"><h2>{title}</h2>'+coverage_caption(group))
+        if league=='nfl':
+            out.append(nfl_watch_list(group['decisions'],now))
         if league=='ncaab':
             out.append('<div class="college-review"><h3>Today’s college slate</h3>'
                        '<p class="stamp">Pregame only · Eastern time · saved spreads, not live offers</p>'

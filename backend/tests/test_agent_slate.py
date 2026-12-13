@@ -85,3 +85,16 @@ class SlateTests(unittest.TestCase):
         self.assertIn('A 3-point win pushes',card)
         self.assertIn('What would change it',card)
         self.assertNotIn('cover chance:',card.lower())
+
+    def test_watch_queue_only_lists_upcoming_named_qb_checks(self):
+        from datetime import datetime, timezone
+        from backend.agent_slate import nfl_watch_list
+        row={'home':'Home','away':'Away','kickoff':'2026-12-13T18:00:00Z','eventId':'test',
+             'nflNextCheck':{'kind':'confirm_quarterback','player':'QB Example'}}
+        at=datetime(2026,12,13,14,tzinfo=timezone.utc)
+        html=nfl_watch_list([row,{**row,'eventId':'old','kickoff':'2026-12-13T12:00:00Z'},
+                             {**row,'eventId':'other','nflNextCheck':{'kind':'verify_lineup'}}],at)
+        self.assertIn('Research priorities, not picks',html)
+        self.assertIn('href="#game-test"',html)
+        self.assertNotIn('game-old',html)
+        self.assertNotIn('game-other',html)
