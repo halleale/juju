@@ -236,6 +236,50 @@ def college_brief(row):
     return ''.join(out)
 
 
+
+def nfl_brief(row):
+    """Research status, exact quote, decision driver, and the next verified update."""
+    book,pair=college_reference(row)
+    statuses=[e for e in row.get('evidence',[]) if e.get('kind')=='availability']
+    covered={e.get('team') for e in statuses}
+    qbs=[e for e in statuses if e.get('position')=='QB'
+         and e.get('status') in ('Out','Doubtful','Questionable')]
+    open_qb=next((e for e in qbs if e['status']!='Out'),None)
+    if not pair:
+        title,why='No read · incomplete market','No complete saved spread from one book.'
+    elif open_qb:
+        title='Watch · quarterback status'
+        why=f"{display_player(open_qb['player'])} was listed {open_qb['status'].lower()}. No pick or measured impact on the spread."
+    elif covered:
+        title,why='No pick · lineup research available','Verified player statuses give matchup context but don’t establish an edge at this price.'
+    else:
+        title,why='No read · lineup evidence missing','No verified player statuses attached. That does not mean both teams are healthy.'
+    out=[f'<div class="verdict-panel"><h3>{esc(title)}</h3><p>{esc(why)}</p></div>']
+    if pair:
+        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
+                     for team in (row['away'],row['home']))
+        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
+                   f'<p class="stamp">Saved {time(row.get("savedAt"))}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
+    reason=(f"{display_player(qbs[0]['player'])} ({qbs[0]['team']}) was listed {qbs[0]['status'].lower()}. "
+            "The matchup question is who takes the snaps and how that quarterback and protection match the opposing pass rush. "
+            "The injury report alone does not establish the starter or a point adjustment.") if qbs else (
+            'The official report lists player statuses, not how much they move the line.' if covered else
+            'Juju doesn’t have a verified lineup angle to use here.')
+    src=[e['sourceUrl'] for e in qbs[:1] if e.get('sourceUrl')]
+    out.append(f'<div class="college-part"><h3>Why</h3><p>{esc(reason)}</p>{sources(src)}</div>')
+    needs='Verify game-day actives, the starting quarterback and protection, then check the current spread.' if qbs else (
+          'Verify both teams’ game-day availability and check the current spread; a line move alone is not a reason to pick a side.')
+    out.append(f'<div class="college-part"><h3>What would change it</h3><p>{esc(needs)}</p></div>')
+    if statuses:
+        details=[b for b in (row.get('writeup') or narrative(row)) if b['title'].endswith('what could change the matchup')
+                 or b['title'] in ('What’s missing','Kickoff weather')]
+        if details:
+            out.append('<details class="college-part"><summary>Official evidence by team</summary>'+reasoning({**row,'writeup':details})+'</details>')
+    if book:
+        out.append('<details class="college-part"><summary>Saved line movement</summary>'+saved_movement(row,book,pair)+'</details>')
+    return ''.join(out)
+
+
 def matchup(row, college=False):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
@@ -249,8 +293,8 @@ def matchup(row, college=False):
     out=[f'<details class="match"{college_attrs}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
          '<div class="match-body">']
     match_time=time(row.get('officialTip') or row['kickoff'])
-    if college:
-        out.append(college_brief(row))
+    if college or row['league']=='nfl':
+        out.append(college_brief(row) if college else nfl_brief(row))
         out.append(f'<p class="stamp">Scheduled start {match_time}</p>')
     else:
         out.append(f'<p class="take">{esc(takeaway)}</p><p class="stamp">Scheduled start {match_time}<br>Quotes saved {time(row["savedAt"])}</p>')

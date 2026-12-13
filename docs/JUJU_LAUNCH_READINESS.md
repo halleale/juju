@@ -65,3 +65,28 @@ conditional no-push probability; pushes still need separate evaluation.
 The cutoff currently uses the feed's tip and must be independently
 matched to official game time before training or comparing models.
 This input audit is not a cover model and does not turn on picks.
+
+### Sunday NFL shadow test
+
+One live spreads scan captured 13 Sunday fixtures. The official injury
+report initially missed Rams–49ers because the team-link parser excluded
+digits. After the fix, the replay attached listed player statuses to all
+13 fixtures and both teams in 12. An unmatched or empty report still
+never declares a roster healthy. The preview now puts the exact saved
+spread and quote time ahead of research, distinguishes a QB watch from
+an evaluated pick, and separates official context from no model output.
+
+Added an offline rushing-efficiency challenger on the same 616 NFL
+closing half-point games. Adding prior-game, opponent-adjusted rushing
+EPA improved mean log loss by only 0.000081 over market-only; the paired
+week-block interval [−0.000180, +0.000341] crosses zero. The version
+combining rushing, passing and rest was worse than market-only. No
+2026 picks or probabilities come from this analysis. Next falsifiable
+test: timestamped confirmed QB and offensive-line availability compared
+to no-vig same-book offers on a genuinely new holdout.
+
+The private `backend.nfl_shadow` runner takes a single dated capture and
+a separate results pass. It saves original offers, excludes incomplete
+pairs from the shadow cohort, identifies which games met the fixed
+cutoff, and grades exact quotes including pushes. It never rewrites a
+quote to fit later data. Settlement checks plumbing, not predictiveness.

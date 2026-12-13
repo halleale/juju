@@ -69,3 +69,19 @@ class SlateTests(unittest.TestCase):
         view=saved_movement(dict(home='Home',moves=[move]),'fanduel',{'Home':offer})
         self.assertIn('payout changed; spread held',view)
         self.assertNotIn('<svg',view)
+
+    def test_nfl_card_distinguishes_qb_watch_and_missing_evidence(self):
+        from backend.agent_slate import matchup
+        stamp='2026-12-13T14:00:00Z'
+        row=dict(home='Home',away='Away',league='nfl',kickoff='2026-12-13T18:00:00Z',savedAt=stamp,
+                 offers=[dict(bookKey='fanduel',selection=t,line=n,odds=-110,providerUpdatedAt=stamp)
+                         for t,n in [('Away',3),('Home',-3)]],moves=[],evidence=[],sourceUrl='https://example.com/odds')
+        self.assertIn('No read · lineup evidence missing',matchup(row))
+        row['evidence']=[dict(kind='availability',team='Away',player='Test QB',position='QB',status='Questionable',
+                              sourceUrl='https://www.nfl.com/injuries/',detail='Test QB listed questionable')]
+        card=matchup(row)
+        self.assertIn('Watch · quarterback status',card)
+        self.assertIn('does not establish the starter',card)
+        self.assertIn('A 3-point win pushes',card)
+        self.assertIn('What would change it',card)
+        self.assertNotIn('cover chance:',card.lower())

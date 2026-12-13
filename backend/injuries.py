@@ -50,7 +50,7 @@ def parse_report(html, q, checked_at):
         if not re.fullmatch(heading, day.strip(), flags=re.I):
             continue
         for section in re.findall(r'<section class="nfl-o-injury-report__unit">(.*?)</section>', segment, re.S):
-            teams = re.findall(r'class="nfl-c-matchup-strip__team-fullname" href="/teams/([a-z-]+)/"[^>]*>\s*([^<]+?)\s*<', section)
+            teams = re.findall(r'class="nfl-c-matchup-strip__team-fullname" href="/teams/([a-z0-9-]+)/"[^>]*>\s*([^<]+?)\s*<', section)
             if tuple(slug for slug, _ in teams) != targets:
                 continue
             tables = re.findall(r'<div class="[^"]*d3-o-section-sub-title[^"]*">\s*<span>\s*([^<]+?)\s*</span>.*?<table[^>]*>(.*?)</table>', section, re.S)
