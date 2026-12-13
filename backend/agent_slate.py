@@ -28,7 +28,7 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.9rem,8vw,2.6rem);line-height:1.09;font-
 nav{display:flex;gap:.38rem;flex-wrap:wrap;margin:1.1rem 0}.filter{font:inherit;font-size:.875rem;border-radius:.52rem;padding:.54rem .7rem;border:1px solid var(--line);min-height:2.75rem;text-decoration:none;display:flex;align-items:center}
 .filter[aria-current=true]{color:#142213;background:var(--accent);border-color:var(--accent);font-weight:650}section.panel{margin-top:1.1rem;scroll-margin-top:1rem}.panel h2{margin-bottom:.45rem}
 .match{border:1px solid var(--line);margin:.55rem 0;border-radius:.7rem;background:#181f1a}.match summary{padding:.68rem .77rem;cursor:pointer;min-height:2.9rem}.match summary::marker{color:var(--accent)}
-.match summary .name{font-weight:620}.match summary .sub{display:block;padding-left:.9rem;margin-top:.22rem}.match-body{padding:.35rem .8rem .9rem;border-top:1px solid var(--line)}.brief{margin:.7rem 0}.brief p{margin-top:.23rem;font-size:.94rem;color:#dce3db}.sources{font-size:.875rem;display:inline-flex;flex-wrap:wrap;gap:.5em}
+.match summary .name{font-weight:620}.match summary .sub{display:block;padding-left:.9rem;margin-top:.22rem}.match summary .card-why{display:block;padding-left:.9rem;margin-top:.37rem;color:#e1e9df;font-size:.91rem;line-height:1.38}.card-why strong{color:var(--accent);font-weight:600}.match-body{padding:.35rem .8rem .9rem;border-top:1px solid var(--line)}.brief{margin:.7rem 0}.brief p{margin-top:.23rem;font-size:.94rem;color:#dce3db}.sources{font-size:.875rem;display:inline-flex;flex-wrap:wrap;gap:.5em}
 table{border-collapse:collapse;width:100%;margin:.5rem 0;table-layout:fixed;text-align:left}th,td{padding:.42rem .2rem;border-bottom:1px solid var(--line);font-size:.88rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}.schedule{margin:.55rem 0 1rem;background:#172019;border:1px solid var(--line);border-radius:.7rem;padding:.72rem .8rem}.schedule summary{cursor:pointer;font-weight:600}.schedule h3{margin-top:.7rem}.schedule-game{display:flex;justify-content:space-between;gap:.45rem;padding:.44rem 0;border-bottom:1px solid var(--line);font-size:.9rem}.schedule-game time{color:var(--dim);white-space:nowrap;font-size:.82rem}.take{color:#dce3db;margin:.6rem 0}.watch{color:#ebd8a9}.college-filter{display:block;margin:.6rem 0;width:100%;border:1px solid var(--line);border-radius:.5rem;background:#181f1a;color:var(--ink);padding:.65rem .75rem;font:inherit}
 .college-review{margin:.75rem 0 1.16rem}.college-review .stamp{margin-bottom:.5rem}
@@ -220,13 +220,7 @@ def college_brief(row):
         title='No read · matchup evidence missing'
         explanation='Juju only has the market here. That’s not a recommendation to bet or a conclusion that there’s no value.'
     out=[f'<div class="verdict-panel"><h3>{esc(title)}</h3><p>{esc(explanation)}</p></div>']
-    if pair:
-        captured=time(row.get('savedAt'))
-        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
-                     for team in (row['away'],row['home']))
-        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
-                   f'<p class="stamp">Saved {captured}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
-    out.append('<div class="college-part"><h3>Why</h3>')
+    out.append('<div class="college-part"><h3>The matchup case</h3>')
     if sourced:
         out.append(reasoning({**row,'writeup':row['collegeNote']}))
         if row.get('collegeDiscovery'):
@@ -234,7 +228,14 @@ def college_brief(row):
             out.append(f'<p class="stamp">{source_label} {time(row.get("collegeSourceCheckedAt"))} · {sources([row["collegeDiscovery"]])}</p>')
     else:
         out.append('<p>No verified matchup write-up for this game. A line or price move alone doesn’t explain who will cover.</p>')
-    out.append('</div><div class="college-part"><h3>What would change it</h3>')
+    out.append('</div>')
+    if pair:
+        captured=time(row.get('savedAt'))
+        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
+                     for team in (row['away'],row['home']))
+        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
+                   f'<p class="stamp">Saved {captured}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
+    out.append('<div class="college-part"><h3>What would change it</h3>')
     reason=('Verify the expected rotations and compare how the teams perform against similar opponents and at a similar pace. Then recheck the current spread and price.'
             if sourced else 'Start with verified lineup and matchup evidence, then check a current two-way offer.')
     out.append(f'<p>{esc(reason)} No price trigger or cover probability is validated for this game.</p></div>')
@@ -246,22 +247,57 @@ def college_brief(row):
 
 
 
-def matchup_stat_take(row):
+def passing_angles(row):
+    """Compare both directions before calling one a research angle, never a spread edge."""
     data=row.get('nflMatchupStats') or {}
-    if data.get('usedInForecast') is not False:
-        return ''
+    if data.get('usedInForecast') is not False or not data.get('source'):
+        return []
     teams=data.get('teams',{})
+    pairs=[]
     for team,opp in ((row['away'],row['home']),(row['home'],row['away'])):
         attack,defense=teams.get(team,{}),teams.get(opp,{})
-        other=teams.get(opp,{})
-        if attack.get('passOff',0)>.025 and defense.get('passAllowed',0)>.025:
-            text=f'The prior-week passing numbers favor {team}: above-average passing against a defense that allowed more per dropback than average.'
-            if other.get('sackMadeRate',0)>.07 and attack.get('sackTakenRate',0)>.07:
-                text+=' Protection is a counterpoint: both sack rates were over 7%.'
-            else:
-                text+=' These are team averages, not an estimate for today’s lineup.'
-            return text
-    return 'The prior-week passing measures don’t give a clear one-sided signal. See both matchups below.'
+        if not all(key in block for block,key in ((attack,'passOff'),(defense,'passAllowed'))):
+            return []
+        if attack['passOff']>.025 and defense['passAllowed']>.025:
+            pairs.append((team,opp,attack,defense))
+    return pairs
+
+
+def matchup_stat_take(row):
+    angles=passing_angles(row)
+    if len(angles)==2:
+        return 'Both offenses have a historical passing angle. Neither matchup by itself resolves the spread.'
+    if len(angles)==1:
+        team,opp,attack,defense=angles[0]
+        return (f'{team} passed better than average ({attack["passOff"]:+.2f} points per dropback), '
+                f'while {opp} allowed more than average ({defense["passAllowed"]:+.2f}), after adjusting for opponents. '
+                'That is a matchup argument, not proof it is undervalued at this spread.')
+    return ''
+
+
+def card_why(row, college, fallback):
+    if college:
+        notes=row.get('collegeNote') or []
+        if len(notes)>=2 and all(note.get('sources') for note in notes[:2]):
+            return ' vs. '.join(note['title'].split(': ',1)[-1].capitalize() if i==0 else note['title'].split(': ',1)[-1]
+                                for i,note in enumerate(notes[:2]))+'. Team notes don’t establish a spread edge.'
+        return 'Matchup case not verified.' if not notes else 'Open the sourced matchup notes.'
+    if row['league']=='nfl':
+        update=(row.get('nflLineupUpdates') or [None])[0]
+        if update:
+            return f"{update['player']} is out. Juju hasn’t confirmed who starts in his place or measured the impact on the spread."
+        if any(e.get('position')=='QB' and e.get('status') in ('Doubtful','Questionable') for e in current_evidence(row)):
+            return fallback
+        angles=passing_angles(row)
+        if len(angles)==1:
+            team,opp,_,_=angles[0]
+            return f'Prior passing stats favor {team} against {opp}. No cover forecast at this line.'
+        if len(angles)==2:
+            return 'Both teams have a passing matchup to exploit. No cover forecast at this line.'
+        if row.get('nflMatchupStats') and fallback.startswith('Juju has saved spreads'):
+            return 'Prior passing numbers don’t point clearly to one side. No cover forecast at this line.'
+    return fallback
+
 
 def matchup_stat_section(row):
     stats=row.get('nflMatchupStats')
@@ -309,11 +345,6 @@ def nfl_brief(row):
     else:
         title,why='No read · lineup evidence missing','No verified player statuses attached. That does not mean both teams are healthy.'
     out=[f'<div class="verdict-panel"><h3>{esc(title)}</h3><p>{esc(why)}</p></div>']
-    if pair:
-        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
-                     for team in (row['away'],row['home']))
-        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
-                   f'<p class="stamp">Saved {time(row.get("savedAt"))}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
     reason=(f"{display_player(qbs[0]['player'])} ({qbs[0]['team']}) was listed {qbs[0]['status'].lower()}. "
             "The matchup question is who takes the snaps and how that quarterback and protection match the opposing pass rush. "
             "The injury report alone does not establish the starter or a point adjustment.") if qbs else (
@@ -321,8 +352,27 @@ def nfl_brief(row):
             'Juju doesn’t have a verified lineup angle to use here.')
     src=[e['sourceUrl'] for e in qbs[:1] if e.get('sourceUrl')]
     angle=matchup_stat_take(row)
-    out.append(f'<div class="college-part"><h3>Why</h3><p>{esc(reason)}</p>{sources(src)}'
-               +(f'<p>{esc(angle)}</p>' if angle else '')+'</div>')
+    stats=row.get('nflMatchupStats') or {}
+    stat_source=[stats['source']] if stats.get('source') else []
+    protection=''
+    if qbs and stats.get('usedInForecast') is False:
+        off=qbs[0]['team']
+        defense=row['away'] if off==row['home'] else row['home']
+        rates=stats.get('teams',{})
+        taken=rates.get(off,{}).get('sackTakenRate')
+        made=rates.get(defense,{}).get('sackMadeRate')
+        if taken is not None and made is not None and stat_source:
+            protection=(f'{off} took sacks on {taken:.1%} of dropbacks; {defense} got sacks on {made:.1%} of '
+                        'opposing dropbacks. Those are past team rates, not a projection for the replacement quarterback.')
+    out.append(f'<div class="college-part"><h3>The matchup case</h3><p>{esc(reason)}</p>{sources(src)}'
+               +(f'<p>{esc(angle)}</p>' if angle else '')
+               +(f'<p>{esc(protection)}</p>' if protection else '')
+               +(sources(stat_source) if angle or protection else '')+'</div>')
+    if pair:
+        legs=''.join(f'<div><strong>{esc(team)}</strong> {pair[team]["line"]:+g} ({pair[team]["odds"]:+d})</div>'
+                     for team in (row['away'],row['home']))
+        out.append(f'<div class="college-part"><h3>{esc(BOOK_NAMES[book])} · saved spread</h3><div class="quote-pair">{legs}</div>'
+                   f'<p class="stamp">Saved {time(row.get("savedAt"))}. Not a live offer.</p><p>{esc(win_threshold(row,pair))}</p></div>')
     needs='Verify game-day actives, the starting quarterback and protection, then check the current spread.' if qbs else (
           'Verify both teams’ game-day availability and check the current spread; a line move alone is not a reason to pick a side.')
     needs=(row.get('nflNextCheck') or {}).get('detail') or needs
@@ -384,9 +434,9 @@ def matchup(row, college=False):
         label='Matchup context · No pick'
     college_attrs=(f' data-college-tip="{esc(row.get("researchCutoff") or row["kickoff"])}" data-teams="{esc(name)}" data-coverage="{coverage}"' if college else '')
     nfl_anchor=f' id="{esc(match_anchor(row))}"' if row['league']=='nfl' and row.get('eventId') else ''
-    out=[f'<details class="match"{college_attrs}{nfl_anchor}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
-         '<div class="match-body">']
-    out.append(research_score(row))
+    lead=card_why(row,college,takeaway)
+    out=[f'<details class="match"{college_attrs}{nfl_anchor}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span>'
+         f'<span class="card-why"><strong>Why:</strong> {esc(lead)}</span></summary><div class="match-body">']
     match_time=time(row.get('officialTip') or row['kickoff'])
     if college or row['league']=='nfl':
         out.append(college_brief(row) if college else nfl_brief(row))
@@ -398,6 +448,7 @@ def matchup(row, college=False):
             title=block['title']
             return 0 if title.endswith('what could change the matchup') else 1 if title=='What changed' else 2
         out.append(reasoning({**row,'writeup':sorted(blocks,key=priority)}))
+    out.append(research_score(row))
     offers=defaultdict(dict)
     for q in row['offers']:
         offers[q['bookKey']][q['selection']]=f'{q["line"]:+g} ({q["odds"]:+d})'

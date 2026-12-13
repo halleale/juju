@@ -115,3 +115,28 @@ class SlateTests(unittest.TestCase):
         self.assertIn('Research coverage: 2/4 checks',research_score(no_time))
         no_data={**row,'evidence':[],'nflMatchupStats':None}
         self.assertIn('Research coverage: 1/4 checks',research_score(no_data))
+
+    def test_nfl_matchup_leads_with_verified_why_and_keeps_score_secondary(self):
+        from backend.agent_slate import matchup, matchup_stat_take
+        at='2026-12-13T15:00:00Z'
+        url='https://www.nfl.com/injuries/'
+        metrics=dict(passOff=.08,passAllowed=.09,sackTakenRate=.101,sackMadeRate=.085,games=12)
+        row=dict(home='Home',away='Away',league='nfl',kickoff='2026-12-13T18:00:00Z',savedAt=at,
+                 sourceUrl='https://example.com/odds', moves=[],offers=[
+                     dict(bookKey='fanduel',selection=t,line=n,odds=-110,providerUpdatedAt=at)
+                     for t,n in [('Away',3),('Home',-3)]],
+                 evidence=[dict(kind='availability',team='Home',player='Test QB',position='QB',status='Questionable',
+                                sourceUrl=url,detail='Test QB listed questionable')],
+                 nflLineupUpdates=[dict(team='Home',player='Test QB',status='Out',sourceUrl=url,checkedAt=at)],
+                 nflMatchupStats=dict(usedInForecast=False,observedAt=at,week=13,source='https://github.com/nflverse',
+                                      teams={'Home':metrics,'Away':metrics}))
+        html=matchup(row)
+        summary=html.split('</summary>',1)[0]
+        self.assertIn('Why:</strong> Test QB is out.',summary)
+        self.assertNotIn('Questionable',html)
+        self.assertLess(html.index('The matchup case'),html.index('What would change it'))
+        self.assertLess(html.index('What would change it'),html.index('Research coverage:'))
+        self.assertIn('10.1% of dropbacks',html)
+        self.assertIn('not a projection for the replacement quarterback',html)
+        self.assertIn('Both offenses have a historical passing angle',matchup_stat_take(row))
+        self.assertIn('Cover prediction: not validated',html)
