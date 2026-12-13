@@ -39,7 +39,7 @@ class SlateTests(unittest.TestCase):
         row['collegeNote']=[dict(title='A sourced angle',text='Details here',sources=['https://example.com/game'])]
         view=matchup(row,True)
         self.assertLess(view.index('No pick · matchup reviewed'),view.index('A sourced angle'))
-        self.assertIn('Home needs to win by 5 or more to cover. A 4-point win pushes.',view)
+        self.assertIn('A Home win by 5 or more covers. A 4-point win pushes.',view)
         self.assertIn('Not a live offer.',view)
         self.assertIn('No price trigger or cover probability is validated',view)
         self.assertIn('What would change it',view)

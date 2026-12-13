@@ -162,7 +162,7 @@ def win_threshold(row, pair):
         return 'At pick’em, the game winner covers.'
     points=abs(pair[favorite]['line'])
     push=f' A {points:g}-point win pushes.' if float(points).is_integer() else ''
-    return f'{favorite} needs to win by {floor(points)+1} or more to cover.{push}'
+    return f'A {favorite} win by {floor(points)+1} or more covers.{push}'
 
 
 def saved_movement(row, book, pair):
@@ -348,7 +348,7 @@ def coverage_caption(group):
     else:
         feed='Latest market scan is a saved snapshot, not a live quote.'
     when=c.get('marketSnapshotAt')
-    stats=(f'<p>{c["withVerifiedContext"]} of {c["upcomingBriefs"]} upcoming briefs have verified context. '
+    stats=(f'<p>When checked, {c["withVerifiedContext"]} of {c["upcomingBriefs"]} saved briefs had verified context. '
            f'{c["marketOnly"]} show market data only.</p>') if c['upcomingBriefs'] else ''
     return (f'<div class="college-part" aria-label="Research coverage">{stats}<p class="stamp">{feed}'
             +(f' Scan saved {time(when)}.' if when else '')+'</p></div>')

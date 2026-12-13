@@ -172,7 +172,7 @@ class AgentCycleTests(unittest.TestCase):
         snapshot={'ingestedAt':self.now.isoformat()}
         ok=coverage_receipt(snapshot,[{'collegeNote':[{'title':'note'}]},{}],self.now)
         self.assertEqual((ok['upcomingBriefs'],ok['withVerifiedContext'],ok['marketOnly']),(2,1,1))
-        self.assertIn('1 of 2 upcoming briefs have verified context',coverage_caption({'coverage':ok}))
+        self.assertIn('1 of 2 saved briefs had verified context',coverage_caption({'coverage':ok}))
         failed=coverage_receipt(snapshot,[{}],self.now,True)
         self.assertEqual(failed['marketSnapshotAt'],self.now.isoformat())
         self.assertIn('Market refresh failed',coverage_caption({'coverage':failed}))
