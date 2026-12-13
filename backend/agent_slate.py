@@ -13,6 +13,7 @@ from .agent_schedule import attach_saved_schedule
 from .agent_writeup import BOOK_NAMES, narrative
 from .college_matchup_notes import official_brief
 from .providers import ProviderError, timestamp
+from .nfl_matchup_stats import MatchupStats, read_rows
 
 SPORTS={'nfl':'NFL','nba':'NBA','ncaab':'College basketball'}
 ET=ZoneInfo('America/New_York')
@@ -81,7 +82,7 @@ def time(x):
 
 def sources(urls):
     names={'the-odds-api.com':'Odds feed','www.nfl.com':'NFL injury report',
-           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast','goheels.com':'Official team game notes','ukathletics.com':'UK Athletics game notes','storage.googleapis.com':'Official team game notes PDF'}
+           'www.nba.com':'Official NBA game page','official.nba.com':'Official NBA report','ak-static.cms.nba.com':'Official NBA report','api.weather.gov':'NWS forecast','goheels.com':'Official team game notes','github.com':'nflverse data','ukathletics.com':'UK Athletics game notes','storage.googleapis.com':'Official team game notes PDF'}
     links=[]
     for u in dict.fromkeys(urls):
         p=urlsplit(u)
@@ -237,6 +238,48 @@ def college_brief(row):
 
 
 
+
+
+def matchup_stat_take(row):
+    data=row.get('nflMatchupStats') or {}
+    if data.get('usedInForecast') is not False:
+        return ''
+    teams=data.get('teams',{})
+    for team,opp in ((row['away'],row['home']),(row['home'],row['away'])):
+        attack,defense=teams.get(team,{}),teams.get(opp,{})
+        other=teams.get(opp,{})
+        if attack.get('passOff',0)>.025 and defense.get('passAllowed',0)>.025:
+            text=f'{team} has the clearer passing angle in the prior-week numbers: above-average passing against a defense that allowed more per dropback than average.'
+            if other.get('sackMadeRate',0)>.07 and attack.get('sackTakenRate',0)>.07:
+                text+=' Protection is a counterpoint: both sack rates were over 7%.'
+            else:
+                text+=' These are team averages, not an estimate for today’s lineup.'
+            return text
+    return 'The prior-week passing measures don’t give a clear one-sided signal. See both matchups below.'
+
+def matchup_stat_section(row):
+    stats=row.get('nflMatchupStats')
+    if not stats or stats.get('usedInForecast') is not False:
+        return ''
+    away,home=row['away'],row['home']
+    teams=stats.get('teams',{})
+    if any(t not in teams for t in (away,home)):
+        return ''
+    out=[f'<details class="college-part"><summary>Passing matchup &amp; protection</summary>'
+         f'<p class="stamp">Completed games through Week {stats["week"]}. Research only; not used in a cover forecast.</p>']
+    for team,opp in ((away,home),(home,away)):
+        t,o=teams[team],teams[opp]
+        protection=(f'{team} took sacks on {t["sackTakenRate"]:.1%} of its dropbacks; '
+                    f'{opp} sacked opponents on {o["sackMadeRate"]:.1%} of theirs.')
+        read=(f'{team}’s passing offense was {t["passOff"]:+.2f} EPA per dropback versus league average, '
+              f'while {opp}’s pass defense allowed {o["passAllowed"]:+.2f} versus average after adjusting for opponents.')
+        out.extend([f'<div class="brief"><h3>{esc(team)} passing offense</h3><p>{esc(read)}</p>',
+                    f'<p>{esc(protection)} {t["games"]} prior games for this offense.</p></div>'])
+    out.append('<p class="stamp">EPA estimates the points a play adds. Sack rates are descriptive; sacks are not the same as pressure rate and do not isolate the offensive line.</p>')
+    out.append(f'<p class="stamp">Stats snapshot {time(stats.get("observedAt"))} · {sources([stats["source"]])}</p>')
+    return ''.join(out)+'</details>'
+
+
 def nfl_brief(row):
     """Research status, exact quote, decision driver, and the next verified update."""
     book,pair=college_reference(row)
@@ -266,7 +309,9 @@ def nfl_brief(row):
             'The official report lists player statuses, not how much they move the line.' if covered else
             'Juju doesn’t have a verified lineup angle to use here.')
     src=[e['sourceUrl'] for e in qbs[:1] if e.get('sourceUrl')]
-    out.append(f'<div class="college-part"><h3>Why</h3><p>{esc(reason)}</p>{sources(src)}</div>')
+    angle=matchup_stat_take(row)
+    out.append(f'<div class="college-part"><h3>Why</h3><p>{esc(reason)}</p>{sources(src)}'
+               +(f'<p>{esc(angle)}</p>' if angle else '')+'</div>')
     needs='Verify game-day actives, the starting quarterback and protection, then check the current spread.' if qbs else (
           'Verify both teams’ game-day availability and check the current spread; a line move alone is not a reason to pick a side.')
     out.append(f'<div class="college-part"><h3>What would change it</h3><p>{esc(needs)}</p></div>')
@@ -275,6 +320,7 @@ def nfl_brief(row):
                  or b['title'] in ('What’s missing','Kickoff weather')]
         if details:
             out.append('<details class="college-part"><summary>Official evidence by team</summary>'+reasoning({**row,'writeup':details})+'</details>')
+    out.append(matchup_stat_section(row))
     if book:
         out.append('<details class="college-part"><summary>Saved line movement</summary>'+saved_movement(row,book,pair)+'</details>')
     return ''.join(out)
@@ -413,7 +459,15 @@ def main():
     p.add_argument('output',type=Path)
     p.add_argument('--saved-schedule-db',type=Path,help='Attach schedule to an archived pilot report from its read-only ledger.')
     p.add_argument('--registered-college-notes',action='store_true',help='Discover one supported official pregame notes PDF; no odds calls.')
+    p.add_argument('--nfl-team-stats',type=Path,help='Private local nflverse prior-week team stats CSV.')
+    p.add_argument('--nfl-stats-schedule',type=Path,help='NFL schedule CSV for exact fixture joins.')
+    p.add_argument('--nfl-stats-as-of',help='Verified upstream UTC timestamp of the selected team-stats artifact.')
     a=p.parse_args()
+    fields=(a.nfl_team_stats,a.nfl_stats_schedule,a.nfl_stats_as_of)
+    if any(fields) and not all(fields):
+        p.error('Provide all three NFL stats arguments together.')
+    if a.nfl_stats_as_of and not timestamp(a.nfl_stats_as_of):
+        p.error('NFL stats artifact timestamp must include its timezone.')
     report=json.loads(a.report.read_text(encoding='utf-8'))
     if a.saved_schedule_db:
         attach_saved_schedule(report,a.saved_schedule_db)
@@ -424,6 +478,13 @@ def main():
                 p.exit(3,'No verified pregame note matched this report.\n')
         except (ProviderError,ValueError) as exc:
             p.exit(3,f'{exc}\n')
+    if all(fields):
+        now=datetime.now(timezone.utc)
+        stats=MatchupStats(read_rows(a.nfl_stats_schedule),read_rows(a.nfl_team_stats),timestamp(a.nfl_stats_as_of))
+        for row in report['leagues']['nfl']['decisions']:
+            signal=stats.for_game(row,now)
+            if signal:
+                row['nflMatchupStats']=signal
     a.output.write_text(render(report),encoding='utf-8')
 
 

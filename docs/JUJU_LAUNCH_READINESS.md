@@ -90,3 +90,25 @@ a separate results pass. It saves original offers, excludes incomplete
 pairs from the shadow cohort, identifies which games met the fixed
 cutoff, and grades exact quotes including pushes. It never rewrites a
 quote to fit later data. Settlement checks plumbing, not predictiveness.
+
+### Add research inputs without turning them into picks
+
+The NFL card displays shrinkage-based opponent-adjusted passing EPA per
+dropback on both sides, with sample sizes and descriptive sacks taken and
+generated. The test matched all 13 Dec 13 fixtures to kickoff/team IDs.
+It used only completed prior weeks (current week expressly excluded,
+even if that week's Thursday game had a result), and only an upstream
+team-stat snapshot timestamped before kickoff. The card visibly marks
+these as context, not inputs producing a published cover probability.
+Protection comparisons do not claim to isolate the offensive line or
+estimate pressure. Pregame starter / offensive-line changes are a
+separate, still-unvalidated scenario feature, not implied by team averages.
+
+Source collection can be broad. Keep a family out of recommendations
+until adding it improves the frozen price-only baseline on new slates.
+Prioritize confirmed QB/OL roles and opponent-matchup splits for NFL
+spreads, roof/wind for NFL totals, replacement minutes for NBA, and
+adjusted efficiency/pace/neutral site for men's college basketball.
+Record lineup data and market changes at their own timestamps to reduce
+hindsight and double-counting. Use professional research to explain the
+matchup; don't invent an effect size for one player or one report.
