@@ -14,6 +14,7 @@ from .agent_writeup import BOOK_NAMES, narrative
 from .college_matchup_notes import official_brief
 from .providers import ProviderError, timestamp
 from .nfl_matchup_stats import MatchupStats, read_rows
+from .nfl_lineup_updates import current_evidence
 
 SPORTS={'nfl':'NFL','nba':'NBA','ncaab':'College basketball'}
 ET=ZoneInfo('America/New_York')
@@ -288,13 +289,18 @@ def matchup_stat_section(row):
 def nfl_brief(row):
     """Research status, exact quote, decision driver, and the next verified update."""
     book,pair=college_reference(row)
-    statuses=[e for e in row.get('evidence',[]) if e.get('kind')=='availability']
+    evidence=current_evidence(row)
+    statuses=[e for e in evidence if e.get('kind')=='availability']
+    update=(row.get('nflLineupUpdates') or [None])[0]
     covered={e.get('team') for e in statuses}
     qbs=[e for e in statuses if e.get('position')=='QB'
          and e.get('status') in ('Out','Doubtful','Questionable')]
     open_qb=next((e for e in qbs if e['status']!='Out'),None)
     if not pair:
         title,why='No read · incomplete market','No complete saved spread from one book.'
+    elif update:
+        title='Lineup update · QB ruled out'
+        why=f"The NFL’s updated report lists {update['player']} out. Juju hasn’t verified the replacement starter. No pick."
     elif open_qb:
         title='Watch · quarterback status'
         why=f"{display_player(open_qb['player'])} was listed {open_qb['status'].lower()}. No pick or measured impact on the spread."
@@ -322,7 +328,7 @@ def nfl_brief(row):
     needs=(row.get('nflNextCheck') or {}).get('detail') or needs
     out.append(f'<div class="college-part"><h3>What would change it</h3><p>{esc(needs)}</p></div>')
     if statuses:
-        details=[b for b in (row.get('writeup') or narrative(row)) if b['title'].endswith('what could change the matchup')
+        details=[b for b in (narrative({**row,'evidence':evidence}) if update else (row.get('writeup') or narrative(row))) if b['title'].endswith('what could change the matchup')
                  or b['title'] in ('What’s missing','Kickoff weather')]
         if details:
             out.append('<details class="college-part"><summary>Official evidence by team</summary>'+reasoning({**row,'writeup':details})+'</details>')
@@ -340,6 +346,8 @@ def matchup(row, college=False):
     stamp=f'<span data-tip="{esc(row.get("researchCutoff") or row["kickoff"])}">Saved pregame research</span>'
     name=f'{row["away"]} at {row["home"]}'
     label, takeaway=brief_summary(row)
+    if not college and row.get('nflLineupUpdates'):
+        label='Lineup update · No pick'
     coverage='sourced' if row.get('collegeNote') else 'market'
     if college and coverage=='market':
         label='Spreads only · No read'

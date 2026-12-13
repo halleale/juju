@@ -13,6 +13,7 @@ from .injuries import InjuryReader
 from .live_pilot import available_credits
 from .providers import ProviderError, Providers, timestamp
 from .nfl_matchup_stats import fetch_matchup_stats
+from .nfl_lineup_updates import follow_up, reviewed_source
 from .store import BudgetExceeded, Store
 
 ET=ZoneInfo('America/New_York')
@@ -30,6 +31,10 @@ def complete_pairs(offers):
 
 def next_check(row):
     """Choose the first missing fact that could change how the matchup is read."""
+    if row.get('nflLineupUpdates'):
+        update=row['nflLineupUpdates'][0]
+        return {'kind':'verify_replacement','teams':[update['team']],'player':update['player'],
+                'detail':'The earlier availability question is resolved. Confirm the replacement starter from an official team or game-day source.'}
     evidence=row.get('evidence',[])
     statuses=[e for e in evidence if e.get('kind')=='availability']
     for e in sorted(statuses,key=lambda e:e.get('status')!='Out'):
@@ -66,11 +71,18 @@ def research_rows(client,day,snap):
         stats=None
     at=client.clock()
     out=[]
+    checked_editorial=False
     for row in rows:
         if at>=timestamp(row['kickoff']):
             continue
         if stats and (evidence:=stats.for_game(row,at)):
             row['nflMatchupStats']=evidence
+        if not checked_editorial and reviewed_source(row):
+            checked_editorial=True
+            if update:=follow_up(row,client.transport,client.clock):
+                row['nflLineupUpdates']=[update]
+        if client.clock()>=timestamp(row['kickoff']):
+            continue
         row['nflNextCheck']=next_check(row)
         out.append(row)
     count=sum(bool(r.get('nflMatchupStats')) for r in out)
@@ -87,6 +99,7 @@ def research(client,day):
     return {'phase':'research','savedGames':len(rows),'statsStatus':status,
             'statsGames':sum(bool(r.get('nflMatchupStats')) for r in rows),
             'qbChecks':sum(r['nflNextCheck']['kind']=='confirm_quarterback' for r in rows),
+            'verifiedLineupUpdates':sum(bool(r.get('nflLineupUpdates')) for r in rows),
             'recommendationsEnabled':False}
 
 
@@ -113,6 +126,7 @@ def capture(client,day):
             'gamesWithMovement':sum(bool(r['moves']) for r in rows),
             'statsGames':sum(bool(r.get('nflMatchupStats')) for r in rows),'statsStatus':status,
             'qbChecks':sum(r['nflNextCheck']['kind']=='confirm_quarterback' for r in rows),
+            'verifiedLineupUpdates':sum(bool(r.get('nflLineupUpdates')) for r in rows),
             'bothTeamsInjuryCoverage':sum(len({e['team'] for e in r['evidence'] if e['kind']=='availability'})==2 for r in rows),
             'snapshotAt':at.isoformat(),'quota':snap['data'].get('providerQuota'),'recommendationsEnabled':False}
 
