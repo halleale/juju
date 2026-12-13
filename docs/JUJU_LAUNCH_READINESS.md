@@ -52,3 +52,16 @@ recommendation. Never sort by payout as a substitute for this comparison.
    coverage, failure recovery, original-line grading and quality on an
    actual mobile build before widening access. Leave wagering and
    sportsbook handoff out of this release path.
+
+### College offer admission
+
+The read-only `python -m backend.college_offer_replay LEDGER.sqlite` check
+evaluates the saved college archive with a fixed 60-minute pretip decision
+cutoff and a 15-minute collection window. Each side must carry a fresh,
+market-level update at capture, and both sides must be mirrored at one
+book. Conflicting event identity or same-timestamp odds are excluded.
+The report outputs counts, not raw offers. Its market baseline is a
+conditional no-push probability; pushes still need separate evaluation.
+The cutoff currently uses the feed's tip and must be independently
+matched to official game time before training or comparing models.
+This input audit is not a cover model and does not turn on picks.
