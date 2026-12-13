@@ -30,3 +30,21 @@ uncertainty against the market. Add lineup adjustments only when time-valid
 source history and replacement impacts can be tested. Never send shadow rows,
 training data or credentials to GitHub. Separate consumer research states from
 trained forecast outputs.
+
+## Kickoff-group path
+
+The v1 kickoff-group runner is a prospective shadow test, not an app release.
+It preloads historical training and same-day staged passing/protection evidence,
+joins each game to the exact fixture and time in an independently saved nflverse
+schedule, and makes at most one NFL US spreads request (existing budget/caching
+rules still apply). Start at T−75 to T−64; quotes and forecasts must be persisted
+by T−60. Staged injury prose does not enter the model. The first attempt for a
+kickoff group is sticky even after a provider failure. Do not backfill a missed
+window or use this schedule match as an official kickoff attestation.
+
+`python -m backend.nfl_group_validation capture <UTC-tip> --db <private-ledger> --schedule <saved-schedule.csv> --training <history.csv> <team-*.csv> --allow-one-odds-credit`
+
+`python -m backend.nfl_group_validation score <UTC-tip> --db <private-ledger>`
+reuses the latest verified finals already in the ledger, with no API call, and
+grades only original exact saved quotes. Keep results private. Test cohorts
+are not enough to enable recommendations by themselves.
