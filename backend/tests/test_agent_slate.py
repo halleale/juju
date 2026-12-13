@@ -159,3 +159,15 @@ class SlateTests(unittest.TestCase):
         self.assertIn('2026-12-13T22:00:00Z',upcoming)
         self.assertNotIn('2026-12-12T18:00:00Z',upcoming)
         self.assertIn('2026-12-12T18:00:00Z',past)
+
+    def test_owner_test_leans_show_correct_away_probability_and_warning(self):
+        from backend.agent_slate import private_test_leans
+        q={'selection':'Home','line':-3.,'odds':-110,'bookKey':'fanduel','capturedAt':'2026-12-13T16:54:00Z'}
+        f={'quote':q,'oppositeQuote':{**q,'selection':'Away','line':3.},'frozenAt':'2026-12-13T17:08:00Z',
+           'model':{'cover':.38,'loss':.54,'push':.08},'market':{'cover':.39,'loss':.53,'push':.08}}
+        html=private_test_leans([f])
+        self.assertIn('Test leans · not picks',html)
+        self.assertIn('Away +3 (-110)',html)
+        self.assertIn('Model 54.0% cover · market-only 53.0% · 8% push',html)
+        self.assertIn('after the evaluation cutoff',html)
+        self.assertEqual(private_test_leans([]),'')

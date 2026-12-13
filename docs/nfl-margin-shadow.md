@@ -48,3 +48,18 @@ window or use this schedule match as an official kickoff attestation.
 reuses the latest verified finals already in the ledger, with no API call, and
 grades only original exact saved quotes. Keep results private. Test cohorts
 are not enough to enable recommendations by themselves.
+
+## Separate research signals for the next candidate
+
+`backend.nfl_signal_packet.signal_packet` combines independently audited
+evidence without changing the v1 forecast. QB scenarios require verified
+starter/replacement receipts and sufficient time-valid player history; an
+injury status alone cannot name a starter. Pressure profiles require an
+audited charted-pressure feed and independently counted dropbacks, explicitly
+separating zero charted blitzers from four-or-fewer rushers. Current free
+in-season charting has no verified pressure field and must fail closed.
+Market diagnostics distinguish line and payout, detect crossing or touching
+NFL key numbers, track cross-book direction, and optionally compare a saved
+exact offer against an observed near-close quote (not realized profit).
+Every channel excludes inputs that first arrived after its evidence cutoff.
+These are research modules, not live signal feeds or validated coefficients.

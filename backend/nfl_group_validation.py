@@ -49,16 +49,17 @@ def load_rows(market, ready):
     ingested=timestamp(market['ingestedAt'])
     groups=defaultdict(list)
     for q in market['data'].get('quotes',[]):
-        if q.get('eventId') in ready and q.get('market')=='Spread':
+        if q.get('eventId') in ready and q.get('market')=='Spread' and q.get('timestampScope')=='market':
             groups[q['eventId']].append(q)
     for event,quotes in groups.items():
-        seen={q.get('capturedAt') for q in quotes}
+        seen={q.get('ingestedAt') for q in quotes}
         if len(seen)!=1:
             continue
         at=timestamp(next(iter(seen)))
         if not at or not timedelta(0)<=ingested-at<=timedelta(seconds=5):
             continue
-        yield {**ready[event],'savedAt':at.isoformat(),'offers':quotes}
+        yield {**ready[event],'decisionKey':f"{market['snapshotId']}:{event}",'savedAt':at.isoformat(),
+               'offers':[{**q,'capturedAt':at.isoformat()} for q in quotes]}
 
 
 def run_group(client, tip, schedule, model, model_meta):

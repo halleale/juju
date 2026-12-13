@@ -525,6 +525,33 @@ def coverage_caption(group):
             +(f' Scan saved {time(when)}.' if when else '')+'</p></div>')
 
 
+def private_test_leans(rows):
+    """Render archived shadow outputs only when explicitly requested by the owner preview."""
+    if not rows:
+        return ''
+    out=['<section class="verdict-panel" id="test-leans"><h3>Test leans · not picks</h3>'
+         '<p>Unvalidated forecasts on saved spreads. Not live prices or betting recommendations. '
+         'These were frozen before kickoff but after the evaluation cutoff.</p>']
+    n=0
+    for r in rows:
+        model,market=r['model'],r['market']
+        if any(not all(isinstance(x,(float,int)) and isfinite(x) and 0<=x<=1 for x in p.values())
+               or not {'cover','loss','push'}<=p.keys() or abs(sum(p.values())-1)>1e-6 for p in (model,market)):
+            continue
+        home=model['cover']>model['loss']
+        if abs(model['cover']-model['loss'])<1e-8:
+            continue
+        q=r['quote'] if home else r['oppositeQuote']
+        key='cover' if home else 'loss'
+        push=(f' · {model["push"]:.0%} push' if model['push'] else '')
+        out.append(f'<div class="brief"><h3>{esc(q["selection"])} {q["line"]:+g} ({q["odds"]:+d})</h3>'
+                   f'<p>Model {model[key]:.1%} cover · market-only {market[key]:.1%}{push}</p>'
+                   f'<p class="stamp">{esc(BOOK_NAMES.get(q["bookKey"],q["bookKey"]))} · saved '
+                   f'{time(q["capturedAt"])} · forecast frozen {time(r["frozenAt"])}</p></div>')
+        n+=1
+    return ''.join(out)+'</section>' if n else ''
+
+
 def render(report, now=None):
     if report.get('recommendationsEnabled') is not False:
         raise ValueError('This research-only view cannot publish active picks.')
@@ -548,6 +575,7 @@ def render(report, now=None):
             out.append(f'<p class="stamp">Research snapshot: {time(group["savedResearchAt"])}</p>')
         if league=='nfl':
             out.append(nfl_watch_list(group['decisions'],now))
+            out.append(private_test_leans(group.get('ownerOnlyLateShadowLeans',[])))
             shadow=group.get('shadowSummary') or {}
             if shadow.get('frozen'):
                 out.append(f'<details class="end"><summary>Forecast validation</summary>'

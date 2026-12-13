@@ -6,6 +6,7 @@ import unittest
 from backend.nfl_group_validation import GROUP, run_group, score_group
 from backend.nfl_matchup_stats import SCHEDULE
 from backend.nfl_margin import MarginModel
+from backend.providers import normalize_odds
 from backend.store import Store
 
 
@@ -35,10 +36,14 @@ class GroupTests(unittest.TestCase):
     def odds(self,league,market):
         self.calls+=1
         self.assertEqual((league,market),('nfl','spreads'))
-        quotes=[dict(eventId='event-one',home=self.home,away=self.away,kickoff=self.tip.isoformat(),
-                     selection=t,bookKey=book,market='Spread',line=line,odds=-110,
-                     providerUpdatedAt=(self.at-timedelta(minutes=2)).isoformat(),capturedAt=self.at.isoformat())
-                for book in ('draftkings','fanduel','betmgm') for t,line in ((self.home,-3.),(self.away,3.))]
+        source_time=(self.at-timedelta(minutes=2)).isoformat()
+        raw=[dict(id='event-one',sport_key='americanfootball_nfl',home_team=self.home,away_team=self.away,
+                  commence_time=self.tip.isoformat(),bookmakers=[
+                      dict(key=book,last_update=source_time,markets=[dict(key='spreads',last_update=source_time,
+                          outcomes=[dict(name=side,point=line,price=-110)
+                                    for side,line in ((self.home,-3),(self.away,3))])])
+                      for book in ('draftkings','fanduel','betmgm')])]
+        quotes=normalize_odds(raw,league,self.at.isoformat())
         self.now+=timedelta(seconds=1)
         self.store.save('odds','nfl:spreads',{'quotes':quotes},self.now)
         return self.store.latest('odds','nfl:spreads')
