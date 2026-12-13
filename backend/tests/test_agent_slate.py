@@ -98,3 +98,20 @@ class SlateTests(unittest.TestCase):
         self.assertIn('href="#game-test"',html)
         self.assertNotIn('game-old',html)
         self.assertNotIn('game-other',html)
+
+    def test_coverage_score_never_uses_odds_payout_as_confidence(self):
+        from backend.agent_slate import research_checks,research_score
+        at='2026-12-13T15:00:00Z'
+        row=dict(home='Home',away='Away',league='nfl',
+                 offers=[dict(bookKey='fanduel',selection=t,line=n,odds=-110,providerUpdatedAt=at) for t,n in [('Away',3),('Home',-3)]],
+                 evidence=[dict(kind='availability',team=t,checkedAt=at,sourceUrl='https://www.nfl.com/injuries/') for t in ('Home','Away')],
+                 nflMatchupStats={'source':'https://example.com/stats','observedAt':at,'teams':{'Home':{},'Away':{}}})
+        self.assertIn('Research coverage: 3/4 checks',research_score(row))
+        self.assertIn('Cover prediction: not validated',research_score(row))
+        self.assertIn('Game-day lineups confirmed: Not verified',research_score(row))
+        updated={**row,'offers':[{**q,'odds':-360} for q in row['offers']]}
+        self.assertEqual(research_checks(updated),research_checks(row))
+        no_time={**row,'offers':[{**q,'providerUpdatedAt':None} for q in row['offers']]}
+        self.assertIn('Research coverage: 2/4 checks',research_score(no_time))
+        no_data={**row,'evidence':[],'nflMatchupStats':None}
+        self.assertIn('Research coverage: 1/4 checks',research_score(no_data))

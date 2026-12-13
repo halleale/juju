@@ -338,6 +338,35 @@ def nfl_brief(row):
     return ''.join(out)
 
 
+
+def research_checks(row):
+    """Counts available evidence. The numerator never estimates or ranks an edge."""
+    _,pair=college_reference(row)
+    offers=bool(pair) and all(timestamp(q.get('providerUpdatedAt')) for q in pair.values())
+    teams={row['home'],row['away']}
+    statuses={e.get('team') for e in row.get('evidence',[])
+              if e.get('kind')=='availability' and e.get('sourceUrl') and timestamp(e.get('checkedAt') or e.get('observedAt'))}
+    nfl=row.get('nflMatchupStats') or {}
+    matchup=bool(nfl.get('source') and timestamp(nfl.get('observedAt')) and teams<=nfl.get('teams',{}).keys())
+    matchup=matchup or bool(row.get('collegeNote') and row.get('collegeDiscovery') and timestamp(row.get('collegeSourceCheckedAt')))
+    matchup=matchup or any(e.get('kind')=='rest' and e.get('scheduleUrl') and e.get('team') in teams
+                          and timestamp(e.get('observedAt') or e.get('checkedAt')) for e in row.get('evidence',[]))
+    confirmed={lineup.get('team') for lineup in row.get('confirmedLineups',[]) if lineup.get('sourceUrl')
+               and timestamp(lineup.get('checkedAt')) and lineup.get('verified') is True}
+    return [('Two-sided saved spread',offers),('Availability reports for both teams',teams<=statuses),
+            ('Sourced matchup context',matchup),('Game-day lineups confirmed',teams<=confirmed)]
+
+
+def research_score(row):
+    checks=research_checks(row)
+    n=sum(bool(value) for _,value in checks)
+    items=''.join(f'<li>{esc(label)}: {"Verified" if passed else "Not verified"}</li>' for label,passed in checks)
+    return (f'<div class="college-part"><p><strong>Research coverage: {n}/4 checks</strong><br>'
+            '<span class="stamp">Cover prediction: not validated</span></p>'
+            '<details><summary>What counts toward this score?</summary>'
+            f'<ul>{items}</ul><p class="stamp">This measures evidence we verified, not the chance either side covers.</p></details></div>')
+
+
 def match_anchor(row):
     return 'game-'+str(row.get('eventId') or '')
 
@@ -357,6 +386,7 @@ def matchup(row, college=False):
     nfl_anchor=f' id="{esc(match_anchor(row))}"' if row['league']=='nfl' and row.get('eventId') else ''
     out=[f'<details class="match"{college_attrs}{nfl_anchor}><summary><span class="name">{esc(name)}</span><span class="sub muted">{esc(label)} · {stamp}</span></summary>',
          '<div class="match-body">']
+    out.append(research_score(row))
     match_time=time(row.get('officialTip') or row['kickoff'])
     if college or row['league']=='nfl':
         out.append(college_brief(row) if college else nfl_brief(row))
