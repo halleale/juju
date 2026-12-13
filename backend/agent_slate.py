@@ -314,6 +314,7 @@ def nfl_brief(row):
                +(f'<p>{esc(angle)}</p>' if angle else '')+'</div>')
     needs='Verify game-day actives, the starting quarterback and protection, then check the current spread.' if qbs else (
           'Verify both teams’ game-day availability and check the current spread; a line move alone is not a reason to pick a side.')
+    needs=(row.get('nflNextCheck') or {}).get('detail') or needs
     out.append(f'<div class="college-part"><h3>What would change it</h3><p>{esc(needs)}</p></div>')
     if statuses:
         details=[b for b in (row.get('writeup') or narrative(row)) if b['title'].endswith('what could change the matchup')

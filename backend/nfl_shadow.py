@@ -11,7 +11,8 @@ from .agent_cycle import collect_finals, decisions, settle
 from .briefing import break_even
 from .injuries import InjuryReader
 from .live_pilot import available_credits
-from .providers import Providers, timestamp
+from .providers import ProviderError, Providers, timestamp
+from .nfl_matchup_stats import fetch_matchup_stats
 from .store import BudgetExceeded, Store
 
 ET=ZoneInfo('America/New_York')
@@ -24,6 +25,69 @@ def complete_pairs(offers):
     return {book:sides for book,sides in books.items() if len(sides)==2 and
             sum(row['line'] for row in sides.values())==0 and
             1<=sum(break_even(row['odds']) for row in sides.values())<=1.15}
+
+
+
+def next_check(row):
+    """Choose the first missing fact that could change how the matchup is read."""
+    evidence=row.get('evidence',[])
+    statuses=[e for e in evidence if e.get('kind')=='availability']
+    for e in sorted(statuses,key=lambda e:e.get('status')!='Out'):
+        if e.get('position')=='QB' and e.get('status') in {'Out','Questionable','Doubtful'}:
+            return {'kind':'confirm_quarterback','player':e['player'],'teams':[e['team']],
+                    'detail':'Confirm who starts and who would replace him if he sits. A game status alone does not verify the starter.'}
+    missing=[team for team in (row['away'],row['home']) if not any(e.get('team')==team for e in statuses)]
+    if missing:
+        return {'kind':'verify_lineup','teams':missing,
+                'detail':'Check the official game-day lineup. Missing report data does not mean the team is healthy.'}
+    if row.get('moves'):
+        return {'kind':'check_market_change','teams':[row['home'],row['away']],
+                'detail':'Compare the same book with the next verified quote and check for contemporaneous news. The move does not prove a cause.'}
+    return {'kind':'verify_protection','teams':[row['home'],row['away']],
+            'detail':'Compare confirmed offensive-line availability against the pass rush. The team sack rates describe past games, not the starting five.'}
+
+
+def research_rows(client,day,snap):
+    now=client.clock()
+    if now.astimezone(ET).date()!=day:
+        raise ValueError('Research runs only on the scheduled date.')
+    if not snap:
+        return [],'no_saved_snapshot'
+    db=client.store
+    earlier=db.recent('odds','nfl:spreads',2)
+    prior=earlier[1] if len(earlier)>1 and earlier[0]['snapshotId']==snap['snapshotId'] else None
+    rows=decisions(client,'nfl',snap,prior,injury_reader=InjuryReader(client.clock,client.transport),persist=False)
+    rows=[row for row in rows if timestamp(row['kickoff']).astimezone(ET).date()==day and complete_pairs(row['offers'])]
+    if not rows:
+        return [],'no_eligible_games'
+    try:
+        stats=fetch_matchup_stats(client.transport,client.clock,day)
+    except (ProviderError,ValueError,OSError):
+        stats=None
+    at=client.clock()
+    out=[]
+    for row in rows:
+        if at>=timestamp(row['kickoff']):
+            continue
+        if stats and (evidence:=stats.for_game(row,at)):
+            row['nflMatchupStats']=evidence
+        row['nflNextCheck']=next_check(row)
+        out.append(row)
+    count=sum(bool(r.get('nflMatchupStats')) for r in out)
+    status=('verified' if count==len(out) and out else 'partial' if count else 'unavailable')
+    return out,status
+
+
+def research(client,day):
+    """Read saved odds and current public evidence. No odds credentials or quota needed."""
+    db=client.store
+    snap=db.latest('odds','nfl:spreads')
+    rows,status=research_rows(client,day,snap)
+    db.save('nfl-shadow-research',day.isoformat(),{'rows':rows,'statsStatus':status},client.clock())
+    return {'phase':'research','savedGames':len(rows),'statsStatus':status,
+            'statsGames':sum(bool(r.get('nflMatchupStats')) for r in rows),
+            'qbChecks':sum(r['nflNextCheck']['kind']=='confirm_quarterback' for r in rows),
+            'recommendationsEnabled':False}
 
 
 def capture(client,day):
@@ -39,16 +103,16 @@ def capture(client,day):
         raise ValueError('Capture already attempted for that date.')
     db.save('nfl-shadow-attempt',marker,{},before)
     snap=client.odds('nfl','spreads')
-    prior=db.recent('odds','nfl:spreads',2)
     at=timestamp(snap['ingestedAt'])
-    rows=decisions(client,'nfl',snap,prior[1] if len(prior)>1 else None,injury_reader=InjuryReader(client.clock,client.transport),persist=False)
-    rows=[row for row in rows if timestamp(row['kickoff']).astimezone(ET).date()==day and complete_pairs(row['offers'])]
+    rows,status=research_rows(client,day,snap)
     for row in rows:
         tip=timestamp(row['kickoff'])
         row['in60mEvaluationWindow']=timedelta(minutes=60)<=tip-at<=timedelta(minutes=75)
-    db.save('nfl-shadow',day.isoformat(),{'rows':rows},client.clock())
+    db.save('nfl-shadow',day.isoformat(),{'rows':rows,'statsStatus':status},client.clock())
     return {'phase':'capture','savedGames':len(rows),'fixedCutoffGames':sum(r['in60mEvaluationWindow'] for r in rows),
             'gamesWithMovement':sum(bool(r['moves']) for r in rows),
+            'statsGames':sum(bool(r.get('nflMatchupStats')) for r in rows),'statsStatus':status,
+            'qbChecks':sum(r['nflNextCheck']['kind']=='confirm_quarterback' for r in rows),
             'bothTeamsInjuryCoverage':sum(len({e['team'] for e in r['evidence'] if e['kind']=='availability'})==2 for r in rows),
             'snapshotAt':at.isoformat(),'quota':snap['data'].get('providerQuota'),'recommendationsEnabled':False}
 
@@ -82,7 +146,7 @@ def grade(client,day):
 
 def main():
     args=argparse.ArgumentParser(description=__doc__)
-    args.add_argument('phase',choices=('capture','grade'))
+    args.add_argument('phase',choices=('research','capture','grade'))
     args.add_argument('date',type=date.fromisoformat)
     args.add_argument('--db',type=Path,required=True)
     opt=args.parse_args()
@@ -90,7 +154,7 @@ def main():
     client=Providers(Store(opt.db))
     with open(str(opt.db)+'.nfl-shadow.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        print(json.dumps((capture if opt.phase=='capture' else grade)(client,opt.date)))
+        print(json.dumps({'research':research,'capture':capture,'grade':grade}[opt.phase](client,opt.date)))
 
 
 if __name__=='__main__':

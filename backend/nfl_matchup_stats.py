@@ -127,3 +127,32 @@ class MatchupStats:
         names={home:row['home'],away:row['away']}
         return {'week':int(week)-1,'observedAt':self.observed.isoformat(),'source':SOURCE,'scheduleSource':SCHEDULE,
                 'teams':{names[team]:stats[team] for team in (away,home)},'usedInForecast':False}
+
+
+STATS_CSV='https://github.com/nflverse/nflverse-data/releases/download/stats_team/stats_team_week_{season}.csv'
+SCHEDULE_CSV='https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv'
+MAX_STATS_AGE=timedelta(days=10)
+
+
+def fetch_matchup_stats(transport, clock, day):
+    """Fetch two known sources; refuse an unverifiable publication time or stale file."""
+    from email.utils import parsedate_to_datetime
+    from .providers import ProviderError
+    season=day.year-int(day.month<3)
+    schedule,_=transport(SCHEDULE_CSV)
+    raw,headers=transport(STATS_CSV.format(season=season))
+    h={k.lower():v for k,v in headers.items()}
+    try:
+        source_time=parsedate_to_datetime(h['last-modified'])
+        now=clock()
+        if source_time.tzinfo is None or not timedelta(0)<=now-source_time<=MAX_STATS_AGE:
+            raise ValueError('invalid publication time')
+        sched=list(csv.DictReader(schedule.decode('utf-8-sig').splitlines()))
+        stats=list(csv.DictReader(raw.decode('utf-8-sig').splitlines()))
+        if not any(r.get('season')==str(season) and r.get('gameday')==day.isoformat() for r in sched):
+            raise ValueError('season and game date not covered')
+        if not any(r.get('season')==str(season) and r.get('passing_epa') for r in stats):
+            raise ValueError('stats schema or season unavailable')
+    except (ValueError, KeyError, TypeError, UnicodeError) as exc:
+        raise ProviderError('Could not verify the pregame team-stat source.') from exc
+    return MatchupStats(sched,stats,source_time)

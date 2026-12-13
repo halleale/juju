@@ -37,3 +37,17 @@ class MatchupStatsTests(TestCase):
         for q in ({**GAME,'kickoff':'2026-12-13T18:05:00Z'},{**GAME,'home':'New York Jets'}):
             self.assertIsNone(member.for_game(q,AT))
         self.assertIsNone(member.for_game(GAME,datetime(2026,12,13,13,tzinfo=timezone.utc)))
+
+    def test_network_source_needs_verified_prior_publication(self):
+        from backend.nfl_matchup_stats import fetch_matchup_stats,SCHEDULE_CSV
+        from backend.providers import ProviderError
+        day=AT.date()
+        schedule=b'season,gameday\n2026,2026-12-13\n'
+        stats=b'season,passing_epa\n2026,5\n'
+        def source(at):
+            return lambda url: (schedule,{}) if url==SCHEDULE_CSV else (stats,{'Last-Modified':at})
+        good=fetch_matchup_stats(source('Sun, 13 Dec 2026 10:02:08 GMT'),lambda:AT,day)
+        self.assertLess(good.observed,AT)
+        for bad in ('garbage','Sun, 13 Dec 2026 16:02:08 GMT','Tue, 01 Dec 2026 16:02:08 GMT'):
+            with self.assertRaises(ProviderError):
+                fetch_matchup_stats(source(bad),lambda:AT,day)

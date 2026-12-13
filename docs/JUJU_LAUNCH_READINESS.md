@@ -112,3 +112,22 @@ adjusted efficiency/pace/neutral site for men's college basketball.
 Record lineup data and market changes at their own timestamps to reduce
 hindsight and double-counting. Use professional research to explain the
 matchup; don't invent an effect size for one player or one report.
+
+### Autonomous Sunday research lap
+
+`python -m backend.nfl_shadow research YYYY-MM-DD --db LEDGER.sqlite`
+runs without odds or OpenAI credentials. It reads one saved NFL spread
+scan, uses NFL.com for availability, fetches the two fixed nflverse CSV
+sources itself, verifies the upstream stats time and matchup, and saves
+per-game observed evidence and the next unresolved research question.
+The `capture` phase runs the same research after its bounded odds fetch.
+The `grade` phase stakes no wagers and still grades exact original prices.
+A stats-source failure leaves the market quote and other evidence intact;
+it does not silently substitute a previous or future snapshot.
+
+The real Dec 13 replay checked 13 fixtures, attached verified team stats
+to 13, and flagged two quarterback follow-ups without altering one saved
+price. This is an agent choosing what to check, not yet resolving every
+question or producing a qualified cover probability. Next: verify active
+and starting roles from official team/game-day statements, then measure
+each lineup signal against a new timestamped holdout.
