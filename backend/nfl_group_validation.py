@@ -7,17 +7,55 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .agent_cycle import settle
 from .nfl_margin import VERSION, MarginModel, features, training
-from .nfl_margin_shadow import WINDOW, forecasts, latest, summarize
+from .nfl_margin_shadow import WINDOW, forecasts, latest, reconcile_nfl_finals, summarize
 from .nfl_matchup_stats import ET, SCHEDULE, TEAMS, kickoff, read_rows
 from .providers import Providers, timestamp
-from .store import Store
+from .store import Store, utcnow
 
 GROUP='nfl-margin-group'
 ATTEMPT=GROUP+'-attempt'
 # Leave enough startup/response time so a stalled task doesn't begin a paid request near cutoff.
 MIN_ENTRY=timedelta(minutes=64)
+
+
+def expected_games(schedule, tip):
+    games=[g for g in schedule if g.get('game_type')=='REG' and kickoff(g)==tip]
+    ids={g['game_id'] for g in games}
+    teams={(g['home_team'],g['away_team']) for g in games}
+    if not ids or len(ids)!=len(games) or len(teams)!=len(games) or '' in ids:
+        raise ValueError('Unknown or ambiguous scheduled kickoff group')
+    return sorted(games,key=lambda g:g['game_id'])
+
+
+def game_statuses(expected, ready, forecasts, default, unstaged=None):
+    staged={r['scheduleGameId'] for r in ready.values()}
+    saved={r['scheduleGameId'] for r in forecasts}
+    return [{'scheduleGameId':g['game_id'],'home':g['home_team'],'away':g['away_team'],
+             'state':'forecast_saved' if g['game_id'] in saved else 'skipped',
+             'reason':None if g['game_id'] in saved else (
+                 unstaged if unstaged and g['game_id'] not in staged else default)}
+            for g in expected]
+
+
+def score_status(db, tip, schedule, now):
+    """Read-only: show every independently scheduled game, even if the job never ran."""
+    expected=expected_games(schedule,tip)
+    _,_,body=latest(db,GROUP,tip.isoformat())
+    attempt,_,_=latest(db,ATTEMPT,tip.isoformat())
+    outcomes={r['scheduleGameId']:r for r in body.get('gameStatuses',[])}
+    saved={r['scheduleGameId'] for r in body.get('forecasts',[]) if r.get('inFreezeWindow')}
+    result=[]
+    for g in expected:
+        key=g['game_id']
+        fallback={'scheduleGameId':key,'home':g['home_team'],'away':g['away_team'],
+                  'state':'forecast_saved' if key in saved else 'not_run',
+                  'reason':None if key in saved else (
+                      'no_matching_forecast' if body else
+                      ('attempt_without_receipt' if now>tip-WINDOW[0] else 'attempt_in_progress')
+                      if attempt else 'window_closed' if now>tip-MIN_ENTRY else 'awaiting_window')}
+        result.append(outcomes.get(key,fallback))
+    return result
 
 
 def stage(rows, schedule, tip, evidence_saved):
@@ -37,7 +75,7 @@ def stage(rows, schedule, tip, evidence_saved):
             or features(stat.get('teams',{}),row['home'],row['away']) is None):
             continue
         event=row['eventId']
-        if event in ready:
+        if event in ready or ids[0] in {r['scheduleGameId'] for r in ready.values()}:
             raise ValueError('Duplicate staged fixture')
         ready[event]={**row,'scheduleGameId':ids[0]}
     return ready
@@ -66,72 +104,92 @@ def run_group(client, tip, schedule, model, model_meta):
     clock,store=client.clock,client.store
     key=tip.isoformat()
     day=tip.astimezone(ET).date().isoformat()
-    staged=store.latest('nfl-shadow-research',day)
-    if not staged:
-        # The independently collected pregame capture may also contain usable prior-week stats.
-        staged=store.latest('nfl-shadow',day)
+    expected=expected_games(schedule,tip)
+    staged=store.latest('nfl-shadow-research',day) or store.latest('nfl-shadow',day)
     evidence_saved=timestamp(staged['ingestedAt']) if staged else None
-    if not evidence_saved or evidence_saved>clock():
-        raise ValueError('No already-saved pregame matchup research')
-    ready=stage(staged['data']['rows'],schedule,tip,evidence_saved)
-    if not ready:
-        raise ValueError('No schedule-matched staged evidence for this group')
+    evidence_valid=evidence_saved is not None and evidence_saved<=clock()
+    stage_blocker='matchup_evidence_missing'
+    try:
+        ready=stage(staged['data']['rows'],schedule,tip,evidence_saved) if evidence_valid else {}
+    except ValueError:
+        ready={}
+        stage_blocker='matchup_evidence_ambiguous'
+    ready=dict(ready)
+    payload={'forecastVersion':VERSION,'training':model_meta,'scheduleSource':SCHEDULE,
+             'stagedEvidenceAt':evidence_saved.isoformat() if evidence_valid else None,
+             'stageSnapshotId':staged['snapshotId'] if evidence_valid else None,
+             'sourceMarketId':None,'eligibleEvents':len(ready),'expectedGames':len(expected),
+             'forecasts':[],'publishPicks':False}
+
+    def finish(db, written, valid, reason, unstaged=None):
+        statuses=game_statuses(expected,ready,valid,reason,unstaged)
+        missed=[r['scheduleGameId'] for r in statuses if r['state']!='forecast_saved']
+        report={**payload,'forecasts':valid,'missed':missed,'gameStatuses':statuses}
+        db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)',
+                   (GROUP,key,written.isoformat(),json.dumps(report,allow_nan=False)))
+        return {'expected':len(expected),'onTimeForecasts':len(valid),'missing':len(missed),
+                'gameStatuses':statuses,'publishPicks':False}
+
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if db.execute('SELECT 1 FROM snapshots WHERE provider=? AND target=?',(ATTEMPT,key)).fetchone():
-            raise ValueError('Kickoff group already attempted; will not retry')
+        if any(latest(db,provider,key)[0] for provider in (ATTEMPT,GROUP)):
+            raise ValueError('Kickoff group already attempted or recorded; will not retry')
         now=clock()
-        if not MIN_ENTRY<=tip-now<=WINDOW[1]:
-            raise ValueError('Outside preflight window; no odds request sent')
+        if tip-now>WINDOW[1]:
+            raise ValueError('Outside preflight window; too early, no odds request sent')
+        if tip-now<MIN_ENTRY:
+            return finish(db,now,[],'capture_window_missed')
+        if not ready:
+            return finish(db,now,[],stage_blocker)
         # Commit the attempt before the call, so an ambiguous charge never triggers a retry.
         db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)',
                    (ATTEMPT,key,now.isoformat(),'{}'))
-    market=client.odds('nfl','spreads')
+    try:
+        market=client.odds('nfl','spreads')
+    except Exception:
+        with store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            finish(db,clock(),[],'market_request_failed',stage_blocker)
+        raise
+    payload['sourceMarketId']=market['snapshotId']
     ingested=timestamp(market['ingestedAt'])
+    rows=[]
+    valid=[]
+    reason='insufficient_fresh_quotes'
     if not ingested or not WINDOW[0]<=tip-ingested<=WINDOW[1]:
-        raise ValueError('Odds snapshot missed the evaluation window; no forecast saved')
-    rows=list(load_rows(market,ready))
-    now=clock()
-    valid=forecasts(market['snapshotId'],ingested,rows,model,now)
-    valid=[r for r in valid if r['inFreezeWindow']
-           and all(timedelta(0)<=now-timestamp(q['providerUpdatedAt'])<=timedelta(minutes=15)
-                   for q in (r['quote'],r['oppositeQuote']))]
-    for r in valid:
-        r['scheduleGameId']=ready[r['eventId']]['scheduleGameId']
-    # Record missing games instead of silently evaluating only successes.
-    payload={'forecastVersion':VERSION,'training':model_meta,'scheduleSource':SCHEDULE,
-             'stagedEvidenceAt':evidence_saved.isoformat(),'stageSnapshotId':staged['snapshotId'],
-             'sourceMarketId':market['snapshotId'],'eligibleEvents':len(ready),'forecasts':valid,
-             'missed':sorted(set(ready)-{r['eventId'] for r in valid}),'publishPicks':False}
+        reason='market_snapshot_outside_window'
+    else:
+        rows=list(load_rows(market,ready))
+        now=clock()
+        valid=forecasts(market['snapshotId'],ingested,rows,model,now)
+        valid=[r for r in valid if r['inFreezeWindow']
+               and all(timedelta(0)<=now-timestamp(q['providerUpdatedAt'])<=timedelta(minutes=15)
+                       for q in (r['quote'],r['oppositeQuote']))]
+        for r in valid:
+            r['scheduleGameId']=ready[r['eventId']]['scheduleGameId']
+        if not WINDOW[0]<=tip-now<=WINDOW[1]:
+            reason='capture_window_missed'
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         written=clock()
-        if (valid and not WINDOW[0]<=tip-written<=WINDOW[1]) or (valid and written<now):
-            raise ValueError('Forecast write missed the evaluation cutoff')
-        db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)',
-                   (GROUP,key,written.isoformat(),json.dumps(payload,allow_nan=False)))
-    return {'captured':len(rows),'onTimeForecasts':len(valid),'missing':len(payload['missed']),
-            'publishPicks':False,'quota':market['data'].get('providerQuota')}
+        if valid and (not WINDOW[0]<=tip-written<=WINDOW[1] or written<now):
+            valid,reason=[],'capture_window_missed'
+        result=finish(db,written,valid,reason,stage_blocker)
+    return {**result,'captured':len(rows),'quota':market['data'].get('providerQuota')}
 
 
 def score_group(path,tip):
     with sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True) as db:
         _,_,body=latest(db,GROUP,tip.isoformat())
-        _,_,finals=latest(db,'odds-finals','nfl')
+        _,final_saved,finals=latest(db,'odds-finals','nfl')
     frozen=body.get('forecasts',[])
-    by_event={r['eventId']:r for r in finals.get('results',[])}
-    graded=[]
-    for r in frozen:
-        if (final:=by_event.get(r['eventId'])):
-            quotes=settle([r['quote']],final)
-            if quotes:
-                graded.append({'eventId':r['eventId'],'decisionKey':r['decisionKey'],'quotes':quotes})
+    graded=reconcile_nfl_finals(frozen,finals.get('results',[]),final_saved)
     return {'frozen':len(frozen),'graded':len(graded),**summarize(frozen,graded),'publishPicks':False}
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('phase',choices=('capture','score'))
+    p.add_argument('phase',choices=('capture','score','status'))
     p.add_argument('kickoff')
     p.add_argument('--db',type=Path,required=True)
     p.add_argument('--schedule',type=Path)
@@ -143,6 +201,12 @@ def main():
         p.error('A timezone-aware kickoff minute is required')
     if a.phase=='score':
         print(json.dumps(score_group(a.db,tip)))
+        return
+    if a.phase=='status':
+        if not a.schedule:
+            p.error('status requires an independent schedule')
+        with sqlite3.connect(a.db.resolve().as_uri()+'?mode=ro',uri=True) as db:
+            print(json.dumps(score_status(db,tip,read_rows(a.schedule),utcnow())))
         return
     if not a.db.is_file() or not a.schedule or not a.training or not a.allow_one_odds_credit:
         p.error('Capture requires an existing ledger, schedule, training data and explicit one-credit opt-in')

@@ -7,7 +7,9 @@ from math import isfinite
 from pathlib import Path
 import sqlite3
 from statistics import median
+from collections import Counter
 
+from .agent_cycle import event_identity, settle
 from .briefing import break_even
 from .nfl_margin import VERSION, MarginModel, features, outcome, score, training
 from .providers import timestamp
@@ -70,6 +72,44 @@ def forecasts(capture, captured_record_at, rows, model, now):
                       'marketMargin':consensus,'statsObservedAt':stats['observedAt'],
                       **model.forecast(consensus,h['line'],x)})
     return saved
+
+
+# Pregame odds use scheduled kickoff; completed results may use actual kickoff.
+# This tolerance is for postgame settlement only, never capture or model features.
+FINAL_CLOCK_TOLERANCE = timedelta(minutes=3)
+
+
+def reconcile_nfl_finals(frozen, finals, saved_at):
+    """Join frozen NFL offers with the saved NFL finals without rewriting either."""
+    counts=Counter(f.get('eventId') for f in finals)
+    unique={f['eventId']:f for f in finals if f.get('eventId') and counts[f['eventId']]==1}
+    grades=[]
+    for row in frozen:
+        q=row['quote']
+        final=unique.get(row['eventId'])
+        if final is None:
+            continue
+        offer_id, final_id=event_identity(q),event_identity(final)
+        if (not offer_id or not final_id or offer_id[:3]!=final_id[:3]
+            or offer_id[0]!=row['eventId'] or q.get('league','nfl')!='nfl'
+            or timestamp(row['kickoff'])!=offer_id[-1]
+            or abs(offer_id[-1]-final_id[-1])>FINAL_CLOCK_TOLERANCE):
+            continue
+        captured, frozen_at, updated=(timestamp(q.get('capturedAt')),timestamp(row.get('frozenAt')),
+                                       timestamp(final.get('providerUpdatedAt')))
+        if not (captured and frozen_at and updated and saved_at
+                and captured<=frozen_at<min(offer_id[-1],final_id[-1])
+                and max(offer_id[-1],final_id[-1])<updated<=saved_at):
+            continue
+        if not all(type(final.get(k)) is int and final[k]>=0 for k in ('homeScore','awayScore')):
+            continue
+        # Align only the ephemeral join argument; the returned offer is unchanged.
+        quotes=settle([q],{**final,'kickoff':q['kickoff']})
+        if quotes:
+            grades.append({'eventId':row['eventId'],'decisionKey':row['decisionKey'],'quotes':quotes,
+                           'offerKickoff':q['kickoff'],'finalKickoff':final['kickoff'],
+                           'timeDriftSeconds':(final_id[-1]-offer_id[-1]).total_seconds()})
+    return grades
 
 
 def summarize(frozen,grades):
@@ -147,8 +187,13 @@ def main():
         else:
             _,_,f=latest(db,FORECAST,day)
             _,_,g=latest(db,'nfl-shadow-grade',day)
-            result={'frozen':len(f.get('forecasts',[])),
-                    **summarize(f.get('forecasts',[]),g.get('grades',[])),'publishPicks':False}
+            _,final_saved,finals=latest(db,'odds-finals','nfl')
+            frozen=f.get('forecasts',[])
+            reconciled=reconcile_nfl_finals(frozen,finals.get('results',[]),final_saved)
+            grades={(r['eventId'],r['decisionKey']):r for r in reconciled}
+            for r in g.get('grades',[]):
+                grades.setdefault((r['eventId'],r['decisionKey']),r)
+            result={'frozen':len(frozen),**summarize(frozen,grades.values()),'publishPicks':False}
     print(json.dumps(result))
 
 
