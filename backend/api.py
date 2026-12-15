@@ -1,8 +1,11 @@
 import os
+import re
+import secrets
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from .analysis import analysis, holdouts
@@ -12,7 +15,36 @@ from .providers import quote_status, timestamp
 from .store import Store, utcnow
 
 app = FastAPI(title='juju research', version='0.1.0')
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv('RESEARCH_CORS_ORIGINS', 'http://localhost:8081,http://127.0.0.1:8081').split(','), allow_methods=['GET'], allow_headers=['Content-Type'])
+TOKEN_PATTERN=re.compile(r'[A-Za-z0-9_-]{32,128}',re.ASCII)
+
+
+@app.middleware('http')
+async def protect_research(request: Request, call_next):
+    # The liveness probe reveals no config or market data.
+    if request.url.path=='/health' and request.method=='GET':
+        return await call_next(request)
+    token=os.getenv('JUJU_RESEARCH_SERVICE_TOKEN','')
+    local_dev=(not token and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV')=='1'
+               and request.client and request.client.host in {'127.0.0.1','::1'}
+               and not any(h in request.headers for h in
+                           ('forwarded','x-forwarded-for','x-real-ip','x-forwarded-host','x-forwarded-proto')))
+    if not local_dev:
+        if not TOKEN_PATTERN.fullmatch(token):
+            return JSONResponse({'detail':'Research access is not configured.'},503,
+                                headers={'Cache-Control':'no-store'})
+        scheme,_,presented=request.headers.get('authorization','').partition(' ')
+        if (scheme.lower()!='bearer' or not TOKEN_PATTERN.fullmatch(presented)
+            or not secrets.compare_digest(token,presented)):
+            return JSONResponse({'detail':'Authentication required.'},401,
+                                headers={'WWW-Authenticate':'Bearer','Cache-Control':'no-store'})
+    response=await call_next(request)
+    response.headers['Cache-Control']='no-store'
+    return response
+
+
+app.add_middleware(CORSMiddleware,
+    allow_origins=os.getenv('RESEARCH_CORS_ORIGINS','http://localhost:8081,http://127.0.0.1:8081').split(','),
+    allow_methods=['GET'],allow_headers=['Authorization','Content-Type'])
 
 
 def store():

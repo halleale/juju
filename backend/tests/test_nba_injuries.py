@@ -24,6 +24,27 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(for_game(result,{**q,'away':'Boston Celtics'},NOW),[])
         self.assertEqual(for_game(result,q,NOW+timedelta(hours=1)),[])
 
+    def test_shared_time_group_survives_page_break_but_not_new_date(self):
+        def row(date,clock,match,team,player,state):
+            return f'{date:<13}{clock:<13}{match:<10}{team:<26}{player:<21}{state:<17}Fixture reason'
+        layout='\n'.join([
+            'Injury     Report:  12/08/26    08:00   PM',
+            HEADER,
+            row('12/08/2026','07:00 (ET)','CHI@ORL','Chicago Bulls','Center, Sample','Out'),
+            '\f       Injury     Report:  12/08/26       08:00   PM',
+            row('','','NYK@CHA','New York Knicks','Wing, Sample','Doubtful'),
+            row('','','','Charlotte Hornets','Guard, Sample','Out'),
+            row('12/09/2026','','BOS@MEM','Boston Celtics','Forward, Unknown Time','Out'),
+            row('','08:00 (ET)','DET@CLE','Detroit Pistons','Wing, New Date','Out'),
+            row('','rescheduled','TOR@MIL','Toronto Raptors','Wing, Bad Clock','Out'),
+            row('','','NOP@BKN','New Orleans Pelicans','Wing, No Verified Clock','Out'),
+        ])
+        at,rows=parse_report(layout)
+        self.assertEqual(at.isoformat(),'2026-12-08T20:00:00-05:00')
+        self.assertEqual([(r['matchup'],r['gameDate'],r['wallTime']) for r in rows],[
+            ('CHI@ORL','2026-12-08','07:00'),('NYK@CHA','2026-12-08','07:00'),
+            ('NYK@CHA','2026-12-08','07:00'),('DET@CLE','2026-12-09','08:00')])
+
     def test_official_link_only_and_short_cache(self):
         calls=[]
         def transport(url):
