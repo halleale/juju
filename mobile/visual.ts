@@ -9,5 +9,5 @@ export const ui={
 } as const;
 
 export const type={
- family:Platform.select({web:'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',ios:'System',android:'sans-serif',default:'System'}),
+ family:Platform.select({web:'DM Sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',ios:'System',android:'sans-serif',default:'System'}),
 } as const;
