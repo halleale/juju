@@ -1,9 +1,13 @@
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 
-from backend.pregame_scheduler import DryScheduler, plan
+from backend.pregame_scheduler import DryScheduler, plan, plan_manifest
 
 
 class PregameSchedulerTests(TestCase):
@@ -74,7 +78,6 @@ class PregameSchedulerTests(TestCase):
 
     def test_restart_leaves_an_interrupted_claim_visible_and_never_replays_it(self):
         import sqlite3
-        import json
         group=self.groups[-1]
         d=DryScheduler(self.path,lambda:self.now)
         with sqlite3.connect(self.path) as db:
@@ -85,3 +88,68 @@ class PregameSchedulerTests(TestCase):
         self.assertEqual(d.tick([group],self.load),[])
         self.assertEqual(self.calls,[])
         self.assertEqual(d.receipts()[0]['games'][0]['reason'],'attempt_without_receipt')
+
+    def test_unresponsive_loader_cannot_hold_siblings_or_overwrite_timeout(self):
+        self.now=self.tip-timedelta(minutes=72)
+        release=Event()
+        exited=Event()
+        observed=[]
+        d=DryScheduler(self.path,lambda:self.now,wait_seconds=.5)
+        def load(g):
+            if g.league=='nba':
+                try:
+                    release.wait(5)
+                    return []
+                finally:
+                    exited.set()
+            observed.append((g.league,len(d.receipts()),release.is_set()))
+            return self.load(g)
+        try:
+            out=d.tick(self.groups,load)
+            self.assertEqual(sorted(observed),[('ncaab',3,False),('nfl',3,False)])
+            saved={r['league']:r['games'][0] for r in out}
+            self.assertEqual(saved['nfl']['state'],'forecast_saved')
+            self.assertEqual(saved['nba']['reason'],'offline_input_timeout')
+            self.assertFalse(exited.is_set())
+            restart=DryScheduler(self.path,lambda:self.now)
+            self.assertEqual(restart.tick(self.groups,load),[])
+            before=restart.receipts()
+        finally:
+            release.set()
+        d.lanes['nba'].join(timeout=2)
+        self.assertTrue(exited.is_set())
+        self.assertEqual(restart.receipts(),before)
+
+    def test_manifest_isolates_conflicting_league_and_unknown_row(self):
+        later=(self.tip+timedelta(hours=1)).isoformat()
+        rows=self.rows+[{**self.rows[1],'kickoff':later},{'league':[]}]
+        groups,rejected=plan_manifest(rows)
+        self.assertEqual({g.league for g in groups},{'nfl','ncaab'})
+        self.assertEqual(rejected,{'nba':2,'unassigned':1})
+
+    def test_invalid_finish_clock_cannot_save_a_forecast(self):
+        self.now=self.tip-timedelta(minutes=72)
+        def invalid_clock(g):
+            rows=self.load(g)
+            self.now=self.now.replace(tzinfo=None)
+            return rows
+        d=DryScheduler(self.path,lambda:self.now)
+        out=d.tick([g for g in self.groups if g.league=='nfl'],invalid_clock)
+        self.assertEqual(out[0]['games'][0]['reason'],'capture_window_missed')
+
+    def test_cli_runs_other_league_despite_bad_schedule_and_bad_forecast(self):
+        self.now=self.tip-timedelta(minutes=72)
+        schedule=self.path.with_name('schedule.json')
+        forecasts=self.path.with_name('forecasts.json')
+        schedule.write_text(json.dumps([*self.rows,{'league':'ncaab'}]))
+        forecasts.write_text(json.dumps({'nfl':self.load(next(g for g in self.groups if g.league=='nfl')),
+                                        'nba':[None]}))
+        args=[sys.executable,'-m','backend.pregame_scheduler','--at',self.now.isoformat(),
+              '--schedule',str(schedule),'--forecasts',str(forecasts),'--db',str(self.path)]
+        first=subprocess.run(args,check=True,capture_output=True,text=True,timeout=10)
+        second=subprocess.run(args,check=True,capture_output=True,text=True,timeout=10)
+        self.assertEqual(first.stdout,second.stdout)
+        self.assertEqual(json.loads(first.stderr),{'rejectedScheduleRows':{'ncaab':2}})
+        games={r['league']:r['games'][0] for r in json.loads(first.stdout)}
+        self.assertEqual(games['nfl']['state'],'forecast_saved')
+        self.assertEqual(games['nba']['reason'],'offline_input_error')

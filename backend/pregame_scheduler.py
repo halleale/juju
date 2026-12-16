@@ -5,7 +5,11 @@ from collections import defaultdict
 import argparse
 import json
 from pathlib import Path
+from queue import Empty, Queue
 import sqlite3
+import sys
+from threading import Thread
+from time import monotonic
 
 from .providers import timestamp
 from .spread_shadow_mvp import evaluate, LEAGUES
@@ -51,20 +55,50 @@ def plan(rows):
         grouped.items(),key=lambda pair:(pair[0][1],pair[0][0]))]
 
 
+def plan_manifest(rows):
+    """Quarantine a malformed league without losing the other schedules."""
+    if not isinstance(rows,list):
+        raise ValueError('Expected a list of schedule fixtures')
+    by_league=defaultdict(list)
+    rejected=defaultdict(int)
+    for row in rows:
+        league=row.get('league') if isinstance(row,dict) else None
+        if not isinstance(league,str) or league not in LEAGUES:
+            rejected['unassigned']+=1
+        else:
+            by_league[league].append(row)
+    groups=[]
+    for league,fixtures in by_league.items():
+        try:
+            groups.extend(plan(fixtures))
+        except (ValueError,TypeError,AttributeError,OverflowError):
+            rejected[league]=len(fixtures)
+    return sorted(groups,key=lambda g:(g.tip,g.league)),dict(rejected)
+
+
 class DryScheduler:
-    def __init__(self,path,clock):
+    def __init__(self,path,clock,*,wait_seconds=5):
+        if not 0<wait_seconds<=30:
+            raise ValueError('Require a bounded offline loader timeout (up to 30s)')
         self.path=path
         self.clock=clock
+        self.wait_seconds=wait_seconds
+        self.lanes={}
         with sqlite3.connect(path) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS pregame_dry_jobs (
                           key TEXT PRIMARY KEY, started TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)''')
 
     def tick(self,groups,load_saved_forecasts):
-        """Dispatch only a due group; a restart cannot claim a group twice."""
+        """Single coordinator; one in-flight loader per league, bounded wait."""
         completed=[]
-        for g in groups:
-            with sqlite3.connect(self.path) as db:
-                db.execute('BEGIN IMMEDIATE')
+        pending={}
+        replies=Queue()
+        self.lanes={k:t for k,t in self.lanes.items() if t.is_alive()}
+        reserved=set(self.lanes)
+        claims=[]
+        with sqlite3.connect(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            for g in sorted(groups,key=lambda group:(group.tip,group.league)):
                 if db.execute('SELECT 1 FROM pregame_dry_jobs WHERE key=?',(g.key,)).fetchone():
                     continue
                 now=self.clock()
@@ -79,22 +113,62 @@ class DryScheduler:
                                (g.key,now.isoformat(),'missed',json.dumps(result)))
                     completed.append(result)
                     continue
+                if g.league in reserved:
+                    continue
+                reserved.add(g.league)
                 db.execute('INSERT INTO pregame_dry_jobs VALUES (?,?,?,?)',
                            (g.key,now.isoformat(),'claimed',json.dumps(
                                self.result(g,'not_run','attempt_without_receipt'))))
+                claims.append((g,now))
+        def load(g,started):
             try:
-                candidates=load_saved_forecasts(g)
-                result=self.evaluate_group(g,candidates,now)
+                result=self.evaluate_group(g,load_saved_forecasts(g),started)
             except Exception:
                 result=self.result(g,'skipped','offline_input_error')
-            with sqlite3.connect(self.path) as db:
-                done=self.clock()
-                if result['state']=='completed' and (done<now or not CUTOFF<=g.tip-done<=OPEN):
-                    result=self.result(g,'skipped','capture_window_missed')
-                db.execute('UPDATE pregame_dry_jobs SET state=?,body=? WHERE key=?',
-                           (result['state'],json.dumps(result),g.key))
-            completed.append(result)
+            replies.put((g.key,monotonic(),result))
+
+        for g,started in claims:
+            dispatch=self.clock()
+            if (self.clock_invalid(dispatch) or dispatch<started or g.tip-dispatch<LAST_START):
+                completed.append(self.finish(g,started,self.result(g,'not_run','capture_window_missed')))
+                continue
+            deadline=monotonic()+min(self.wait_seconds,(g.tip-CUTOFF-dispatch).total_seconds())
+            pending[g.key]=(g,started,deadline)
+            worker=Thread(target=load,args=(g,started),daemon=True)
+            worker.start()
+            self.lanes[g.league]=worker
+        while pending:
+            timeout=max(0,min(row[2] for row in pending.values())-monotonic())
+            ready=[]
+            try:
+                ready.append(replies.get(timeout=timeout))
+                while True:
+                    ready.append(replies.get_nowait())
+            except Empty:
+                pass
+            for key,finished,result in ready:
+                if key in pending:
+                    g,started,deadline=pending.pop(key)
+                    if finished>deadline:
+                        result=self.result(g,'skipped','offline_input_timeout')
+                    completed.append(self.finish(g,started,result))
+            for key,(g,started,deadline) in list(pending.items()):
+                if monotonic()>=deadline:
+                    pending.pop(key)
+                    completed.append(self.finish(g,started,self.result(g,'skipped','offline_input_timeout')))
         return completed
+
+    def finish(self,g,started,result):
+        with sqlite3.connect(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            done=self.clock()
+            if result['state']=='completed' and (
+                self.clock_invalid(done) or done<started or not CUTOFF<=g.tip-done<=OPEN
+            ):
+                result=self.result(g,'skipped','capture_window_missed')
+            db.execute("UPDATE pregame_dry_jobs SET state=?,body=? WHERE key=? AND state='claimed'",
+                       (result['state'],json.dumps(result),g.key))
+        return result
 
     @staticmethod
     def clock_invalid(t):
@@ -143,9 +217,23 @@ def main():
     a=p.parse_args()
     if a.at is None:
         p.error('--at must contain a timezone')
-    forecasts=json.loads(a.forecasts.read_text())
+    try:
+        forecasts=json.loads(a.forecasts.read_text())
+    except (OSError,ValueError):
+        forecasts=None
+    def load(group):
+        if not isinstance(forecasts,dict):
+            raise ValueError('Invalid forecast manifest')
+        rows=forecasts.get(group.league,[])
+        if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+            raise ValueError('Invalid forecast manifest for league')
+        return rows
+    groups,rejected=plan_manifest(json.loads(a.schedule.read_text()))
+    if rejected:
+        print(json.dumps({'rejectedScheduleRows':rejected},sort_keys=True),file=sys.stderr)
     runner=DryScheduler(a.db,lambda:a.at)
-    runner.tick(plan(json.loads(a.schedule.read_text())),lambda group:forecasts.get(group.league,[]))
+    while runner.tick(groups,load):
+        pass
     print(json.dumps(runner.receipts(),indent=2))
 
 
