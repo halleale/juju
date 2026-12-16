@@ -42,6 +42,14 @@ def evaluate(league, row):
         or q.get('selection')!=q['home'] or a.get('selection')!=q['away'] or q['home']==q['away']
         or any(o.get('league',league)!=league or o.get('market','Spread')!='Spread' for o in (q,a))):
         return no('offer_identity_mismatch')
+    context=row.get('modelContext')
+    if (not isinstance(context,dict) or context.get('eventId')!=event or context.get('league')!=league
+        or type(context.get('homeLine')) not in (int,float) or context['homeLine']!=q.get('line')
+        or timestamp(context.get('cutoff'))!=tip-timedelta(minutes=60)
+        or not isinstance(context.get('modelVersion'),str) or not context['modelVersion'].strip()):
+        return no('forecast_spread_not_verified')
+    if q.get('line') is not None and type(q['line']) in (int,float) and q['line']%1 and p['push']>1e-9:
+        return no('invalid_push_for_half_point')
     for offer in (q,a):
         updated=timestamp(offer.get('providerUpdatedAt'))
         if (timestamp(offer.get('capturedAt'))!=captured or not updated or updated>captured
@@ -61,6 +69,7 @@ def evaluate(league, row):
         profit=win*(1/be-1)-loss
         option.append((profit,conditional-be,conditional,be/(book_home+book_away),offer,win))
     best=max(option,key=lambda x:x[0])
+    likely_result=next((o for o in option if o[4] is likely),None)
     value=best[0]>0 and best[1]>=TEST_MIN_EDGE
     def label(o):
         return {k:o[k] for k in ('selection','line','odds','bookKey','capturedAt')}
@@ -68,9 +77,10 @@ def evaluate(league, row):
     directions={k:v for k,v in shifts.items() if type(v) in (int,float) and isfinite(v)} if isinstance(shifts,dict) else {}
     return {'status':'test_lean' if value else 'test_pass',
             'reason':'cleared_test_price_guard' if value else 'price_did_not_clear_test_guard',
-            'likelyCoverSide':label(likely) if likely else None,'testOffer':label(best[4]) if value else None,
-            'evaluatedOffer':label(best[4]),'modelCover':best[5],'modelPush':p['push'],
-            'marketCoverGivenNoPush':best[3],'modelCoverGivenNoPush':best[2],
+            'likelyCoverSide':{**label(likely),'modelCover':likely_result[5]} if likely_result else None,'testOffer':label(best[4]) if value else None,
+            'evaluatedOffer':{**label(best[4]),'modelCover':best[5],
+                              'marketCoverGivenNoPush':best[3],'modelCoverGivenNoPush':best[2]},
+            'modelPush':p['push'],
             'adjustmentsHomeMarginPoints':directions,'publishPicks':False}
 
 

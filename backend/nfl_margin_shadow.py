@@ -70,6 +70,8 @@ def forecasts(capture, captured_record_at, rows, model, now):
                       'inFreezeWindow':WINDOW[0]<=tip-now<=WINDOW[1],
                       'sourceCaptureId':capture,'quote':h,'oppositeQuote':a,
                       'marketMargin':consensus,'statsObservedAt':stats['observedAt'],
+                      'modelContext':{'league':'nfl','eventId':row['eventId'],'homeLine':h['line'],
+                                      'cutoff':(tip-WINDOW[0]).isoformat(),'modelVersion':VERSION},
                       **model.forecast(consensus,h['line'],x)})
     return saved
 

@@ -26,7 +26,7 @@ def basketball_forecast(league, home, away, cutoff, home_line, finals, *, neutra
         h,a=game.get('home'),game.get('away')
         score=(game.get('homeScore'),game.get('awayScore'))
         key=game.get('eventId')
-        if (game.get('league',league)!=league or not isinstance(key,str) or not key or not h or not a or h==a
+        if (game.get('league')!=league or not isinstance(key,str) or not key or not h or not a or h==a
             or type(game.get('neutral')) is not bool or not start or not final
             or not cutoff-timedelta(days=days)<=start<final<cutoff
             or any(type(v) is not int or not 0<=v<=250 for v in score)):

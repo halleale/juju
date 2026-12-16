@@ -16,6 +16,8 @@ class ShadowMVPTests(TestCase):
                providerUpdatedAt=(snap-timedelta(minutes=2)).isoformat())
         return dict(eventId='one',kickoff=t.isoformat(),frozenAt=snap.isoformat(),quote=q,
                     oppositeQuote={**q,'selection':'Away','line':3,'odds':-110 if odds==-110 else 110},
+                    modelContext={'league':'nfl','eventId':'one','homeLine':-3,
+                                  'cutoff':(t-timedelta(minutes=60)).isoformat(),'modelVersion':'fixture'},
                     model={'cover':.53,'push':.04,'loss':.43},
                     marginAdjustments={'passing':.35})
 
@@ -33,6 +35,21 @@ class ShadowMVPTests(TestCase):
                     {**r,'oppositeQuote':{**r['oppositeQuote'],'line':3.5}}):
             self.assertEqual(evaluate('nfl',bad)['status'],'not_evaluated')
 
+    def test_mirrored_spread_change_requires_a_new_forecast(self):
+        r=self.pair()
+        r['quote']['line'],r['oppositeQuote']['line']=-3.5,3.5
+        self.assertEqual(evaluate('nfl',r)['reason'],'forecast_spread_not_verified')
+        r['modelContext']['homeLine']=-3.5
+        self.assertEqual(evaluate('nfl',r)['reason'],'invalid_push_for_half_point')
+
+    def test_cover_probability_is_bound_to_its_own_side(self):
+        r=self.pair(-140)
+        r['oppositeQuote']['odds']=130
+        r['model']={'cover':.49,'push':.04,'loss':.47}
+        v=evaluate('nfl',r)
+        self.assertEqual((v['likelyCoverSide']['selection'],v['likelyCoverSide']['modelCover']),('Home',.49))
+        self.assertEqual((v['evaluatedOffer']['selection'],v['evaluatedOffer']['modelCover']),('Away',.47))
+
     def test_basketball_uses_league_specific_past_results_and_handles_pushes(self):
         now=self.tip-timedelta(minutes=60)
         past=[]
@@ -43,11 +60,12 @@ class ShadowMVPTests(TestCase):
                              homeScore=112 if n%2 else 99,awayScore=105,neutral=False))
         future={**past[0],'eventId':'future','providerUpdatedAt':now.isoformat(),'homeScore':200}
         for league in ('nba','ncaab'):
-            a=basketball_forecast(league,'Home','Away',now,-3,past,neutral=False)
+            league_past=[{**g,'league':league} for g in past]
+            a=basketball_forecast(league,'Home','Away',now,-3,league_past,neutral=False)
             self.assertIsNotNone(a)
-            self.assertEqual(a,basketball_forecast(league,'Home','Away',now,-3,past+[future],neutral=False))
+            self.assertEqual(a,basketball_forecast(league,'Home','Away',now,-3,league_past+[{**future,'league':league}],neutral=False))
             self.assertGreater(a['model']['push'],0)
-            self.assertEqual(basketball_forecast(league,'Home','Away',now,-3.5,past,neutral=False)['model']['push'],0)
-            self.assertIsNone(basketball_forecast(league,'Home','Away',now,-3,past[:2],neutral=False))
-            self.assertIsNone(basketball_forecast(league,'Home','Away',now,-3,past,neutral=None))
+            self.assertEqual(basketball_forecast(league,'Home','Away',now,-3.5,league_past,neutral=False)['model']['push'],0)
+            self.assertIsNone(basketball_forecast(league,'Home','Away',now,-3,league_past[:2],neutral=False))
+            self.assertIsNone(basketball_forecast(league,'Home','Away',now,-3,league_past,neutral=None))
             self.assertFalse(a['publishPicks'])
