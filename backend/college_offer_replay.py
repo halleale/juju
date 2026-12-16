@@ -15,8 +15,10 @@ CAPTURE_TOLERANCE=timedelta(minutes=15)
 BOOK_ORDER=tuple(BOOK_NAMES)
 
 
-def qualifying_offer_pairs(snapshots):
+def qualifying_offer_pairs(snapshots, league='ncaab'):
     """One game, one cutoff, one preferred complete book per event. Keep pushes possible."""
+    if league not in ('nba','ncaab'):
+        raise ValueError('Unsupported basketball league')
     seen=defaultdict(set)
     candidates=defaultdict(list)
     for snap in snapshots:
@@ -24,13 +26,13 @@ def qualifying_offer_pairs(snapshots):
         if not captured:
             continue
         for row in snap['data']['quotes']:
-            if row.get('league')=='ncaab' and row.get('market')=='Spread':
+            if row.get('league')==league and row.get('market')=='Spread':
                 if tip:=timestamp(row.get('kickoff')):
                     seen[row['eventId']].add((row['home'],row['away'],tip))
         books=defaultdict(dict)
         for (event,book,side),row in active_quotes(snap,captured).items():
             tip=timestamp(row.get('kickoff'))
-            if (row.get('league')!='ncaab' or row.get('market')!='Spread' or book not in BOOK_ORDER
+            if (row.get('league')!=league or row.get('market')!='Spread' or book not in BOOK_ORDER
                 or not tip or not CAPTURE_TOLERANCE >= tip-LEAD-captured >= timedelta(0)
                 or row['line']%.5 or type(row['odds']) is not int or abs(row['odds'])<100):
                 continue
