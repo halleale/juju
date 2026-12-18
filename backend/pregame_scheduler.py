@@ -1,5 +1,5 @@
 """Persistent, offline pregame scheduler. Has no provider or deployment path."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from collections import defaultdict
 import argparse
@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from queue import Empty, Queue
 import sqlite3
+import subprocess
 import sys
 from threading import Thread
 from time import monotonic
@@ -76,6 +77,42 @@ def plan_manifest(rows):
     return sorted(groups,key=lambda g:(g.tip,g.league)),dict(rejected)
 
 
+_READ_FIXTURE = """
+import json
+import pathlib
+import sys
+forecasts = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+if not isinstance(forecasts, dict):
+    raise ValueError('Invalid forecast manifest')
+print(json.dumps(forecasts.get(sys.argv[2], [])))
+"""
+
+
+class FixtureLoader:
+    """Provider-free loader whose worker is killed and reaped on timeout."""
+    def __init__(self,path,*,timeout=2):
+        if not 0<timeout<=3:
+            raise ValueError('Require an offline worker timeout of at most 3s')
+        self.path=Path(path).resolve()
+        self.timeout=timeout
+
+    def _worker_args(self,group):
+        return [sys.executable,'-I','-c',_READ_FIXTURE,str(self.path),group.league]
+
+    def __call__(self,group):
+        try:
+            completed=subprocess.run(self._worker_args(group),stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                     timeout=self.timeout,check=True)
+        except subprocess.TimeoutExpired as error:
+            # subprocess.run has killed and waited for the child before raising.
+            raise TimeoutError('Offline fixture worker timed out') from error
+        rows=json.loads(completed.stdout)
+        if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+            raise ValueError('Invalid forecast manifest for league')
+        return rows
+
+
 class DryScheduler:
     def __init__(self,path,clock,*,wait_seconds=5):
         if not 0<wait_seconds<=30:
@@ -87,6 +124,41 @@ class DryScheduler:
         with sqlite3.connect(path) as db:
             db.execute('''CREATE TABLE IF NOT EXISTS pregame_dry_jobs (
                           key TEXT PRIMARY KEY, started TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS pregame_dry_schedule_notes (
+                          job_key TEXT NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL,
+                          PRIMARY KEY (job_key,event_id))''')
+
+    def reconcile_schedule(self,db,g,now):
+        """Preserve old claims and report events newly excluded by a revision."""
+        old=db.execute('SELECT state,body FROM pregame_dry_jobs WHERE key=?',(g.key,)).fetchone()
+        old_games={x['eventId']:x for x in json.loads(old[1])['games']} if old else {}
+        eligible=[]
+        notices=[]
+        for fixture in g.fixtures:
+            event,home,away,_=fixture
+            if event in old_games:
+                original=old_games[event]
+                if (home,away)==(original['home'],original['away']):
+                    continue
+                reason='schedule_identity_changed'
+            else:
+                prior=db.execute("""SELECT j.key FROM pregame_dry_jobs AS j, json_each(j.body,'$.games') AS game
+                    WHERE j.key LIKE ? AND j.key<>? AND j.state<>'missed'
+                    AND json_extract(game.value,'$.eventId')=? ORDER BY j.started LIMIT 1""",
+                    (g.league+':%',g.key,event)).fetchone()
+                if prior:
+                    reason='schedule_changed_after_claim'
+                elif old:
+                    reason='capture_window_missed' if old[0]=='missed' else 'added_after_group_claim'
+                else:
+                    eligible.append(fixture)
+                    continue
+            result=self.result(replace(g,fixtures=(fixture,)),'not_run',reason)
+            result.update(scheduleRevision=True,observedAt=now.isoformat())
+            if db.execute('INSERT OR IGNORE INTO pregame_dry_schedule_notes VALUES (?,?,?)',
+                          (g.key,event,json.dumps(result))).rowcount:
+                notices.append(result)
+        return replace(g,fixtures=tuple(eligible)),notices
 
     def tick(self,groups,load_saved_forecasts):
         """Single coordinator; one in-flight loader per league, bounded wait."""
@@ -99,13 +171,15 @@ class DryScheduler:
         with sqlite3.connect(self.path) as db:
             db.execute('BEGIN IMMEDIATE')
             for g in sorted(groups,key=lambda group:(group.tip,group.league)):
-                if db.execute('SELECT 1 FROM pregame_dry_jobs WHERE key=?',(g.key,)).fetchone():
-                    continue
                 now=self.clock()
                 if self.clock_invalid(now):
                     raise ValueError('Scheduler needs a timezone-aware clock')
                 delta=g.tip-now
                 if delta>DUE:
+                    continue
+                g,notices=self.reconcile_schedule(db,g,now)
+                completed.extend(notices)
+                if not g.fixtures:
                     continue
                 if delta<LAST_START:
                     result=self.result(g,'not_run','capture_window_missed')
@@ -123,6 +197,8 @@ class DryScheduler:
         def load(g,started):
             try:
                 result=self.evaluate_group(g,load_saved_forecasts(g),started)
+            except TimeoutError:
+                result=self.result(g,'skipped','offline_input_timeout')
             except Exception:
                 result=self.result(g,'skipped','offline_input_error')
             replies.put((g.key,monotonic(),result))
@@ -149,6 +225,8 @@ class DryScheduler:
             for key,finished,result in ready:
                 if key in pending:
                     g,started,deadline=pending.pop(key)
+                    # The reply means the loader is done; only thread teardown remains.
+                    self.lanes.pop(g.league,None)
                     if finished>deadline:
                         result=self.result(g,'skipped','offline_input_timeout')
                     completed.append(self.finish(g,started,result))
@@ -205,7 +283,9 @@ class DryScheduler:
 
     def receipts(self):
         with sqlite3.connect(self.path) as db:
-            return [json.loads(row[0]) for row in db.execute('SELECT body FROM pregame_dry_jobs ORDER BY key')]
+            jobs=db.execute('SELECT body FROM pregame_dry_jobs ORDER BY key').fetchall()
+            notes=db.execute('SELECT body FROM pregame_dry_schedule_notes ORDER BY job_key,event_id').fetchall()
+            return [json.loads(row[0]) for row in jobs+notes]
 
 
 def main():
@@ -217,17 +297,7 @@ def main():
     a=p.parse_args()
     if a.at is None:
         p.error('--at must contain a timezone')
-    try:
-        forecasts=json.loads(a.forecasts.read_text())
-    except (OSError,ValueError):
-        forecasts=None
-    def load(group):
-        if not isinstance(forecasts,dict):
-            raise ValueError('Invalid forecast manifest')
-        rows=forecasts.get(group.league,[])
-        if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
-            raise ValueError('Invalid forecast manifest for league')
-        return rows
+    load=FixtureLoader(a.forecasts)
     groups,rejected=plan_manifest(json.loads(a.schedule.read_text()))
     if rejected:
         print(json.dumps({'rejectedScheduleRows':rejected},sort_keys=True),file=sys.stderr)

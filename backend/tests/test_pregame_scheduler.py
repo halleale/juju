@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
 
-from backend.pregame_scheduler import DryScheduler, plan, plan_manifest
+from backend.pregame_scheduler import DryScheduler, FixtureLoader, plan, plan_manifest
 
 
 class PregameSchedulerTests(TestCase):
@@ -76,6 +77,48 @@ class PregameSchedulerTests(TestCase):
         with self.assertRaisesRegex(ValueError,'Conflicting'):
             plan(self.rows+[{**self.rows[0],'kickoff':later}])
 
+    def test_rescheduled_claim_does_not_run_again_but_new_sibling_does(self):
+        self.now=self.tip-timedelta(minutes=72)
+        first=self.rows[0]
+        d=DryScheduler(self.path,lambda:self.now)
+        d.tick(plan([first]),self.load)
+        original=d.receipts()[0]
+        self.assertEqual(original['games'][0]['state'],'forecast_saved')
+        later=self.tip+timedelta(hours=1)
+        moved={**first,'kickoff':later.isoformat()}
+        new={**moved,'eventId':'new-nfl-event'}
+        other={**moved,'league':'nba'}
+        self.now=later-timedelta(minutes=72)
+        dispatched=[]
+        def load(g):
+            dispatched.append((g.league,tuple(f[0] for f in g.fixtures)))
+            return []
+        restart=DryScheduler(self.path,lambda:self.now)
+        out=restart.tick(plan([moved,new,other]),load)
+        self.assertCountEqual(dispatched,[('nfl',('new-nfl-event',)),('nba',('nfl',))])
+        notes=[r for r in out if r.get('scheduleRevision')]
+        self.assertEqual([(r['games'][0]['eventId'],r['games'][0]['reason']) for r in notes],
+                         [('nfl','schedule_changed_after_claim')])
+        receipts=restart.receipts()
+        self.assertIn(original,receipts)
+        self.assertEqual(restart.tick(plan([moved,new,other]),load),[])
+        self.assertEqual(restart.receipts(),receipts)
+
+    def test_additions_and_identity_corrections_after_claim_are_visible_without_rerun(self):
+        self.now=self.tip-timedelta(minutes=72)
+        first=self.rows[0]
+        runner=DryScheduler(self.path,lambda:self.now)
+        runner.tick(plan([first]),self.load)
+        original=runner.receipts()[0]
+        changed=[{**first,'away':'Revised Opponent'},{**first,'eventId':'added'}]
+        out=runner.tick(plan(changed),self.load)
+        self.assertEqual(self.calls,['nfl'])
+        self.assertEqual({r['games'][0]['reason'] for r in out},
+                         {'schedule_identity_changed','added_after_group_claim'})
+        self.assertTrue(all(r['state']=='not_run' and r['scheduleRevision'] for r in out))
+        self.assertIn(original,runner.receipts())
+        self.assertEqual(runner.tick(plan(changed),self.load),[])
+
     def test_restart_leaves_an_interrupted_claim_visible_and_never_replays_it(self):
         import sqlite3
         group=self.groups[-1]
@@ -136,6 +179,44 @@ class PregameSchedulerTests(TestCase):
         d=DryScheduler(self.path,lambda:self.now)
         out=d.tick([g for g in self.groups if g.league=='nfl'],invalid_clock)
         self.assertEqual(out[0]['games'][0]['reason'],'capture_window_missed')
+
+    def test_reaped_fixture_worker_leaves_next_nfl_window_runnable(self):
+        later=self.tip+timedelta(hours=3)
+        marker=self.path.with_name('stuck.pid')
+        forecasts=self.path.with_name('forecasts.json')
+        first=self.rows[0]
+        second={**first,'eventId':'nfl-next','kickoff':later.isoformat()}
+        row=self.load(next(g for g in self.groups if g.league=='nfl'))[0]
+        snap=(later-timedelta(minutes=73)).isoformat()
+        def quote(q):
+            return {**q,**second,'capturedAt':snap,'providerUpdatedAt':snap}
+        forecasts.write_text(json.dumps({'nfl':[{**row,**second,'frozenAt':snap,
+            'quote':quote(row['quote']),'oppositeQuote':quote(row['oppositeQuote']),
+            'modelContext':{**row['modelContext'],'eventId':'nfl-next',
+                            'cutoff':(later-timedelta(minutes=60)).isoformat()}}]}))
+        class HungFirst(FixtureLoader):
+            def _worker_args(self,g):
+                if g.tip==later:
+                    return super()._worker_args(g)
+                return [sys.executable,'-I','-c',
+                        'import os, pathlib, sys, time; '
+                        'pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); '
+                        'time.sleep(300)',str(marker)]
+        fixture=HungFirst(forecasts,timeout=.6)
+        groups=plan([first,second])
+        d=DryScheduler(self.path,lambda:self.now,wait_seconds=3)
+        self.now=self.tip-timedelta(minutes=72)
+        out=d.tick(groups,fixture)
+        self.assertEqual(out[0]['games'][0]['reason'],'offline_input_timeout')
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marker.read_text()),0)
+        first_receipt=d.receipts()[0]
+        self.now=later-timedelta(minutes=72)
+        out=d.tick(groups,fixture)
+        self.assertEqual(out[0]['games'][0]['state'],'forecast_saved')
+        self.assertEqual(d.receipts()[0],first_receipt)
+        self.assertEqual(DryScheduler(self.path,lambda:self.now).tick(groups,fixture),[])
+        self.assertEqual(len(d.receipts()),2)
 
     def test_cli_runs_other_league_despite_bad_schedule_and_bad_forecast(self):
         self.now=self.tip-timedelta(minutes=72)
