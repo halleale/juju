@@ -1,6 +1,6 @@
 """Persistent, offline pregame scheduler. Has no provider or deployment path."""
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 import argparse
 import json
@@ -114,7 +114,7 @@ class FixtureLoader:
 
 
 class DryScheduler:
-    def __init__(self,path,clock,*,wait_seconds=5):
+    def __init__(self,path,clock,*,wait_seconds=5,clock_mode=None):
         if not 0<wait_seconds<=30:
             raise ValueError('Require a bounded offline loader timeout (up to 30s)')
         self.path=path
@@ -127,6 +127,18 @@ class DryScheduler:
             db.execute('''CREATE TABLE IF NOT EXISTS pregame_dry_schedule_notes (
                           job_key TEXT NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL,
                           PRIMARY KEY (job_key,event_id))''')
+            if clock_mode is not None:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS pregame_dry_clock (mode TEXT NOT NULL)')
+                recorded=db.execute('SELECT mode FROM pregame_dry_clock').fetchone()
+                if recorded is not None and recorded[0]!=clock_mode:
+                    raise ValueError('Use separate rehearsal databases for simulated and host clocks')
+                if recorded is None:
+                    for name in ('pregame_dry_jobs','pregame_dry_schedule_notes'):
+                        if clock_mode=='wall' and db.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone():
+                            raise ValueError('Use a fresh rehearsal database for the host clock')
+                    db.execute('INSERT INTO pregame_dry_clock VALUES (?)',(clock_mode,))
+
 
     def reconcile_schedule(self,db,g,now):
         """Preserve old claims and report events newly excluded by a revision."""
@@ -293,15 +305,22 @@ def main():
     p.add_argument('--schedule',type=Path,required=True,help='Normalized, independently sourced fixture JSON')
     p.add_argument('--forecasts',type=Path,required=True,help='Frozen forecast JSON by league; no provider calls')
     p.add_argument('--db',type=Path,required=True,help='Persistent dry-run database, separate from live ledger')
-    p.add_argument('--at',type=timestamp,required=True,help='Simulated current time')
+    clock_args=p.add_mutually_exclusive_group(required=True)
+    clock_args.add_argument('--at',help='Simulated current time')
+    clock_args.add_argument('--wall-clock',action='store_true',help='Run one fixture-only poll using the host UTC clock')
     a=p.parse_args()
-    if a.at is None:
+    at=timestamp(a.at)
+    if not a.wall_clock and at is None:
         p.error('--at must contain a timezone')
     load=FixtureLoader(a.forecasts)
     groups,rejected=plan_manifest(json.loads(a.schedule.read_text()))
     if rejected:
         print(json.dumps({'rejectedScheduleRows':rejected},sort_keys=True),file=sys.stderr)
-    runner=DryScheduler(a.db,lambda:a.at)
+    clock=(lambda: datetime.now(timezone.utc)) if a.wall_clock else (lambda: at)
+    try:
+        runner=DryScheduler(a.db,clock,clock_mode='wall' if a.wall_clock else 'simulated')
+    except ValueError as error:
+        p.error(str(error))
     while runner.tick(groups,load):
         pass
     print(json.dumps(runner.receipts(),indent=2))

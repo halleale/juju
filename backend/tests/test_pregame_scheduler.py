@@ -234,3 +234,37 @@ class PregameSchedulerTests(TestCase):
         games={r['league']:r['games'][0] for r in json.loads(first.stdout)}
         self.assertEqual(games['nfl']['state'],'forecast_saved')
         self.assertEqual(games['nba']['reason'],'offline_input_error')
+
+    def test_cli_wall_clock_captures_open_group_and_does_not_backfill(self):
+        now=datetime.now(timezone.utc)
+        self.tip=now+timedelta(minutes=70)
+        self.rows[0]['kickoff']=self.tip.isoformat()
+        current=plan(self.rows[:1])[0]
+        missed={**self.rows[0],'eventId':'missed','kickoff':(now+timedelta(minutes=63)).isoformat()}
+        future={**self.rows[0],'eventId':'future','kickoff':(now+timedelta(minutes=80)).isoformat()}
+        schedule=self.path.with_name('schedule.json')
+        forecasts=self.path.with_name('forecasts.json')
+        schedule.write_text(json.dumps([self.rows[0],missed,future]))
+        forecasts.write_text(json.dumps({'nfl':self.load(current)}))
+        args=[sys.executable,'-m','backend.pregame_scheduler',
+              '--schedule',str(schedule),'--forecasts',str(forecasts),'--db',str(self.path)]
+        first=subprocess.run(args+['--wall-clock'],check=True,capture_output=True,text=True,timeout=10)
+        restart=subprocess.run(args+['--wall-clock'],check=True,capture_output=True,text=True,timeout=10)
+        self.assertEqual(first.stdout,restart.stdout)
+        games={r['games'][0]['eventId']:r['games'][0] for r in json.loads(first.stdout)}
+        self.assertEqual(set(games),{'missed','nfl'})
+        self.assertEqual(games['nfl']['state'],'forecast_saved')
+        self.assertEqual(games['missed']['reason'],'capture_window_missed')
+        wrong_clock=subprocess.run(args+['--at',now.isoformat()],capture_output=True,text=True,timeout=10)
+        self.assertEqual(wrong_clock.returncode,2)
+        self.assertIn('separate rehearsal databases',wrong_clock.stderr)
+        final=subprocess.run(args+['--wall-clock'],check=True,capture_output=True,text=True,timeout=10)
+        self.assertEqual(first.stdout,final.stdout)
+
+    def test_host_clock_refuses_an_unmarked_database_with_simulated_receipts(self):
+        scheduler=DryScheduler(self.path,lambda:self.tip-timedelta(minutes=72))
+        scheduler.tick(self.groups,self.load)
+        previous=scheduler.receipts()
+        with self.assertRaisesRegex(ValueError,'fresh rehearsal database'):
+            DryScheduler(self.path,lambda:datetime.now(timezone.utc),clock_mode='wall')
+        self.assertEqual(scheduler.receipts(),previous)
