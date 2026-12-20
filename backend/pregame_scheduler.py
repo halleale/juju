@@ -291,6 +291,23 @@ class DryScheduler:
             decision=evaluate(g.league,row)
             item.update(state='skipped' if decision['status']=='not_evaluated' else 'forecast_saved',
                         reason=decision['reason'],testDecision=decision['status'])
+            if item['state']=='forecast_saved':
+                # Keep the evaluated pair, not a future refresh or the best price from another book.
+                opposite=row['oppositeQuote']
+                selected=decision['evaluatedOffer']
+                market=selected['marketCoverGivenNoPush']
+                offer_keys=('selection','line','odds','providerUpdatedAt')
+                item['comparison']={
+                    'bookKey':q['bookKey'],
+                    'capturedAt':timestamp(q['capturedAt']).isoformat(),
+                    'frozenAt':frozen.isoformat(),
+                    'cutoff':(g.tip-CUTOFF).isoformat(),
+                    'modelVersion':row['modelContext']['modelVersion'],
+                    'homeOffer':{k:q[k] for k in offer_keys},
+                    'awayOffer':{k:opposite[k] for k in offer_keys},
+                    'modelHomeOutcome':{k:row['model'][k] for k in ('cover','push','loss')},
+                    'marketHomeCoverGivenNoPush':market if selected['selection']==item['home'] else 1-market,
+                }
         return result
 
     def receipts(self):

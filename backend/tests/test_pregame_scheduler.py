@@ -255,6 +255,8 @@ class PregameSchedulerTests(TestCase):
         self.assertEqual(set(games),{'missed','nfl'})
         self.assertEqual(games['nfl']['state'],'forecast_saved')
         self.assertEqual(games['missed']['reason'],'capture_window_missed')
+        self.assertEqual(games['nfl']['comparison']['homeOffer']['line'],-3)
+        self.assertNotIn('comparison',games['missed'])
         wrong_clock=subprocess.run(args+['--at',now.isoformat()],capture_output=True,text=True,timeout=10)
         self.assertEqual(wrong_clock.returncode,2)
         self.assertIn('separate rehearsal databases',wrong_clock.stderr)
@@ -268,3 +270,41 @@ class PregameSchedulerTests(TestCase):
         with self.assertRaisesRegex(ValueError,'fresh rehearsal database'):
             DryScheduler(self.path,lambda:datetime.now(timezone.utc),clock_mode='wall')
         self.assertEqual(scheduler.receipts(),previous)
+
+    def test_comparison_receipt_keeps_the_original_pair_and_baseline(self):
+        self.now=self.tip-timedelta(minutes=72)
+        d=DryScheduler(self.path,lambda:self.now)
+        group=plan(self.rows[:1])[0]
+        row=self.load(group)[0]
+        row['model']={'cover':.35,'push':.05,'loss':.60}
+        row['quote'].update(odds=-120,extra='do not persist')
+        row['oppositeQuote']['odds']=110
+        saved=d.tick([group],lambda _: [row])[0]
+        comp=saved['games'][0]['comparison']
+        self.assertEqual(comp['bookKey'],'sample')
+        self.assertEqual(comp['homeOffer'],{
+            'selection':'Home','line':-3,'odds':-120,
+            'providerUpdatedAt':row['quote']['providerUpdatedAt']})
+        self.assertEqual(comp['awayOffer']['line'],3)
+        self.assertEqual(comp['awayOffer']['odds'],110)
+        self.assertEqual(comp['capturedAt'],row['quote']['capturedAt'])
+        self.assertEqual(comp['frozenAt'],row['frozenAt'])
+        self.assertEqual(comp['cutoff'],row['modelContext']['cutoff'])
+        self.assertEqual(comp['modelVersion'],'fixture')
+        self.assertEqual(comp['modelHomeOutcome'],row['model'])
+        self.assertAlmostEqual(comp['marketHomeCoverGivenNoPush'], (120/220)/(120/220+100/210))
+        row['quote']['odds']=-145
+        restart=DryScheduler(self.path,lambda:self.now)
+        self.assertEqual(restart.tick([group],lambda _: [row]),[])
+        self.assertEqual(restart.receipts(),[saved])
+
+    def test_shifted_pair_does_not_create_comparison_receipt(self):
+        self.now=self.tip-timedelta(minutes=72)
+        d=DryScheduler(self.path,lambda:self.now)
+        group=plan(self.rows[:1])[0]
+        row=self.load(group)[0]
+        row['quote']['line']=-3.5
+        row['oppositeQuote']['line']=3.5
+        game=d.tick([group],lambda _: [row])[0]['games'][0]
+        self.assertEqual(game['reason'],'forecast_spread_not_verified')
+        self.assertNotIn('comparison',game)
