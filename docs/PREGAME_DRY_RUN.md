@@ -11,3 +11,7 @@ This code runs against independent fixtures and frozen test inputs only. It cann
 - Before going on the clock: validate each league's independent schedule adapter, persistent host and single scheduler owner. Verify the next slate's time and data coverage; approve the exact scope and hard cap for any paid call separately.
 - A newly saved fixture forecast carries a comparison receipt: both original same-book prices and lines, capture and freeze times, cutoff, model version, home cover/push/loss probabilities, and the no-vig home market probability conditional on no push. A skipped or missed fixture has no comparison. Previous receipts are not rewritten.
 - Release checklist: publish only owner QA statuses from independent league receipts, compare the saved offers with final scores and the same-time market, and keep collection and picks separate.
+
+### NFL schedule source rehearsal
+
+Run `python -m backend.nfl_pregame_manifest saved-games.csv --season 2026 --week 15 > nfl-schedule.json` to convert a saved nflverse regular-season slate to the scheduler's fixture format. The schedule game ID survives a kickoff change and is not a sportsbook event ID. Invalid kickoff times and duplicate IDs fail closed; odds rows cannot add games to the slate. The tool has no network path. It does not prove the snapshot is current or complete, recognize cancellations removed by the publisher, or map provider IDs. Keep it fixture-only until source freshness, cancellation handling, and exact provider-to-schedule identity are separately verified.
