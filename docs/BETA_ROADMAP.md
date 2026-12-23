@@ -11,6 +11,11 @@ The MVP includes spread recommendations. The owner pilot and any invite-only res
 - Grade the frozen offers after finals; retain original lines, pushes and timestamps. Add run monitoring and a recovery checklist. Keep odds credentials server-side and apply usage caps.
 - Exit test: one bounded kickoff group, then one fully unattended NFL slate. Reconcile the schedule, receipts, grading and signed-in phone view. No unexplained misses or stale quotes displayed as live.
 
+**Dec 21 owner-pilot order.** Make the slate and pick record dependable before adding model inputs.
+1. **Engineering:** Verify the independent NFL schedule snapshot and provider-to-schedule crosswalk. Then rehearse claim, skip, and exact-offer grading through a restart on a persistent staging host. Missing odds cannot remove a scheduled game.
+2. **Design:** In signed-in Today, distinguish Awaiting window, Not run, and Skipped from an evaluated Pass. If the schedule cannot be verified, say so rather than showing an empty slate. Put the original price, capture time, and reason in the existing game detail.
+3. **Product:** Run a single capped private kickoff group only after approval. Reconcile its statuses and grades before requesting an unattended slate. These checks prove the workflow, not an edge. Keep NBA and college research and validation separate so neither can hide NFL results.
+
 ## 2. Run a small, free pre-MVP research preview
 
 - Start with 5–10 invited testers over two slates. NFL is first; NBA and men's college basketball enter as separately verified research feeds. Distinguish an older archive from current coverage. No picks required.
