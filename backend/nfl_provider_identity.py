@@ -78,3 +78,49 @@ def audit_identity(fixtures, quotes, observed_at):
                 item.pop('providerEventId')
     return {'observedAt':observed.isoformat(),'expectedGames':len(items),
             'malformedRows':malformed,'games':items}
+
+
+def audit_snapshot_history(fixtures, snapshots):
+    """Audit chronological saved snapshots without revising earlier decisions.
+
+    Exact associations are observations, not persistent aliases. Once either
+    side of an association has been observed with multiple identities, later
+    exact observations in that history are quarantined rather than remapped.
+    A skipped/missing snapshot cannot erase earlier evidence.
+    """
+    fixtures = list(fixtures)
+    provider_by_game = defaultdict(set)
+    game_by_provider = defaultdict(set)
+    previous = None
+    reports = []
+    for snapshot in snapshots:
+        observed = timestamp(snapshot.get('observedAt'))
+        if not observed or (previous is not None and observed <= previous):
+            raise ValueError('Require strictly increasing verified snapshot times')
+        previous = observed
+        quotes = snapshot.get('quotes')
+        if not isinstance(quotes, list):
+            raise ValueError('Require saved snapshot quote rows')
+        report = audit_identity(fixtures, quotes, observed.isoformat())
+        # Register all current exact observations before classifying any.
+        # Neither missing nor contradictory rows establish a new association.
+        for item in report['games']:
+            if item['state'] == 'exact_identity':
+                stable, provider = item['eventId'], item['providerEventId']
+                provider_by_game[stable].add(provider)
+                game_by_provider[provider].add(stable)
+        for item in report['games']:
+            if item['state'] != 'exact_identity':
+                continue
+            stable, provider = item['eventId'], item['providerEventId']
+            # Priority is provider reuse; multiple event identities are unsafe
+            # even if the current snapshot in isolation looks unambiguous.
+            if len(game_by_provider[provider]) > 1:
+                item['state'] = 'cross_snapshot_provider_reused'
+            elif len(provider_by_game[stable]) > 1:
+                item['state'] = 'cross_snapshot_provider_rekey'
+            else:
+                continue
+            item.pop('providerEventId')
+        reports.append(report)
+    return reports
