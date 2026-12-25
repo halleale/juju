@@ -12,7 +12,7 @@ python3 -m venv .venv
 RESEARCH_ALLOW_LOOPBACK_DEV=1 .venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
-The API serves cached snapshots; app requests never trigger provider calls. The web contract lives under `/api/slate`, `/api/games/{league}/{eventId}`, `/api/ask`, `/api/performance`, and `/api/ops`. The API is closed by default except for `/health` and login. Use per-user login (`JUJU_OWNER_PASSWORD` + `JUJU_AUTH_SECRET`), a trusted gateway header, or a server-side `JUJU_RESEARCH_SERVICE_TOKEN`. Never put the service token in web JavaScript or Expo. Leave `RESEARCH_ALLOW_LOOPBACK_DEV` unset outside direct localhost-only development.
+The API serves cached snapshots; app requests never trigger provider calls. The web contract lives under `/api/slate`, `/api/games/{league}/{eventId}`, `/api/ask`, `/api/feed`, `/api/learning`, `/api/bankroll`, `/api/performance`, and `/api/ops`. The API is closed by default except for `/health` and login. Use per-user login (`JUJU_OWNER_PASSWORD` + `JUJU_AUTH_SECRET`), a trusted gateway header, or a server-side `JUJU_RESEARCH_SERVICE_TOKEN`. Never put the service token in web JavaScript or Expo. Leave `RESEARCH_ALLOW_LOOPBACK_DEV` unset outside direct localhost-only development.
 
 Worker: `python -m backend.worker --db .data/research.sqlite --once`. Use `--collect --interval 300` on a hosted scheduler.
 

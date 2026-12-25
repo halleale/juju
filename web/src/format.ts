@@ -38,3 +38,13 @@ export function coverageCaption(status: string, at: string | null): string {
   if (status === 'stale') return `Saved scan is stale · ${formatKickoff(at)}`;
   return `Saved scan · ${formatKickoff(at)}`;
 }
+
+export function stanceCaption(label?: string, units?: number): string {
+  const stance = label || 'PASS';
+  return `Research ${stance} · unpublished · ${formatUnits(units)}`;
+}
+
+export function formatUnits(units?: number): string {
+  if (units == null) return 'sizing unavailable';
+  return `${units.toFixed(2)} suggested units`;
+}

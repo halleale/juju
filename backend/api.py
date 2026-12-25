@@ -11,14 +11,16 @@ from pydantic import BaseModel, Field
 from .analysis import analysis, holdouts
 from .ask import answer as ask_juju
 from .auth import COOKIE, hash_password, identify, issue_token, verify_password
+from .bankroll import load_settings, save_settings
 from .briefing import public_findings
+from .learning import learning_payload, promote, rollback
 from .nba_injuries import for_game as nba_injuries_for_game
 from .providers import quote_status, timestamp
-from .research_view import game as research_game
+from .research_view import feed_payload, game as research_game
 from .research_view import ops_health, performance_payload, slate as research_slate
 from .store import open_store, utcnow
 
-app = FastAPI(title='juju research', version='0.2.0')
+app = FastAPI(title='juju research', version='0.3.0')
 PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET')}
 
 
@@ -31,6 +33,24 @@ class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     league: Literal['nfl', 'nba', 'ncaab'] | None = None
     eventId: str | None = None
+
+
+class BankrollBody(BaseModel):
+    bankroll: float | None = Field(default=None, gt=0)
+    unitSize: float | None = Field(default=None, gt=0)
+    kellyFraction: float | None = Field(default=None, gt=0, le=1)
+    maxDailyUnits: float | None = Field(default=None, gt=0)
+    maxLeagueUnits: float | None = Field(default=None, gt=0)
+    maxBetUnits: float | None = Field(default=None, gt=0)
+
+
+class PromoteBody(BaseModel):
+    challengerVersion: str = Field(min_length=1, max_length=80)
+    confirm: bool = False
+
+
+class RollbackBody(BaseModel):
+    confirm: bool = False
 
 
 @app.middleware('http')
@@ -216,6 +236,42 @@ def api_performance():
 @app.get('/api/ops')
 def api_ops():
     return ops_health(store())
+
+
+@app.get('/api/feed')
+def api_feed():
+    return feed_payload(store())
+
+
+@app.get('/api/learning')
+def api_learning():
+    return learning_payload(store(), utcnow())
+
+
+@app.post('/api/learning/promote')
+def api_promote(body: PromoteBody):
+    result = promote(store(), body.challengerVersion, utcnow(), confirm=body.confirm)
+    status = 200 if result.get('ok') else 409
+    return JSONResponse(result, status)
+
+
+@app.post('/api/learning/rollback')
+def api_rollback(body: RollbackBody):
+    result = rollback(store(), utcnow(), confirm=body.confirm)
+    status = 200 if result.get('ok') else 409
+    return JSONResponse(result, status)
+
+
+@app.get('/api/bankroll')
+def api_bankroll():
+    db = store()
+    return {'settings': load_settings(db), 'recommendationsEnabled': False}
+
+
+@app.post('/api/bankroll')
+def api_bankroll_save(body: BankrollBody):
+    payload = {k: v for k, v in body.model_dump().items() if v is not None}
+    return {'settings': save_settings(store(), payload, utcnow()), 'recommendationsEnabled': False}
 
 
 _web_dist = os.getenv('JUJU_WEB_DIST', 'web/dist')

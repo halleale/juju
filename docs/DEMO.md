@@ -7,7 +7,7 @@ fictional sample fixtures used by earlier prototypes. Those fixtures are
 ## Default live path
 
 - Web app: `web/`
-- Research API: FastAPI `/api/slate`, `/api/games/...`, `/api/ask`, `/api/performance`
+- Research API: FastAPI `/api/slate`, `/api/games/...`, `/api/ask`, `/api/feed`, `/api/learning`, `/api/performance`
 - Worker: `python -m backend.worker`
 
 The live path reads append-only saved snapshots and frozen pregame decisions.
