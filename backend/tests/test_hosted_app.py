@@ -63,8 +63,21 @@ class HostedAppTests(TestCase):
             self.assertEqual(client.get('/api/feed').status_code, 200)
             self.assertEqual(client.get('/api/performance').status_code, 200)
 
-    def test_published_runtime_requires_postgres(self):
-        with patch.dict('os.environ', {'CURSOR_APP_ID': 'app_test', 'RESEARCH_DB_PATH': self.path}, clear=True):
-            from backend.store import open_store
-            with self.assertRaises(RuntimeError):
-                open_store()
+    def test_published_root_renders_without_a_viewer_or_database_url(self):
+        env = {
+            'CURSOR_APP_ID': 'app_test',
+            'RESEARCH_DB_PATH': self.path,
+            'JUJU_WEB_DIST': str(self.dist),
+            'JUJU_HOSTED_WORKER': '0',
+        }
+        with patch.dict('os.environ', env, clear=True):
+            from backend.api import app
+            client = TestClient(app)
+            home = client.get('/')
+            self.assertEqual(home.status_code, 200)
+            self.assertIn('Juju', home.text)
+            status = client.get('/api/auth/status')
+            self.assertEqual(status.status_code, 200)
+            self.assertTrue(status.json()['hostedSignIn'])
+            denied = client.get('/api/slate')
+            self.assertEqual(denied.status_code, 401)

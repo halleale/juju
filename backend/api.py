@@ -9,28 +9,32 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from .analysis import analysis, holdouts
-from .ask import answer as ask_juju
-from .auth import COOKIE, hash_password, identify, issue_token, verify_password
-from .bankroll import load_settings, save_settings
-from .briefing import public_findings
-from .learning import learning_payload, promote, rollback
-from .nba_injuries import for_game as nba_injuries_for_game
-from .providers import quote_status, timestamp
-from .hosted import boot_store, start_hosted_worker, stop_hosted_worker
-from .research_view import feed_payload, game as research_game
-from .research_view import ops_health, performance_payload, slate as research_slate
-from .store import utcnow
+from backend.analysis import analysis, holdouts
+from backend.ask import answer as ask_juju
+from backend.auth import COOKIE, hash_password, identify, issue_token, verify_password
+from backend.bankroll import load_settings, save_settings
+from backend.briefing import public_findings
+from backend.learning import learning_payload, promote, rollback
+from backend.nba_injuries import for_game as nba_injuries_for_game
+from backend.providers import quote_status, timestamp
+from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
+from backend.research_view import feed_payload, game as research_game
+from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.store import utcnow
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 
 
 @asynccontextmanager
 async def lifespan(_app):
+    import traceback
     from .sample_data import sample_data_enabled
-    if sample_data_enabled():
-        boot_store()
-    start_hosted_worker()
+    try:
+        if sample_data_enabled():
+            boot_store()
+        start_hosted_worker()
+    except Exception:
+        traceback.print_exc()
     yield
     stop_hosted_worker()
 
@@ -69,7 +73,10 @@ class RollbackBody(BaseModel):
 
 
 def web_dist():
-    return Path(os.getenv('JUJU_WEB_DIST', 'web/dist'))
+    configured = os.getenv('JUJU_WEB_DIST', '').strip()
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[1] / 'web' / 'dist'
 
 
 def is_public_ui(path, method):
@@ -111,7 +118,10 @@ app.add_middleware(CORSMiddleware,
 
 
 def store():
-    return boot_store()
+    try:
+        return boot_store()
+    except Exception as exc:
+        raise RuntimeError('Research store is unavailable.') from exc
 
 
 def _ensure_owner(db):
@@ -120,6 +130,14 @@ def _ensure_owner(db):
     if password and not db.user(username):
         db.upsert_user(username, hash_password(password), utcnow())
     return username
+
+
+@app.exception_handler(RuntimeError)
+async def runtime_error(_request: Request, exc: RuntimeError):
+    if str(exc) == 'Research store is unavailable.':
+        return JSONResponse({'detail': 'Research store is unavailable.'}, 503,
+                            headers={'Cache-Control': 'no-store'})
+    raise exc
 
 
 @app.get('/health')

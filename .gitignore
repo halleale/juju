@@ -43,6 +43,7 @@ __pycache__/
 # web app
 web/node_modules/
 web/dist/
+public/
 
 # typescript
 *.tsbuildinfo

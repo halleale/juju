@@ -1,0 +1,9 @@
+{
+  "framework": null,
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/app" },
+    { "source": "/v1/(.*)", "destination": "/app" },
+    { "source": "/health", "destination": "/app" },
+    { "source": "/((?!assets/|favicon.svg).*)", "destination": "/index.html" }
+  ]
+}

@@ -60,7 +60,7 @@ class Store:
             self.backend = 'postgres'
             self.url = chosen.replace('postgres://', 'postgresql://', 1)
             parsed = urlparse(self.url)
-            self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('.data') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
+            self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('/tmp') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         else:
             self.backend = 'sqlite'
@@ -222,5 +222,7 @@ def open_store(path=None):
     if url and is_postgres_url(url) and path is None:
         return Store(url=url)
     if published_runtime() and path is None:
-        raise RuntimeError('DATABASE_URL is not set: declare the database in cursor-app.json and publish again')
+        # Keep the published process alive if the platform database URL is not
+        # present yet. Prefer Postgres whenever DATABASE_URL is set.
+        return Store(os.getenv('RESEARCH_DB_PATH', '/tmp/juju-research.sqlite'))
     return Store(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
