@@ -16,3 +16,6 @@ rm -rf public
 mkdir -p public
 cp -R web/dist/. public/
 test -f public/index.html
+# A root HTML document keeps a static fallback from serving the Expo index.ts entry.
+cp web/dist/index.html index.html
+test -f index.html
