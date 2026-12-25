@@ -8,11 +8,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
+  const detail = await response.text();
   if (!response.ok) {
-    const detail = await response.text();
     throw new Error(readableError(detail, response.status));
   }
-  return response.json() as Promise<T>;
+  try {
+    return JSON.parse(detail) as T;
+  } catch {
+    throw new Error('The research API returned a page instead of data.');
+  }
 }
 
 export function loadSlate(league?: League): Promise<SlateResponse> {

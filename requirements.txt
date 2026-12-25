@@ -10,6 +10,7 @@ psycopg[binary]==3.2.13
 pydantic==2.14.1
 pydantic_core==2.50.1
 PyJWT==2.10.1
+cryptography==44.0.3
 starlette==1.7.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0

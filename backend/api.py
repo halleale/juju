@@ -76,7 +76,11 @@ def web_dist():
     configured = os.getenv('JUJU_WEB_DIST', '').strip()
     if configured:
         return Path(configured)
-    return Path(__file__).resolve().parents[1] / 'web' / 'dist'
+    root = Path(__file__).resolve().parents[1]
+    for candidate in (root / 'web' / 'dist', root / 'public'):
+        if (candidate / 'index.html').is_file():
+            return candidate
+    return root / 'web' / 'dist'
 
 
 def is_public_ui(path, method):
