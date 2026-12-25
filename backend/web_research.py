@@ -132,6 +132,8 @@ def call_openai(game, transport=None):
     key = llm_api_key()
     if not key:
         return unavailable('openai_key_unset')
+    if transport is None:
+        return unavailable('paid_research_held_pending_budget_reconciliation')
     models = [research_model()]
     for model in FALLBACK_MODELS:
         if model not in models:
@@ -162,17 +164,7 @@ def call_openai(game, transport=None):
 
 
 def _post(body, key):
-    request = Request(
-        'https://api.openai.com/v1/responses',
-        data=body,
-        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
-        method='POST',
-    )
-    with urlopen(request, timeout=20) as response:
-        payload = json.loads(response.read().decode())
-    if not isinstance(payload, dict):
-        raise ValueError('Unexpected research response.')
-    return payload
+    raise ValueError('Paid research is held pending budget reconciliation.')
 
 
 def cached_research(db, league, event_id):

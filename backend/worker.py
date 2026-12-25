@@ -21,6 +21,20 @@ LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
 def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
+    from .providers import request
+    from .collection_control import worker_cycle
+    if collect and client.transport is request:
+        try:
+            with worker_cycle(client.store):
+                return _cycle(client, collect, college_official_notes, research, include_context)
+        except BudgetExceeded as exc:
+            now = client.clock()
+            return {'status': 'held', 'reason': str(exc), 'finishedAt': now.isoformat(),
+                    'recommendationsEnabled': False}
+    return _cycle(client, collect, college_official_notes, research, include_context)
+
+
+def _cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
     started = client.clock()
     receipt = {
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',

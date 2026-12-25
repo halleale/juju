@@ -22,6 +22,7 @@ from .picks import build_pick
 from .web_research import cached_research, research_configured
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
+from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
 
 ET = ZoneInfo('America/New_York')
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -69,10 +70,10 @@ def compose_decision(db, row, now, slate_rows=None):
         home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
     latest = db.latest('odds', f'{league}:spreads')
     quotes = [q for q in ((latest or {}).get('data') or {}).get('quotes') or [] if q.get('eventId') == row['eventId']]
-    composed['sharpFair'] = sharp_fair_value(quotes, home=row['home'], away=row['away'], market='Spread')
+    composed['sharpFair'] = sharp_fair_value(quotes, home=row['home'], away=row['away'], market='Spread', now=now, event_id=row['eventId'])
     total_quotes = [q for q in ((db.latest('odds', f'{league}:totals') or {}).get('data') or {}).get('quotes') or []
                     if q.get('eventId') == row['eventId']]
-    composed['sharpTotal'] = sharp_fair_value(total_quotes, home=row['home'], away=row['away'], market='Total')
+    composed['sharpTotal'] = sharp_fair_value(total_quotes, home=row['home'], away=row['away'], market='Total', now=now, event_id=row['eventId'])
     research = cached_research(db, league, row['eventId']) or {
         'state': 'unavailable',
         'reason': 'not_researched' if research_configured() else 'openai_key_unset',
@@ -111,10 +112,13 @@ def slate(db, league=None, now=None):
             raw = [row for row in raw if not row.get('sample')]
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
-        today = [row for row in visible if _is_today(row, now)]
+        provider_rows = provider_schedule(db, name, now, native_rows=visible)
+        schedule_rows = upcoming_schedule(db, name, now, native_rows=visible + provider_rows)
+        all_games = sorted(visible + provider_rows + schedule_rows, key=lambda row: (row['kickoff'], row['eventId']))
         groups[name] = {
             'league': name, 'title': TITLES[name],
-            'games': today or visible,
+            'games': all_games,
+            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows),
             'coverage': coverage_receipt(snap, visible, now, False),
             'upcoming': upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
@@ -127,7 +131,7 @@ def slate(db, league=None, now=None):
         'leagues': groups,
         'message': ('Sample offline research is shown because live odds are not configured. These rows are not real offers.'
                     if sample_visible else
-                    'Cover reads combine Pinnacle fair value, the best US price, and live web research. They are research verdicts, not a validated betting model.'),
+                    'Verified fixtures appear even when odds are missing. Market comparisons and saved research are separate from validated forecasts.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
         'oddsQuota': _odds_quota(db, now),
         'oddsConfigured': bool(os.getenv('ODDS_API_KEY', '').strip()),
@@ -138,9 +142,6 @@ def slate(db, league=None, now=None):
 
 def _web_research_status(db):
     configured = research_configured()
-    if not configured:
-        return {'configured': False, 'state': 'unavailable', 'reason': 'openai_key_unset',
-                'detail': 'Live web research is unavailable because no OpenAI key is configured.'}
     latest = None
     for league in LEAGUES:
         for row in saved_upcoming(db, league, utcnow()):
@@ -148,11 +149,11 @@ def _web_research_status(db):
             if saved and (latest is None or (saved.get('researchedAt') or '') > (latest.get('researchedAt') or '')):
                 latest = saved
     if not latest:
-        return {'configured': True, 'state': 'ready',
-                'detail': 'Ready — click Refresh to run live web research.'}
+        return {'configured': configured, 'state': 'unavailable', 'reason': 'paid_research_held',
+                'detail': 'No saved web research yet. Collection runs separately from the app.'}
     if latest.get('state') == 'live':
-        return {'configured': True, 'state': 'live', 'detail': 'Live web research is saved.'}
-    return {'configured': True, 'state': 'unavailable', 'reason': latest.get('reason') or 'research_failed',
+        return {'configured': configured, 'state': 'live', 'detail': 'Saved web research is available.'}
+    return {'configured': configured, 'state': 'unavailable', 'reason': latest.get('reason') or 'research_failed',
             'detail': 'Live web research failed on the last run.'}
 
 
@@ -199,7 +200,7 @@ def game(db, league, event_id, now=None):
             if live_snapshot_present(db) and item['data'].get('sample'):
                 continue
             return compose_decision(db, item['data'], now)
-    return None
+    return next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None) or schedule_game(db, league, event_id, now)
 
 
 def ops_health(db, now=None):
@@ -265,9 +266,10 @@ def feed_payload(db, now=None):
 
 
 def _featured_offer(offers, home):
-    home_offers = [o for o in offers if o.get('selection') == home]
-    pool = home_offers or offers
-    return pool[0] if pool else None
+    home_offers = [o for o in offers if o.get('selection') == home and o.get('bookKey') == 'draftkings']
+    if not home_offers:
+        home_offers = [o for o in offers if o.get('selection') == home and o.get('bookKey') == 'fanduel']
+    return home_offers[0] if len(home_offers) == 1 else None
 
 
 def _research_status(row):

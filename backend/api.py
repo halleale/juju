@@ -41,7 +41,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
-PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
+PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
                 ('/api/cron/cycle', 'GET')}
 
 
@@ -92,7 +92,7 @@ def is_public_ui(path, method):
         return True
     if path.startswith('/assets/'):
         return True
-    return not path.startswith(API_PREFIXES) and path not in {'/health'}
+    return not path.startswith(API_PREFIXES) and path not in {'/health', '/ready'}
 
 
 @app.middleware('http')
@@ -151,18 +151,33 @@ def health():
     return {'status': 'ok', 'recommendationsEnabled': False}
 
 
+@app.get('/ready')
+def ready():
+    # Health is process liveness; readiness also verifies the configured durable
+    # store. Never contact providers or initialize sample data here.
+    from .store import open_store
+    try:
+        db = open_store()
+        with db.connect() as conn:
+            if conn.execute('SELECT 1').fetchone()[0] != 1:
+                raise RuntimeError('database unavailable')
+    except Exception:
+        return JSONResponse({'status': 'unavailable'}, 503, headers={'Cache-Control': 'no-store'})
+    return {'status': 'ready'}
+
+
 @app.get('/api/auth/status')
 def auth_status(request: Request):
     from .cursor_identity import published_app
     hosted = published_app()
-    identify(request)
+    mode, subject = identify(request)
     identity = getattr(request.state, 'cursor_identity', None) or {}
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
     return {'loginEnabled': password_login and not hosted,
-            'loopbackDev': os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
+            'loopbackDev': os.getenv('JUJU_AUTH_MODE') != 'local' and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
             'gatewayEnabled': gateway_enabled(),
             'hostedSignIn': hosted,
-            'viewerName': identity.get('name') if identity.get('verified') else None,
+            'viewerName': subject if mode == 'user' else identity.get('name') if identity.get('verified') else None,
             'viewerSimulated': bool(identity.get('simulated'))}
 
 
@@ -365,8 +380,8 @@ def api_cron_cycle(request: Request):
     from .providers import Providers
     from .worker import cycle
     db = boot_store()
-    collect = bool(os.getenv('ODDS_API_KEY', '').strip())
-    receipt = cycle(Providers(db), collect=collect)
+    # Cron endpoint retained for compatibility, never starts collection.
+    receipt = {'status': 'held', 'reason': 'standalone_worker_owns_collection'}
     return {'ok': receipt.get('status') == 'ok', 'receipt': receipt, 'recommendationsEnabled': False}
 
 
@@ -379,42 +394,21 @@ def api_refresh(request: Request, stage: str | None = None):
     stage = stage or request.query_params.get('stage') or 'all'
     if stage not in {'all', 'odds', 'research'}:
         return JSONResponse({'detail': 'Unknown refresh stage.'}, 400)
-    marker = f'refresh-{stage}'
-    last = db.latest('manual-refresh', marker)
-    now = utcnow()
-    if last and (now - timestamp(last['ingestedAt'])).total_seconds() < 60:
-        return JSONResponse({
-            'detail': 'Refresh is limited to once a minute.',
-            'oddsQuota': research_slate(db).get('oddsQuota'),
-        }, 429)
-    db.save('manual-refresh', marker, {'status': 'started', 'stage': stage}, now)
-    if stage != 'research' and not os.getenv('ODDS_API_KEY', '').strip():
-        slate = research_slate(db)
-        return {'ok': False, 'reason': 'odds_key_unset', 'stage': stage, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
-                'recommendationsEnabled': False}
-    receipt = {'status': 'ok'}
-    try:
-        if stage in {'all', 'odds'}:
-            receipt = cycle(Providers(db), collect=True, research=False, include_context=stage == 'all')
-        if stage in {'all', 'research'}:
-            research_receipt = cycle(Providers(db), collect=False, research=True, include_context=False)
-            receipt = research_receipt if stage == 'research' else {**receipt, 'researchStatus': research_receipt.get('status')}
-    except (ProviderError, BudgetExceeded) as exc:
-        return JSONResponse({'detail': str(exc)}, 503)
     slate = research_slate(db)
-    return {'ok': receipt.get('status') == 'ok', 'stage': stage, 'receipt': {'status': receipt.get('status'),
-            'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
-            'webResearch': slate.get('webResearch'), 'recommendationsEnabled': False}
+    return {'ok': False, 'reason': 'standalone_worker_owns_collection', 'stage': stage,
+            'slate': slate, 'oddsQuota': slate.get('oddsQuota'), 'webResearch': slate.get('webResearch'),
+            'recommendationsEnabled': False}
 
 
 @app.get('/api/session')
 def api_session(request: Request):
+    from .cursor_identity import published_app
     auth = getattr(request.state, 'auth', {}) or {}
     identity = getattr(request.state, 'cursor_identity', {}) or {}
     return {
         'mode': auth.get('mode'),
         'name': identity.get('name') or auth.get('subject'),
-        'hostedSignIn': bool(os.getenv('CURSOR_APP_ID', '').strip()),
+        'hostedSignIn': published_app(),
         'simulated': bool(identity.get('simulated')),
         'recommendationsEnabled': False,
     }
@@ -487,6 +481,6 @@ def spa_asset(asset_path: str):
 
 @app.api_route('/{full_path:path}', methods=['GET', 'HEAD'])
 def spa(full_path: str):
-    if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'docs', 'redoc', 'openapi.json'}:
+    if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'ready', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
     return html_index()

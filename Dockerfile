@@ -16,6 +16,9 @@ COPY scripts /app/scripts
 COPY --from=web /web/dist /app/web/dist
 ENV RESEARCH_DB_PATH=/data/research.sqlite
 ENV JUJU_WEB_DIST=/app/web/dist
-ENV JUJU_HOSTED_WORKER=1
+ENV JUJU_HOSTED_WORKER=0
+ENV JUJU_LIVE_COLLECTION=0
+RUN groupadd --system juju && useradd --system --gid juju --home-dir /data juju && mkdir -p /data && chown juju:juju /data
+USER juju
 EXPOSE 8000
 CMD ["bash", "scripts/start-hosted.sh"]

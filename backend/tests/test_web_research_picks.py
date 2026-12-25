@@ -80,13 +80,15 @@ class ResearchAndPickTests(TestCase):
                     'sources': ['https://example.com/note'], 'marketCheck': {'pricedIn': False, 'detail': 'Not priced in.'}}
         pick = build_pick(row, sharp(), research, {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,
                                                    'maxDailyUnits': 5, 'maxLeagueUnits': 3, 'maxBetUnits': 1.5})
-        self.assertEqual(pick['tier'], 'PLAY')
-        self.assertGreater(pick['units'], 0)
+        self.assertEqual(pick['tier'], 'NOT_EVALUATED')
+        self.assertEqual(pick['units'], 0)
+        self.assertIsNone(pick['fairProbability'])
+        self.assertIsNone(pick['edge'])
         self.assertIn('https://example.com/note', pick['sources'])
         passed = build_pick(row, sharp(), {**research, 'marketCheck': {'pricedIn': True, 'detail': 'Already moved.'}},
                             {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,
                              'maxDailyUnits': 5, 'maxLeagueUnits': 3, 'maxBetUnits': 1.5})
-        self.assertEqual(passed['tier'], 'PASS')
+        self.assertEqual(passed['tier'], 'NOT_EVALUATED')
         self.assertEqual(passed['units'], 0)
 
     def test_research_refresh_skips_games_outside_the_window(self):

@@ -10,15 +10,10 @@ fi
 
 export JUJU_WEB_DIST="${JUJU_WEB_DIST:-web/dist}"
 export PORT="${PORT:-8000}"
-export JUJU_HOSTED_WORKER="${JUJU_HOSTED_WORKER:-1}"
+export JUJU_HOSTED_WORKER="${JUJU_HOSTED_WORKER:-0}"
 
-if [[ -z "${ODDS_API_KEY:-}" && "${JUJU_SAMPLE_DATA:-}" != "0" ]]; then
-  export JUJU_SAMPLE_DATA=1
-fi
-
-if [[ -z "${CURSOR_APP_ID:-}" ]]; then
-  export RESEARCH_ALLOW_LOOPBACK_DEV="${RESEARCH_ALLOW_LOOPBACK_DEV:-1}"
-fi
+export JUJU_SAMPLE_DATA="${JUJU_SAMPLE_DATA:-0}"
+export RESEARCH_ALLOW_LOOPBACK_DEV="${RESEARCH_ALLOW_LOOPBACK_DEV:-0}"
 
 PYTHON="${ROOT}/.venv/bin/python"
 if [[ ! -x "$PYTHON" ]]; then

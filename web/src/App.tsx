@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
+  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
   promoteChallenger, rollbackChampion, saveBankroll,
 } from './api';
 import {
@@ -70,13 +70,15 @@ function LoginBox() {
       setViewer(status.viewerName || '');
     }).catch(() => setEnabled(false));
   }, []);
-  if (hosted) return <p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>;
+  if (viewer) return <p className="session">{`Signed in as ${viewer}`}</p>;
+  if (hosted) return <p className="session">Private session</p>;
   if (!enabled) return <p className="session">Local research session</p>;
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     try {
       await login(username, password);
-      setMessage('Signed in');
+      setPassword('');
+      window.location.reload();
     } catch {
       setMessage('Sign-in failed');
     }
@@ -91,7 +93,9 @@ function LoginBox() {
   );
 }
 
-function VerdictBadge({ game }: { game: Pick<Game, 'verdictLabel' | 'researchStance' | 'shadowLeanStatus' | 'pick'> }) {
+function VerdictBadge({ game }: { game: Pick<Game, 'verdictLabel' | 'researchStance' | 'shadowLeanStatus' | 'pick' | 'scheduleOnly'> }) {
+  if (game.scheduleOnly) return <span className="badge pass">Scheduled</span>;
+  if (game.pick?.tier === 'NOT_EVALUATED') return <span className="badge pass">Research only</span>;
   const kind = game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN' || game.pick?.tier === 'PASS'
     ? game.pick.tier
     : verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus);
@@ -103,57 +107,72 @@ function LeaguePill({ league }: { league?: string }) {
   return <span className="pill league">{leagueShort(league)}</span>;
 }
 
+function easternDate(value: string) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
+  const get = (key: string) => parts.find((part) => part.type === key)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 function SlatePage() {
   const [params, setParams] = useSearchParams();
   const league = (params.get('league') as League | null) || undefined;
   const playsOnly = params.get('view') === 'plays';
+  const selectedDate = params.get('date');
   const [data, setData] = useState<SlateResponse | null>(null);
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState('');
-  const bootstrapped = useRef(false);
   useEffect(() => {
+    let active = true;
     setError('');
-    loadSlate(league).then((slate) => {
-      setData(slate);
-      if (!bootstrapped.current && slate.oddsConfigured && !slate.liveSnapshots) {
-        bootstrapped.current = true;
-        void onRefresh();
+    const load = () => loadSlate(league).then((slate) => {
+      if (active) {
+        setData(slate);
+        setError('');
       }
-    }).catch((err: Error) => setError(err.message));
+    }).catch((err: Error) => {
+      if (active) setError(err.message);
+    });
+    void load();
+    // Refresh the saved read model only. External collection belongs to the worker.
+    const timer = window.setInterval(load, 60_000);
+    return () => { active = false; window.clearInterval(timer); };
   }, [league]);
   async function onRefresh() {
     setRefreshing(true);
-    setRefreshNote('Pulling live odds...');
+    setRefreshNote('');
     try {
-      const odds = await refreshLiveOdds('odds');
-      const afterOdds = await loadSlate(league);
-      setData(afterOdds);
-      if (!odds.ok && odds.reason === 'odds_key_unset') {
-        setRefreshNote('Live odds are unavailable until a server key is configured.');
-        return;
-      }
-      setRefreshNote('Running live web research...');
-      await refreshLiveOdds('research');
-      const afterResearch = await loadSlate(league);
-      setData(afterResearch);
-      setRefreshNote('Live odds and research refreshed.');
+      setData(await loadSlate(league));
+      setError('');
+      setRefreshNote('Showing the latest saved slate.');
     } catch (err) {
       setRefreshNote(err instanceof Error ? err.message : 'Refresh failed.');
     } finally {
       setRefreshing(false);
     }
   }
+  const dateCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of Object.values(data?.leagues || {})) {
+      for (const game of group.games) {
+        const date = easternDate(game.kickoff);
+        counts.set(date, (counts.get(date) || 0) + 1);
+      }
+    }
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [data]);
+  const activeDate = selectedDate && dateCounts.some(([date]) => date === selectedDate)
+    ? selectedDate : dateCounts[0]?.[0];
   const groups = useMemo(() => {
     if (!data) return [];
     return Object.values(data.leagues).map((group) => ({
       ...group,
-      games: playsOnly
-        ? group.games.filter((game) => verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus) !== 'PASS')
-        : group.games,
+      games: group.games.filter((game) =>
+        (!activeDate || easternDate(game.kickoff) === activeDate) &&
+        (!playsOnly || (!game.scheduleOnly && (game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN')))),
     }));
-  }, [data, playsOnly]);
-  function setFilter(next: { league?: string; view?: string }) {
+  }, [data, playsOnly, activeDate]);
+  function setFilter(next: { league?: string; view?: string; date?: string }) {
     const merged = new URLSearchParams(params);
     if (next.league !== undefined) {
       if (next.league === 'all') merged.delete('league');
@@ -163,18 +182,17 @@ function SlatePage() {
       if (next.view === 'all') merged.delete('view');
       else merged.set('view', next.view);
     }
+    if (next.date !== undefined) merged.set('date', next.date);
     setParams(merged);
   }
   return (
     <section>
-      <h2 className="page-title">Today's slate</h2>
+      <h2 className="page-title">Upcoming games</h2>
       <p className="page-copy">Scan the matchup, the best saved price, and the cover read in one glance.</p>
       <div className="refresh-bar">
-        <button type="button" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Live Odds & Research'}</button>
+        <button type="button" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh slate'}</button>
         <p className="meta">
           {data?.oddsQuota?.lastUpdatedAt ? `Last updated ${formatKickoff(data.oddsQuota.lastUpdatedAt)}` : 'No live odds snapshot yet.'}
-          {data?.oddsQuota?.creditsRemaining != null ? ` · ${data.oddsQuota.creditsRemaining} Odds API credits remaining` : ''}
-          {data?.oddsQuota ? ` · ${data.oddsQuota.dailyReservedCredits}/${data.oddsQuota.dailyLimit} today` : ''}
         </p>
       </div>
       {refreshNote && <p className="muted">{refreshNote}</p>}
@@ -189,15 +207,20 @@ function SlatePage() {
           Plays
         </button>
       </div>
+      {dateCounts.length > 0 && <div className="filters" aria-label="Game dates">
+        {dateCounts.map(([date, count]) => <button key={date} className={`chip ${date === activeDate ? 'active' : ''}`} onClick={() => setFilter({ date })}>
+          {new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))} · {count}
+        </button>)}
+      </div>}
       {error && <p className="bad">{error}</p>}
       {!data && !error && <p className="muted">Loading frozen research…</p>}
       {data && <div className={`notice ${data.demoFixtures ? 'warn' : ''}`}>{data.message}</div>}
-      {data && <p className="meta">{data.webResearch?.detail || (data.webResearch?.state === 'ready' ? 'Ready — click Refresh to run live web research.' : data.webResearch?.state === 'live' ? 'Live web research is saved.' : 'Live web research is unavailable.')}</p>}
+      {data && <p className="meta">{data.webResearch?.detail || (data.webResearch?.state === 'ready' ? 'Research will appear after the next scheduled update.' : data.webResearch?.state === 'live' ? 'Live web research is saved.' : 'Live web research is unavailable.')}</p>}
       {data && (
         <section className="panel">
-          <h3>Top plays</h3>
+          <h3>Validated picks</h3>
           {Object.values(data.leagues).flatMap((group) => group.games).filter((game) => game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN').length === 0
-            ? <p className="empty">No cover play or lean is stored. Missing research is not a pick.</p>
+            ? <p className="empty">No validated picks for this slate yet.</p>
             : Object.values(data.leagues).flatMap((group) => group.games).filter((game) => game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN').map((game) => (
               <p key={game.decisionKey}><Link to={`/games/${game.league}/${game.eventId}`}>{game.pick?.label}</Link> · {game.away} at {game.home}</p>
             ))}
@@ -210,7 +233,7 @@ function SlatePage() {
             <h2>{group.title}</h2>
             <p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p>
           </div>
-          {group.games.length === 0 && <p className="empty">{playsOnly ? 'No unpublished plays or leans on this filter.' : 'No frozen upcoming decisions. Missing coverage is not a pass.'}</p>}
+          {group.games.length === 0 && <p className="empty">{playsOnly ? 'No unpublished plays or leans on this filter.' : 'No verified games for this date yet.'}</p>}
           <div className="cards">
             {group.games.map((game) => <GameCard key={game.decisionKey} game={game} />)}
           </div>
@@ -231,14 +254,15 @@ function GameCard({ game }: { game: Game }) {
         </div>
         <VerdictBadge game={game} />
       </div>
+      {game.scheduleOnly ? <p className="meta">Odds and analysis not available yet.</p> : <>
       <div className="card-line">
         <p className="selection">{offer?.selection || 'Saved side'} {formatLine(offer?.line)}</p>
         <p className="quote">{formatOdds(offer?.odds)}</p>
       </div>
       <p className="meta">{offer?.bookKey || 'book unlisted'} · {formatUnits(game.sizing?.units)}</p>
-      {game.sharpFair?.state === 'observed' && <p className="meta">Pinnacle fair {game.sharpFair.fairHomeLine ?? 'n/a'} · no-vig {Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%</p>}
-      {game.pick && <p className="meta">{game.pick.bookKey || 'book unlisted'} {formatLine(game.pick.line)} ({formatOdds(game.pick.odds)}) · edge {game.pick.edge == null ? 'n/a' : `${Math.round(game.pick.edge * 1000) / 10}%`}</p>}
-      <p className="thesis-line">{thesisHeadline([game.pick?.why, game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p>
+      {game.sharpFair?.state === 'observed' && <p className="meta">Pinnacle market price {game.sharpFair.fairHomeLine ?? 'n/a'} · market-implied {Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%</p>}
+      {game.pick && game.pick.tier !== 'NOT_EVALUATED' && <p className="meta">{game.pick.bookKey || 'book unlisted'} {formatLine(game.pick.line)} ({formatOdds(game.pick.odds)}) · research only</p>}
+      <p className="thesis-line">{thesisHeadline([game.pick?.why, game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p></>}
     </Link>
   );
 }
@@ -254,6 +278,17 @@ function GamePage() {
   }, [league, eventId]);
   if (error) return <p className="bad">{error}</p>;
   if (!game) return <p className="muted">Loading briefing…</p>;
+  if (game.scheduleOnly) return <article>
+    <Link className="back" to="/">← Upcoming games</Link>
+    <section className="hero">
+      <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
+      <h1>{game.away} <span className="at">at</span> {game.home}</h1>
+      <VerdictBadge game={game} />
+      <p>{game.scheduleSource ? 'Fixture listed by the market data provider.' : 'Schedule verified.'} Current odds and analysis are not available yet.</p>
+      <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
+      {game.sourceUrl && <Sources urls={[game.sourceUrl]} />}
+    </section>
+  </article>;
   const reasoning = game.reasoning;
   const thesis = game.thesis;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
@@ -271,9 +306,9 @@ function GamePage() {
         <div className="hero-metrics">
           <div className="metric"><span>Best saved price</span><strong>{offer?.selection || 'Side'} {formatLine(offer?.line)} ({formatOdds(offer?.odds)})</strong></div>
           <div className="metric"><span>Book</span><strong>{offer?.bookKey || 'unlisted'}</strong></div>
-          <div className="metric"><span>Pinnacle fair</span><strong>{game.sharpFair?.state === 'observed' ? `${game.sharpFair.fairHomeLine ?? 'n/a'} · ${Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%` : 'Unavailable'}</strong></div>
+          <div className="metric"><span>Pinnacle market price</span><strong>{game.sharpFair?.state === 'observed' ? `${game.sharpFair.fairHomeLine ?? 'n/a'} · ${Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%` : 'Unavailable'}</strong></div>
           <div className="metric"><span>Suggested size</span><strong>{game.sizing?.units == null ? '—' : `${game.sizing.units.toFixed(2)} units`}</strong></div>
-          <div className="metric"><span>Confidence</span><strong>{game.researchStatus.replace('_', ' ')}</strong></div>
+          <div className="metric"><span>Model confidence</span><strong>Not validated</strong></div>
         </div>
         <p className="muted">Saved {formatKickoff(game.savedAt)}. Shadow lean: {game.shadowLeanStatus || 'not_evaluated'} · unpublished.</p>
       </section>

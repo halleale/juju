@@ -83,6 +83,8 @@ export type Game = {
   home: string;
   away: string;
   kickoff: string;
+  scheduleOnly?: boolean;
+  scheduleSource?: string;
   savedAt: string;
   sourceUrl?: string;
   verdictLabel: string;
@@ -124,7 +126,7 @@ export type Game = {
     marketCheck?: { pricedIn?: boolean | null; detail?: string };
   };
   pick?: {
-    tier: 'PLAY' | 'LEAN' | 'PASS';
+    tier: 'PLAY' | 'LEAN' | 'PASS' | 'NOT_EVALUATED';
     label: string;
     selection?: string;
     line?: number | null;
@@ -148,6 +150,7 @@ export type SlateResponse = {
     league: League;
     title: string;
     games: Game[];
+    scheduleOnlyCount?: number;
     coverage: {
       marketSnapshotStatus: string;
       marketSnapshotAt: string | null;

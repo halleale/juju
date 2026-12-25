@@ -57,7 +57,13 @@ def gateway_secret():
     return os.getenv('JUJU_GATEWAY_SECRET', '').strip()
 
 
+def local_auth_mode():
+    return os.getenv('JUJU_AUTH_MODE', '').strip().lower() == 'local'
+
+
 def gateway_enabled():
+    if local_auth_mode():
+        return False
     return os.getenv('JUJU_TRUSTED_GATEWAY') == '1' and len(gateway_secret()) >= 32
 
 
@@ -77,6 +83,8 @@ def gateway_user(request):
 
 
 def loopback_dev(request):
+    if local_auth_mode():
+        return False
     token = os.getenv('JUJU_RESEARCH_SERVICE_TOKEN', '')
     return (not token and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1'
             and request.client and request.client.host in {'127.0.0.1', '::1'}
@@ -90,6 +98,8 @@ def bearer(request):
 
 
 def cursor_viewer(request):
+    if local_auth_mode():
+        return None
     from .cursor_identity import identity_headers_present, published_app, read_cursor_identity
     if not published_app() and not identity_headers_present(request):
         return None

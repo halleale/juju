@@ -22,6 +22,8 @@ _JWKS_CACHE = {}
 
 
 def published_app():
+    if os.getenv('JUJU_AUTH_MODE', '').strip().lower() == 'local':
+        return False
     return bool(os.getenv('CURSOR_APP_ID', '').strip())
 
 

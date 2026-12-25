@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SQLITE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -18,6 +18,11 @@ CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -30,6 +35,11 @@ CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -83,6 +93,8 @@ class Store:
         with self.connect() as db:
             script = POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA
             if self.backend == 'postgres':
+                # Web and worker may start together; serialize schema DDL + version registration.
+                db.execute('SELECT pg_advisory_xact_lock(87236404)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:
                     db.execute(statement)
             else:
@@ -228,6 +240,8 @@ def open_store(path=None):
     url = database_url()
     if url and is_postgres_url(url) and path is None:
         return Store(url=url)
+    if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
+        raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
     if published_runtime() and path is None:
         # Keep the published process alive if the platform database URL is not
         # present yet. Prefer Postgres whenever DATABASE_URL is set.

@@ -159,26 +159,7 @@ def _maybe_llm(row, question, now, transport):
 
 
 def _complete(packet):
-    from .llm_key import llm_api_key
-    key = llm_api_key()
-    base = os.getenv('JUJU_LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
-    model = os.getenv('JUJU_LLM_MODEL', 'gpt-4o-mini')
-    body = json.dumps({
-        'model': model, 'temperature': 0,
-        'response_format': {'type': 'json_object'},
-        'messages': [
-            {'role': 'system', 'content': (
-                'You are Juju, a research copilot. Use ONLY the frozen JSON evidence. '
-                'Never invent lines, prices, injuries, probabilities, or picks. '
-                'Return JSON with answer and citations (array of {claim, sourceUrl, observedAt}).')},
-            {'role': 'user', 'content': json.dumps(packet, default=str)},
-        ],
-    }).encode()
-    req = Request(base + '/chat/completions', data=body, method='POST',
-                  headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
-    with urlopen(req, timeout=30) as response:
-        payload = json.loads(response.read().decode())
-    return payload['choices'][0]['message']['content']
+    raise ValueError('Paid LLM calls are held pending budget reconciliation.')
 
 
 def _performance_answer(db, lowered, now):

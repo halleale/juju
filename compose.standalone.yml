@@ -1,0 +1,50 @@
+# Usage: docker compose --env-file .env.standalone -f compose.standalone.yml up -d
+# A managed PostgreSQL instance (not provisioned by this file) and a TLS reverse
+# proxy are required for production. The web listener binds to loopback only.
+name: juju
+x-common: &common
+  DATABASE_URL: ${DATABASE_URL:?Set the same PostgreSQL URL for web and worker}
+  JUJU_AUTH_MODE: local
+  JUJU_SAMPLE_DATA: "0"
+  JUJU_HOSTED_WORKER: "0"
+  RESEARCH_ALLOW_LOOPBACK_DEV: "0"
+  JUJU_TRUSTED_GATEWAY: "0"
+  JUJU_COOKIE_SECURE: "1"
+
+services:
+  web:
+    image: juju:standalone
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      <<: *common
+      JUJU_RUNTIME_ROLE: web
+      JUJU_LIVE_COLLECTION: "0"
+      JUJU_OWNER_USER: ${JUJU_OWNER_USER:-alex}
+      JUJU_OWNER_PASSWORD: ${JUJU_OWNER_PASSWORD:?Set an owner password}
+      JUJU_AUTH_SECRET: ${JUJU_AUTH_SECRET:?Set a random secret of at least 32 characters}
+      RESEARCH_CORS_ORIGINS: ${RESEARCH_CORS_ORIGINS:-https://localhost}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  worker:
+    image: juju:standalone
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      <<: *common
+      JUJU_RUNTIME_ROLE: worker
+      JUJU_LIVE_COLLECTION: ${JUJU_LIVE_COLLECTION:-0}
+      ODDS_API_KEY: ${ODDS_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      JUJU_LLM_API_KEY: ${JUJU_LLM_API_KEY:-}
+      JUJU_WORKER_INTERVAL: ${JUJU_WORKER_INTERVAL:-300}
+      ODDS_DAILY_CREDIT_LIMIT: ${ODDS_DAILY_CREDIT_LIMIT:-120}
+      ODDS_MONTHLY_CREDIT_LIMIT: ${ODDS_MONTHLY_CREDIT_LIMIT:-19000}
+    command: ["python", "-m", "backend.worker", "--collect"]
