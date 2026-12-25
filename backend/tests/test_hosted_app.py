@@ -95,3 +95,18 @@ class HostedAppTests(TestCase):
             rewritten = client.get('/app')
             self.assertEqual(rewritten.status_code, 200)
             self.assertIn('text/html', rewritten.headers['content-type'])
+
+    def test_missing_build_still_returns_html_for_a_signed_out_visitor(self):
+        missing = Path(self.temp.name) / 'missing-dist'
+        env = {
+            'CURSOR_APP_ID': 'app_test',
+            'RESEARCH_DB_PATH': self.path,
+            'JUJU_WEB_DIST': str(missing),
+            'JUJU_HOSTED_WORKER': '0',
+        }
+        with patch.dict('os.environ', env, clear=True):
+            from backend.api import app
+            home = TestClient(app).get('/')
+            self.assertEqual(home.status_code, 200)
+            self.assertEqual(home.headers['content-type'], 'text/html; charset=utf-8')
+            self.assertIn('<title>juju</title>', home.text)
