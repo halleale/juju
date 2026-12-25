@@ -78,6 +78,8 @@ def _why(tier, selection, offer, sharp, research, edge):
     if tier == 'PASS':
         if (research.get('marketCheck') or {}).get('pricedIn'):
             return 'The live research says the market has already priced in the news.'
+        if research.get('reason') == 'not_researched':
+            return 'Live web research has not run yet, so this game stays a pass.'
         if research.get('state') != 'live':
             return 'Live web research is unavailable, so this game stays a pass.'
         return 'The sharp fair price and the best US offer do not show a usable edge.'

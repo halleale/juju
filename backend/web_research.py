@@ -168,7 +168,7 @@ def _post(body, key):
         headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
         method='POST',
     )
-    with urlopen(request, timeout=45) as response:
+    with urlopen(request, timeout=20) as response:
         payload = json.loads(response.read().decode())
     if not isinstance(payload, dict):
         raise ValueError('Unexpected research response.')
@@ -220,10 +220,24 @@ def refresh_slate_research(db, games, now, transport=None):
         -(abs(row.get('edge') or 0)),
         row.get('kickoff') or '',
     ))
+    selected = ranked[:MAX_GAMES]
+    if not selected:
+        return []
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []
-    for game in ranked[:MAX_GAMES]:
-        try:
-            results.append(research_game(db, game, now, transport=transport))
-        except Exception:
-            results.append(unavailable('research_failed'))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(research_game, db, game, now, transport): game for game in selected}
+        for future in as_completed(futures):
+            try:
+                results.append(future.result())
+            except Exception:
+                failed = unavailable('research_failed')
+                game = futures[future]
+                failed = {**failed, 'league': game.get('league'), 'eventId': game.get('eventId'),
+                          'researchedAt': now.isoformat()}
+                try:
+                    db.save(RESEARCH_PROVIDER, f"{game.get('league')}:{game.get('eventId')}", failed, now)
+                except Exception:
+                    pass
+                results.append(failed)
     return results

@@ -354,7 +354,7 @@ def coverage_receipt(snapshot, rows, now, refresh_failed=False):
             'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
 
 
-def run(client, collect=False, venues=None, college_official_notes=False):
+def run(client, collect=False, venues=None, college_official_notes=False, include_context=True):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
             'recommendationsEnabled':False,'leagues':{}}
@@ -372,6 +372,19 @@ def run(client, collect=False, venues=None, college_official_notes=False):
             if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
                 before+budget>monthly_credit_limit()):
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
+        prefetched={}
+        if collect:
+            from concurrent.futures import ThreadPoolExecutor
+            def pull(league):
+                older=db.recent('odds',f'{league}:spreads',1)
+                current=older[0] if older else None
+                try:
+                    return league, _refresh_league_odds(client, league, current), None
+                except ProviderError as exc:
+                    return league, None, exc
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for league, snap, error in pool.map(pull, LEAGUES):
+                    prefetched[league]=(snap, error)
         for league in LEAGUES:
             warnings=[]
             odds_refresh_failed=False
@@ -379,20 +392,19 @@ def run(client, collect=False, venues=None, college_official_notes=False):
             snap=older[0] if older else None
             prior=older[1] if len(older)>1 else None
             if collect:
-                try:
-                    snap=_refresh_league_odds(client, league, snap)
-                except ProviderError:
+                snap, error = prefetched.get(league, (snap, None))
+                if error:
                     # Never present a failed fetch as a quiet market or freeze a new decision.
                     # BudgetExceeded is deliberately not caught.
-                    snap=None
+                    snap=db.latest('odds', f'{league}:spreads')
                     odds_refresh_failed=True
                     warnings.append('Could not refresh spreads. Any briefs below use earlier saved offers.')
-                if snap and older and snap['snapshotId']!=older[0]['snapshotId']:
+                if snap and older and snap.get('snapshotId')!=older[0]['snapshotId']:
                     prior=older[0]
             nba=None
             schedule=[]
             if league=='nba':
-                if collect:
+                if collect and include_context:
                     try:
                         nba=collect_report(db,client.clock(),client.transport)
                     except (ProviderError, ValueError, OSError):
@@ -415,8 +427,8 @@ def run(client, collect=False, venues=None, college_official_notes=False):
             # Never backdate or duplicate a saved scan. Replay is only for still-upcoming matchups.
             if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same):
                 decisions(client,league,snap,prior,nba,
-                    InjuryReader(client.clock,client.transport) if collect and league=='nfl' else None,
-                    venues if collect else None,nba_schedule=schedule,college_notes=notes)
+                    InjuryReader(client.clock,client.transport) if collect and include_context and league=='nfl' else None,
+                    venues if collect and include_context else None,nba_schedule=schedule,college_notes=notes if include_context else None)
             visible=saved_upcoming(db,league,client.clock())
             college_updates={}
             if league=='ncaab':

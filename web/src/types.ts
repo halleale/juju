@@ -158,7 +158,9 @@ export type SlateResponse = {
     marketSnapshotStatus: string;
     marketSnapshotAt: string | null;
   }>;
-  webResearch?: { configured: boolean; state: string };
+  oddsConfigured?: boolean;
+  liveSnapshots?: boolean;
+  webResearch?: { configured: boolean; state: string; reason?: string; detail?: string };
   oddsQuota?: {
     lastUpdatedAt: string | null;
     creditsRemaining: number | null;

@@ -24,8 +24,9 @@ export function loadSlate(league?: League): Promise<SlateResponse> {
   return request<SlateResponse>(`/api/slate${query}`);
 }
 
-export function refreshLiveOdds(): Promise<{ ok: boolean; slate: SlateResponse; oddsQuota?: SlateResponse['oddsQuota']; detail?: string; reason?: string }> {
-  return request('/api/refresh', { method: 'POST', body: '{}' });
+export function refreshLiveOdds(stage?: 'odds' | 'research'): Promise<{ ok: boolean; slate: SlateResponse; oddsQuota?: SlateResponse['oddsQuota']; detail?: string; reason?: string; stage?: string }> {
+  const query = stage ? `?stage=${stage}` : '';
+  return request(`/api/refresh${query}`, { method: 'POST', body: '{}' });
 }
 
 export function loadGame(league: League, eventId: string): Promise<Game> {

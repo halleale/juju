@@ -371,31 +371,40 @@ def api_cron_cycle(request: Request):
 
 
 @app.post('/api/refresh')
-def api_refresh():
+def api_refresh(request: Request, stage: str | None = None):
     from .providers import ProviderError, Providers
     from .store import BudgetExceeded
     from .worker import cycle
     db = boot_store()
-    last = db.latest('manual-refresh', 'odds')
+    stage = stage or request.query_params.get('stage') or 'all'
+    if stage not in {'all', 'odds', 'research'}:
+        return JSONResponse({'detail': 'Unknown refresh stage.'}, 400)
+    marker = f'refresh-{stage}'
+    last = db.latest('manual-refresh', marker)
     now = utcnow()
     if last and (now - timestamp(last['ingestedAt'])).total_seconds() < 60:
         return JSONResponse({
             'detail': 'Refresh is limited to once a minute.',
             'oddsQuota': research_slate(db).get('oddsQuota'),
         }, 429)
-    db.save('manual-refresh', 'odds', {'status': 'started'}, now)
-    if not os.getenv('ODDS_API_KEY', '').strip():
+    db.save('manual-refresh', marker, {'status': 'started', 'stage': stage}, now)
+    if stage != 'research' and not os.getenv('ODDS_API_KEY', '').strip():
         slate = research_slate(db)
-        return {'ok': False, 'reason': 'odds_key_unset', 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
+        return {'ok': False, 'reason': 'odds_key_unset', 'stage': stage, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
                 'recommendationsEnabled': False}
+    receipt = {'status': 'ok'}
     try:
-        receipt = cycle(Providers(db), collect=True)
+        if stage in {'all', 'odds'}:
+            receipt = cycle(Providers(db), collect=True, research=False, include_context=stage == 'all')
+        if stage in {'all', 'research'}:
+            research_receipt = cycle(Providers(db), collect=False, research=True, include_context=False)
+            receipt = research_receipt if stage == 'research' else {**receipt, 'researchStatus': research_receipt.get('status')}
     except (ProviderError, BudgetExceeded) as exc:
         return JSONResponse({'detail': str(exc)}, 503)
     slate = research_slate(db)
-    return {'ok': receipt.get('status') == 'ok', 'receipt': {'status': receipt.get('status'),
+    return {'ok': receipt.get('status') == 'ok', 'stage': stage, 'receipt': {'status': receipt.get('status'),
             'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
-            'recommendationsEnabled': False}
+            'webResearch': slate.get('webResearch'), 'recommendationsEnabled': False}
 
 
 @app.get('/api/session')

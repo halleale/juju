@@ -4,5 +4,8 @@
   ],
   "crons": [
     { "path": "/api/cron/cycle", "schedule": "*/5 * * * *" }
-  ]
+  ],
+  "functions": {
+    "app.py": { "maxDuration": 60 }
+  }
 }

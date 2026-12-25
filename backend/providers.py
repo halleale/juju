@@ -33,7 +33,7 @@ def request(url, headers=None):
     # Preserve TLS verification. Never surface an exception URL: odds keys are in query parameters.
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'juju-research/0.1', **(headers or {})})
-        with urllib.request.urlopen(req, timeout=20) as response:
+        with urllib.request.urlopen(req, timeout=10) as response:
             body = response.read(20_000_001)
             if len(body) > 20_000_000:
                 raise ProviderError('Provider response exceeded the size limit.')
