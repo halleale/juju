@@ -40,12 +40,19 @@ export default function App() {
 
 function LoginBox() {
   const [enabled, setEnabled] = useState(false);
+  const [hosted, setHosted] = useState(false);
+  const [viewer, setViewer] = useState('');
   const [username, setUsername] = useState('alex');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   useEffect(() => {
-    authStatus().then((status) => setEnabled(status.loginEnabled)).catch(() => setEnabled(false));
+    authStatus().then((status) => {
+      setEnabled(status.loginEnabled);
+      setHosted(Boolean(status.hostedSignIn));
+      setViewer(status.viewerName || '');
+    }).catch(() => setEnabled(false));
   }, []);
+  if (hosted) return <p className="muted">{viewer ? `Signed in as ${viewer}` : 'Private Grok Build session'}</p>;
   if (!enabled) return <p className="muted">Local research session</p>;
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -88,7 +95,7 @@ function SlatePage() {
       </div>
       {error && <p className="bad">{error}</p>}
       {!data && !error && <p className="muted">Loading frozen research…</p>}
-      {data && <p className="muted">{data.message}</p>}
+      {data && <p className={data.demoFixtures ? 'warn' : 'muted'}>{data.message}</p>}
       {data?.exposure?.warnings?.length ? <p className="warn">{data.exposure.warnings.join(' ')}</p> : null}
       {groups.map((group) => (
         <section className="panel" key={group.league}>

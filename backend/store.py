@@ -211,9 +211,16 @@ class _PgAdapter:
             self.execute(statement)
 
 
+def published_runtime():
+    building = os.getenv('JUJU_BUILDING') == '1' or os.getenv('npm_lifecycle_event') == 'build'
+    return bool(os.getenv('CURSOR_APP_ID', '').strip()) and not building
+
+
 def open_store(path=None):
     """Open PostgreSQL when DATABASE_URL is set; otherwise use the SQLite path."""
     url = database_url()
     if url and is_postgres_url(url) and path is None:
         return Store(url=url)
+    if published_runtime() and path is None:
+        raise RuntimeError('DATABASE_URL is not set: declare the database in cursor-app.json and publish again')
     return Store(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))

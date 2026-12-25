@@ -32,6 +32,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
     "build:web": "expo export --platform web",
+    "build:hosted": "npm ci --prefix web && npm run build --prefix web",
+    "start:hosted": "bash scripts/start-hosted.sh",
     "lint": "eslint ."
   },
   "private": true

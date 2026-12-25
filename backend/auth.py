@@ -74,10 +74,25 @@ def bearer(request):
     return presented if scheme.lower() == 'bearer' else ''
 
 
+def cursor_viewer(request):
+    from .cursor_identity import identity_headers_present, published_app, read_cursor_identity
+    if not published_app() and not identity_headers_present(request):
+        return None
+    identity = read_cursor_identity(request)
+    request.state.cursor_identity = identity
+    if identity.get('verified'):
+        return identity
+    return None
+
+
 def identify(request):
     """Return (mode, subject) or (None, reason)."""
     if loopback_dev(request):
         return 'loopback', 'local-dev'
+    viewer = cursor_viewer(request)
+    if viewer:
+        label = viewer.get('name') or viewer.get('email') or viewer.get('sub') or 'viewer'
+        return 'cursor', label
     gateway = gateway_user(request)
     if gateway:
         return 'gateway', gateway
@@ -89,8 +104,9 @@ def identify(request):
     username = read_token(presented) or read_token(cookie)
     if username:
         return 'user', username
+    from .cursor_identity import published_app
     configured = bool(TOKEN_PATTERN.fullmatch(service) or len(auth_secret()) >= 32 or os.getenv('JUJU_TRUSTED_GATEWAY') == '1'
-                      or os.getenv('JUJU_OWNER_PASSWORD'))
+                      or os.getenv('JUJU_OWNER_PASSWORD') or published_app())
     if not configured:
         return None, 'unconfigured'
     return None, 'required'

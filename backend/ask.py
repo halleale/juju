@@ -159,7 +159,8 @@ def _maybe_llm(row, question, now, transport):
 
 
 def _complete(packet):
-    key = os.getenv('JUJU_LLM_API_KEY', '').strip()
+    from .llm_key import llm_api_key
+    key = llm_api_key()
     base = os.getenv('JUJU_LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
     model = os.getenv('JUJU_LLM_MODEL', 'gpt-4o-mini')
     body = json.dumps({
@@ -224,5 +225,5 @@ def _reason(code):
 def _reply(text, citations, now, **extra):
     return {
         'answer': text, 'citations': citations, 'generatedAt': now.isoformat(),
-        'recommendationsEnabled': False, 'demoFixtures': False, **extra,
+        'recommendationsEnabled': False, 'demoFixtures': bool(extra.pop('demoFixtures', False)), **extra,
     }

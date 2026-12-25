@@ -1,11 +1,12 @@
+from contextlib import asynccontextmanager
 from datetime import timedelta
 import os
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .analysis import analysis, holdouts
@@ -16,11 +17,25 @@ from .briefing import public_findings
 from .learning import learning_payload, promote, rollback
 from .nba_injuries import for_game as nba_injuries_for_game
 from .providers import quote_status, timestamp
+from .hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from .research_view import feed_payload, game as research_game
 from .research_view import ops_health, performance_payload, slate as research_slate
-from .store import open_store, utcnow
+from .store import utcnow
 
-app = FastAPI(title='juju research', version='0.3.0')
+API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    from .sample_data import sample_data_enabled
+    if sample_data_enabled():
+        boot_store()
+    start_hosted_worker()
+    yield
+    stop_hosted_worker()
+
+
+app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
 PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET')}
 
 
@@ -53,10 +68,24 @@ class RollbackBody(BaseModel):
     confirm: bool = False
 
 
+def web_dist():
+    return Path(os.getenv('JUJU_WEB_DIST', 'web/dist'))
+
+
+def is_public_ui(path, method):
+    if method not in {'GET', 'HEAD'}:
+        return False
+    if path in {'/', '/index.html', '/favicon.svg'}:
+        return True
+    if path.startswith('/assets/'):
+        return True
+    return not path.startswith(API_PREFIXES) and path not in {'/health'}
+
+
 @app.middleware('http')
 async def protect_research(request: Request, call_next):
     path, method = request.url.path, request.method
-    if (path, method) in PUBLIC_PATHS or method == 'OPTIONS':
+    if (path, method) in PUBLIC_PATHS or method == 'OPTIONS' or is_public_ui(path, method):
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -82,7 +111,7 @@ app.add_middleware(CORSMiddleware,
 
 
 def store():
-    return open_store()
+    return boot_store()
 
 
 def _ensure_owner(db):
@@ -99,10 +128,18 @@ def health():
 
 
 @app.get('/api/auth/status')
-def auth_status():
-    return {'loginEnabled': bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32),
+def auth_status(request: Request):
+    from .cursor_identity import published_app
+    hosted = published_app()
+    identify(request)
+    identity = getattr(request.state, 'cursor_identity', None) or {}
+    password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
+    return {'loginEnabled': password_login and not hosted,
             'loopbackDev': os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
-            'gatewayEnabled': os.getenv('JUJU_TRUSTED_GATEWAY') == '1'}
+            'gatewayEnabled': os.getenv('JUJU_TRUSTED_GATEWAY') == '1',
+            'hostedSignIn': hosted,
+            'viewerName': identity.get('name') if identity.get('verified') else None,
+            'viewerSimulated': bool(identity.get('simulated'))}
 
 
 @app.post('/api/auth/login')
@@ -274,6 +311,49 @@ def api_bankroll_save(body: BankrollBody):
     return {'settings': save_settings(store(), payload, utcnow()), 'recommendationsEnabled': False}
 
 
-_web_dist = os.getenv('JUJU_WEB_DIST', 'web/dist')
-if os.path.isdir(_web_dist):
-    app.mount('/', StaticFiles(directory=_web_dist, html=True), name='web')
+@app.get('/api/session')
+def api_session(request: Request):
+    auth = getattr(request.state, 'auth', {}) or {}
+    identity = getattr(request.state, 'cursor_identity', {}) or {}
+    return {
+        'mode': auth.get('mode'),
+        'name': identity.get('name') or auth.get('subject'),
+        'hostedSignIn': bool(os.getenv('CURSOR_APP_ID', '').strip()),
+        'simulated': bool(identity.get('simulated')),
+        'recommendationsEnabled': False,
+    }
+
+
+@app.get('/')
+def spa_index():
+    index = web_dist() / 'index.html'
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse({'detail': 'Not Found'}, 404)
+
+
+@app.get('/favicon.svg')
+def favicon():
+    path = web_dist() / 'favicon.svg'
+    if path.is_file():
+        return FileResponse(path)
+    return JSONResponse({'detail': 'Not Found'}, 404)
+
+
+@app.get('/assets/{asset_path:path}')
+def spa_asset(asset_path: str):
+    path = (web_dist() / 'assets' / asset_path).resolve()
+    root = (web_dist() / 'assets').resolve()
+    if path.is_file() and path.is_relative_to(root):
+        return FileResponse(path)
+    return JSONResponse({'detail': 'Not Found'}, 404)
+
+
+@app.get('/{full_path:path}')
+def spa(full_path: str):
+    if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'docs', 'redoc', 'openapi.json'}:
+        return JSONResponse({'detail': 'Not Found'}, 404)
+    index = web_dist() / 'index.html'
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse({'detail': 'Not Found'}, 404)
