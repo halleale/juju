@@ -33,6 +33,25 @@ class ApiAccessTests(TestCase):
             self.assertEqual(result.headers['cache-control'],'no-store')
             self.assertEqual(result.json()['status'],'unavailable')
 
+    def test_gateway_header_alone_is_not_identity(self):
+        secret = 'g' * 32
+        with patch.dict('os.environ', {
+            'JUJU_TRUSTED_GATEWAY': '1',
+            'JUJU_GATEWAY_SECRET': secret,
+            'RESEARCH_DB_PATH': self.path,
+        }, clear=True):
+            client = TestClient(app)
+            spoofed = client.get('/v1/slate', headers={'X-Juju-User': 'alex'})
+            self.assertEqual(spoofed.status_code, 401)
+            wrong = client.get('/v1/slate', headers={
+                'X-Juju-User': 'alex', 'X-Juju-Gateway-Secret': 'x' * 32,
+            })
+            self.assertEqual(wrong.status_code, 401)
+            allowed = client.get('/v1/slate', headers={
+                'X-Juju-User': 'alex', 'X-Juju-Gateway-Secret': secret,
+            })
+            self.assertEqual(allowed.status_code, 200)
+
     def test_only_explicit_direct_loopback_can_use_development_mode(self):
         with patch.dict('os.environ',{'RESEARCH_ALLOW_LOOPBACK_DEV':'1','RESEARCH_DB_PATH':self.path},clear=True):
             local=TestClient(app,client=('127.0.0.1',1300))

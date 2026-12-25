@@ -53,8 +53,23 @@ def read_token(token):
     return username if isinstance(username, str) and username else None
 
 
+def gateway_secret():
+    return os.getenv('JUJU_GATEWAY_SECRET', '').strip()
+
+
+def gateway_enabled():
+    return os.getenv('JUJU_TRUSTED_GATEWAY') == '1' and len(gateway_secret()) >= 32
+
+
 def gateway_user(request):
-    if os.getenv('JUJU_TRUSTED_GATEWAY') != '1':
+    if not gateway_enabled():
+        return None
+    presented = request.headers.get('X-Juju-Gateway-Secret', '')
+    expected = gateway_secret()
+    if not presented or not hmac.compare_digest(
+        hashlib.sha256(presented.encode()).digest(),
+        hashlib.sha256(expected.encode()).digest(),
+    ):
         return None
     header = os.getenv('JUJU_AUTH_GATEWAY_HEADER', 'X-Juju-User')
     value = request.headers.get(header, '').strip()
@@ -105,7 +120,7 @@ def identify(request):
     if username:
         return 'user', username
     from .cursor_identity import published_app
-    configured = bool(TOKEN_PATTERN.fullmatch(service) or len(auth_secret()) >= 32 or os.getenv('JUJU_TRUSTED_GATEWAY') == '1'
+    configured = bool(TOKEN_PATTERN.fullmatch(service) or len(auth_secret()) >= 32 or gateway_enabled()
                       or os.getenv('JUJU_OWNER_PASSWORD') or published_app())
     if not configured:
         return None, 'unconfigured'

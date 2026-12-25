@@ -66,7 +66,8 @@ Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend
 | `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login for local/self-hosted runs | Loopback dev or service token |
 | `JUJU_SAMPLE_DATA=1` | Labeled offline sample slate when live odds are absent | Empty coverage states |
 | `JUJU_RESEARCH_SERVICE_TOKEN` | Server-to-server access | Do not ship this to a client |
-| `JUJU_TRUSTED_GATEWAY=1` | Trust `X-Juju-User` from a gateway | Header ignored |
+| `JUJU_TRUSTED_GATEWAY=1` | Trust `X-Juju-User` only with `JUJU_GATEWAY_SECRET` | Header ignored |
+| `JUJU_GATEWAY_SECRET` | Shared secret a reverse proxy must send as `X-Juju-Gateway-Secret` | Gateway identity stays off |
 | `JUJU_WEEKLY_POSTMORTEM=1` | Monday miss review and lesson capture | Set `0` to skip the weekly write |
 
 See [.env.example](.env.example) and [backend/README.md](backend/README.md).
