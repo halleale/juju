@@ -15,4 +15,4 @@ npm test
 npm run build
 ```
 
-This app reads `/api/slate`, `/api/games/...`, `/api/ask`, and `/api/performance`. It never loads the legacy Expo sample fixtures.
+This app reads `/api/slate`, `/api/games/...`, `/api/ask`, `/api/feed`, `/api/learning`, `/api/bankroll`, and `/api/performance`. It never loads the legacy Expo sample fixtures.

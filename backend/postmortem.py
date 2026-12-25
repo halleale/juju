@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import timedelta
 
+from .lessons import classify_grade, record_lessons
 from .providers import timestamp
 
 POSTMORTEM = 'agent-postmortem'
@@ -22,20 +23,18 @@ def weekly_postmortem(db, now, days=7):
             if not decision:
                 continue
             lost = [o for o in item['data'].get('offers', []) if o.get('settlement') == 'loss']
-            if not lost:
+            lesson = classify_grade(decision, item['data'])
+            if not lost and not lesson:
                 continue
             gaps = decision.get('gaps') or []
             next_check = (decision.get('nextCheck') or {}).get('kind')
-            clv_neg = any(isinstance(o.get('clv'), dict) and (o['clv'].get('clv') or 0) < 0 for o in lost)
-            reason = ('missing_availability' if any('no verified player status' in g.lower() or 'availability' in g.lower()
-                                                    for g in gaps) else
-                      'negative_clv' if clv_neg else
-                      'unresolved_follow_up' if next_check else 'model_or_market_miss')
+            reason = (lesson or {}).get('subtype') or 'model_or_market_miss'
+            classification = (lesson or {}).get('classification') or 'variance'
             patterns[f'{league}:{reason}'] += 1
             misses.append({
                 'league': league, 'decisionKey': decision['decisionKey'], 'eventId': decision['eventId'],
                 'home': decision['home'], 'away': decision['away'], 'reason': reason,
-                'lostOffers': len(lost), 'gaps': gaps, 'nextCheck': next_check,
+                'classification': classification, 'lostOffers': len(lost), 'gaps': gaps, 'nextCheck': next_check,
             })
     report = {
         'generatedAt': now.isoformat(), 'windowDays': days, 'misses': misses,
@@ -45,7 +44,8 @@ def weekly_postmortem(db, now, days=7):
     db.save(POSTMORTEM, now.date().isoformat(), report, now)
     proposal = _proposal(report, now)
     db.save(PROPOSAL, proposal['version'], proposal, now)
-    return {'postmortem': report, 'proposal': proposal}
+    lessons = record_lessons(db, now)
+    return {'postmortem': report, 'proposal': proposal, 'lessons': lessons}
 
 
 def latest_postmortem(db):
@@ -84,7 +84,10 @@ def _proposal(report, now):
 def _text(reason):
     return {
         'missing_availability': 'Require official availability coverage before a matchup is treated as researched.',
+        'missed_injury': 'Require official availability coverage before a matchup is treated as researched.',
         'negative_clv': 'Review whether frozen offers were stale relative to the near-close market.',
+        'chased_bad_line': 'Review whether frozen offers were stale relative to the near-close market.',
         'unresolved_follow_up': 'Resolve open next_check items from official sources before the pregame cutoff.',
+        'sound_process_bad_outcome': 'Keep weights unchanged. Record the loss as variance after non-negative CLV.',
         'model_or_market_miss': 'Keep shadow forecasts unpublished and inspect feature coverage on the missed cohort.',
     }.get(reason, 'Inspect the miss cohort without changing production weights.')

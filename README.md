@@ -10,9 +10,10 @@ The production client is the **web app** in `web/`. It talks to a FastAPI resear
 
 1. **Collectors and worker** (`backend/agent_cycle.py`, `backend/worker.py`) save timestamped spread snapshots, official availability, and frozen decisions 60–75 minutes before start when the window is met.
 2. **Append-only store** (`backend/store.py`) uses SQLite by default. Set `DATABASE_URL` for PostgreSQL. Historical snapshots are never overwritten.
-3. **Grounded reasoning** (`backend/reasoning.py`) reads only frozen evidence and returns a thesis, countercase, invalidators, and citations. Without `JUJU_LLM_API_KEY`, a deterministic writer is used.
-4. **Shadow forecasts, CLV, and weekly post-mortems** stay unpublished. Change proposals are versioned and never auto-applied.
-5. **Web app** (`web/`) shows today's slate, verdict-first briefings, Ask Juju, and performance/health.
+3. **Grounded reasoning** (`backend/reasoning.py`, `backend/research_pipeline.py`) runs an auditable market → matchup → bull/bear → sizing trace. Without `JUJU_LLM_API_KEY`, a deterministic writer is used.
+4. **Closed-loop learning** tracks segmented CLV/Brier/ROI, champion vs shadow challenger versions, and process-vs-variance lessons. Promotion is API/UI gated and never auto-applied.
+5. **Worker re-evaluation** (`backend/worker.py`, `backend/reeval.py`) watches line moves, injury flips, and `next_check` windows, then writes Agent Feed events.
+6. **Web app** (`web/`) shows today's slate, research traces, Agent Feed, Ask Juju, and the Learning Lab.
 
 Missing data is never treated as healthy, quiet, or a pass.
 
@@ -55,6 +56,7 @@ Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend
 | `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login | Loopback dev or service token |
 | `JUJU_RESEARCH_SERVICE_TOKEN` | Server-to-server access | Do not ship this to a client |
 | `JUJU_TRUSTED_GATEWAY=1` | Trust `X-Juju-User` from a gateway | Header ignored |
+| `JUJU_WEEKLY_POSTMORTEM=1` | Monday miss review and lesson capture | Set `0` to skip the weekly write |
 
 See [.env.example](.env.example) and [backend/README.md](backend/README.md).
 

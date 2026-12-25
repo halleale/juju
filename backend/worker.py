@@ -8,8 +8,12 @@ import time
 import traceback
 
 from .agent_cycle import run
+from .learning import ensure_lifecycle, evaluate_slate
+from .lessons import record_lessons
 from .postmortem import weekly_postmortem
 from .providers import ProviderError, Providers
+from .reeval import monitor
+from .research_view import saved_upcoming_all
 from .store import BudgetExceeded, open_store, utcnow
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -25,7 +29,7 @@ def cycle(client, collect=False, college_official_notes=False):
             'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')),
         },
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
-        'recommendationsEnabled': False,
+        'reevaluations': [], 'recommendationsEnabled': False,
     }
     try:
         report = run(client, collect=collect, college_official_notes=college_official_notes)
@@ -70,6 +74,17 @@ def cycle(client, collect=False, college_official_notes=False):
         marker = client.store.latest('agent-postmortem', now.date().isoformat())
         if not marker:
             weekly_postmortem(client.store, now)
+    ensure_lifecycle(client.store, now)
+    record_lessons(client.store, now)
+    upcoming = saved_upcoming_all(client.store, now)
+    if upcoming:
+        evaluate_slate(client.store, upcoming, now)
+    reevals = monitor(client.store, now, persist=True)
+    receipt['reevaluations'] = [{'kind': e['kind'], 'eventId': e['eventId'], 'league': e['league'],
+                                 'flipped': (e.get('thesisDiff') or {}).get('flipped')} for e in reevals]
+    for event in reevals:
+        receipt['alerts'].append({'kind': event['kind'], 'league': event.get('league'),
+                                  'detail': event.get('detail')})
     receipt.update(status='ok', finishedAt=now.isoformat(),
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())

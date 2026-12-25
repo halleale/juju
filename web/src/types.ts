@@ -32,6 +32,50 @@ export type NextCheck = {
   sourceUrl?: string;
 };
 
+export type ResearchStep = {
+  id: string;
+  title: string;
+  status: string;
+};
+
+export type InvalidationTrigger = {
+  id: string;
+  flips: string;
+  condition: string;
+  line?: number;
+  player?: string;
+};
+
+export type Thesis = {
+  stance: string;
+  stanceReason?: string;
+  bull: string;
+  bear: string;
+  devilsAdvocate: string;
+  invalidationTriggers: InvalidationTrigger[];
+};
+
+export type MarketAnalysis = {
+  state: string;
+  bookCount?: number;
+  consensus?: { firstSavedLine?: number; currentLine?: number; lineMove?: number; completeThreeBook?: boolean };
+  bestPrice?: { bookKey?: string; line?: number; odds?: number };
+  steam?: { detected?: boolean; detail?: string };
+  reverseLineMovement?: { detected?: boolean; detail?: string };
+  keyNumbers?: { crossed?: number[]; sittingOn?: number[] };
+  books?: Record<string, { latestSaved?: { line?: number; odds?: number }; firstSaved?: { line?: number; odds?: number } }>;
+  detail?: string;
+};
+
+export type Sizing = {
+  units: number;
+  stake?: number;
+  reason?: string;
+  detail?: string;
+  note?: string;
+  correlatedWarning?: string | null;
+};
+
 export type Game = {
   decisionKey: string;
   eventId: string;
@@ -55,6 +99,15 @@ export type Game = {
   shadowLeanStatus?: string;
   shadow?: { status?: string; reason?: string; publishPicks?: boolean } | null;
   collegeNote?: Array<{ title: string; text: string; sources: string[] }>;
+  researchTrace?: { steps: ResearchStep[]; factorTags?: string[] };
+  researchStance?: { label: string; reason?: string; note?: string };
+  thesis?: Thesis;
+  marketAnalysis?: MarketAnalysis;
+  currentMarket?: MarketAnalysis;
+  matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string }> };
+  sizing?: Sizing;
+  latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string };
+  lessons?: Array<{ classification: string; subtype: string; lesson: string }>;
 };
 
 export type SlateResponse = {
@@ -62,6 +115,7 @@ export type SlateResponse = {
   recommendationsEnabled: boolean;
   demoFixtures: boolean;
   message: string;
+  exposure?: { dailyUnits: number; warnings: string[] };
   leagues: Record<string, {
     league: League;
     title: string;
@@ -83,6 +137,59 @@ export type AskResponse = {
   citations: Citation[];
   recommendationsEnabled: boolean;
   demoFixtures: boolean;
+};
+
+export type FeedEvent = {
+  kind: string;
+  trigger?: string;
+  league?: string;
+  eventId?: string;
+  home?: string;
+  away?: string;
+  detail: string;
+  generatedAt?: string;
+  savedAt?: string;
+  thesisDiff?: { previousStance?: string; currentStance?: string; flipped?: boolean };
+};
+
+export type FeedResponse = {
+  generatedAt: string;
+  events: FeedEvent[];
+  ops: PerformanceResponse['ops'];
+};
+
+export type LearningResponse = {
+  generatedAt: string;
+  segments: Record<string, {
+    league: string;
+    gradedOffers: number;
+    winRate: number | null;
+    meanClv: number | null;
+    roi: number | null;
+    byMarket?: Record<string, { n: number }>;
+    byEdgeBucket?: Record<string, number>;
+    byResearchFactor?: Record<string, number>;
+    calibration?: { brier: number | null; samples: number };
+  }>;
+  headToHead: {
+    champion: { version: string; samples: number; meanClv: number | null; brier: number | null; roi: number | null; winRate: number | null };
+    challenger: { version: string; samples: number; meanClv: number | null; brier: number | null; roi: number | null; winRate: number | null; status?: string };
+    minSamples: number;
+    promotionEligible: boolean;
+  };
+  lessons: Array<{ league: string; classification: string; subtype: string; lesson: string; home?: string; away?: string }>;
+  promotions: Array<{ action?: string; at?: string }>;
+};
+
+export type BankrollResponse = {
+  settings: {
+    bankroll: number;
+    unitSize: number;
+    kellyFraction: number;
+    maxDailyUnits: number;
+    maxLeagueUnits: number;
+    maxBetUnits: number;
+  };
 };
 
 export type PerformanceResponse = {
@@ -109,4 +216,6 @@ export type PerformanceResponse = {
     receipts: Array<{ league: string; marketSnapshotStatus: string; ungradedFinals: number }>;
     worker: { status?: string };
   };
+  learning?: LearningResponse;
+  feed?: FeedEvent[];
 };

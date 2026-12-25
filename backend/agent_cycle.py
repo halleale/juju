@@ -22,7 +22,9 @@ from .nba_injuries import ET, collect_report, for_game
 from .nba_schedule import back_to_back, collect_schedule, official_game
 from .next_check import next_check
 from .providers import ProviderError, Providers, SPORTS, timestamp
+from .learning import current_champion, ensure_lifecycle
 from .reasoning import brief as grounded_brief
+from .research_pipeline import run_pipeline
 from .shadow_cycle import freeze_shadow
 from .store import BudgetExceeded, Store, utcnow
 from .weather import collect_weather
@@ -165,8 +167,11 @@ def recent_grades(db, league, now):
 def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=None, only=None, persist=True, nba_schedule=None, college_notes=None):
     db, now = client.store, client.clock()
     result=[]
+    already={row['eventId'] for row in saved_upcoming(db, league, now)} if persist else set()
     for event, rows in eligible_spreads(snap, now).items():
         if only is not None and event!=only:
+            continue
+        if event in already:
             continue
         q = rows[0]
         start=timestamp(q['kickoff'])
@@ -232,10 +237,18 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
         if client.clock() >= start:
             continue
         if persist:
+            ensure_lifecycle(db, client.clock())
+            shadow=freeze_shadow(db, row, client.clock())
+            row['shadow']=shadow
+            row['researchTrace']=run_pipeline(db, row, client.clock(), persist=True,
+                                              champion=current_champion(db))
+            row['researchStance']=row['researchTrace']['stance']
             db.save('agent-decision',league,row,client.clock())
-            freeze_shadow(db, row, client.clock())
             db.save('agent-next-check', league, {'decisionKey': row['decisionKey'], 'eventId': event,
                                                 'nextCheck': row['nextCheck'], 'cutoff': start.isoformat()}, client.clock())
+        else:
+            row['researchTrace']=run_pipeline(db, row, client.clock(), persist=False)
+            row['researchStance']=row['researchTrace']['stance']
         result.append(row)
     return result
 

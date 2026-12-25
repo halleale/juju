@@ -4,10 +4,16 @@ from zoneinfo import ZoneInfo
 
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
 from .agent_schedule import upcoming
+from .bankroll import load_settings, slate_exposure
+from .learning import current_champion, ensure_lifecycle, learning_payload
+from .lessons import lessons_for_spot
+from .market_analysis import analyze_market
 from .next_check import resolve
-from .performance import all_performance
+from .performance import all_performance, league_performance
 from .postmortem import latest_postmortem, latest_proposal
 from .providers import timestamp
+from .reeval import feed, latest_reeval
+from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
 from .store import utcnow
 
@@ -21,7 +27,7 @@ def open_store_from_env():
     return open_store()
 
 
-def compose_decision(db, row, now):
+def compose_decision(db, row, now, slate_rows=None):
     league = row['league']
     if league == 'ncaab':
         row = apply_college_context(row, context_updates(db, now).get(row['decisionKey']))
@@ -30,7 +36,7 @@ def compose_decision(db, row, now):
     resolved = resolve(follow, row.get('evidence') or [], now, row.get('researchCutoff') or row.get('kickoff')) if follow else None
     offers = row.get('offers') or []
     featured = _featured_offer(offers, row['home'])
-    return {
+    composed = {
         **row,
         'nextCheck': resolved or follow,
         'shadow': shadow,
@@ -40,8 +46,28 @@ def compose_decision(db, row, now):
         'featuredOffer': featured,
         'lineMovement': row.get('moves') or [],
         'researchStatus': _research_status(row),
-        'verdictLabel': _verdict_label(row, shadow),
     }
+    ensure_lifecycle(db, now)
+    trace = row.get('researchTrace') or latest_trace(db, league, row['decisionKey'])
+    if not trace:
+        trace = run_pipeline(db, composed, now, persist=False, slate_rows=slate_rows,
+                             champion=current_champion(db),
+                             performance=league_performance(db, league, now))
+    composed['researchTrace'] = trace
+    composed['researchStance'] = trace.get('stance')
+    composed['thesis'] = trace.get('thesis')
+    composed['marketAnalysis'] = trace.get('market')
+    composed['currentMarket'] = analyze_market(
+        db.recent('odds', f'{league}:spreads', 80),
+        league=league, event_id=row['eventId'], kickoff=row['kickoff'],
+        home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
+    composed['matchupDepth'] = trace.get('matchup')
+    composed['sizing'] = trace.get('sizing')
+    composed['latestReeval'] = latest_reeval(db, league, row['eventId'])
+    composed['lessons'] = lessons_for_spot(db, composed, trace.get('factorTags'))
+    composed['verdictLabel'] = _verdict_label(composed, shadow)
+    composed['bankroll'] = load_settings(db)
+    return composed
 
 
 def slate(db, league=None, now=None):
@@ -50,7 +76,8 @@ def slate(db, league=None, now=None):
     groups = {}
     for name in leagues:
         snap = db.latest('odds', f'{name}:spreads')
-        visible = [compose_decision(db, row, now) for row in saved_upcoming(db, name, now)]
+        raw = saved_upcoming(db, name, now)
+        visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
         today = [row for row in visible if _is_today(row, now)]
         groups[name] = {
             'league': name, 'title': TITLES[name],
@@ -66,7 +93,15 @@ def slate(db, league=None, now=None):
         'demoFixtures': False,
         'leagues': groups,
         'message': 'Frozen pregame research only. Public picks stay gated until a league beats the market out of sample.',
+        'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
     }
+
+
+def saved_upcoming_all(db, now):
+    rows = []
+    for league in LEAGUES:
+        rows.extend(saved_upcoming(db, league, now))
+    return rows
 
 
 def game(db, league, event_id, now=None):
@@ -130,6 +165,18 @@ def performance_payload(db, now=None):
         'postmortem': latest_postmortem(db),
         'proposal': latest_proposal(db),
         'ops': ops_health(db, now),
+        'learning': learning_payload(db, now),
+        'feed': feed(db, 20),
+    }
+
+
+def feed_payload(db, now=None):
+    now = now or utcnow()
+    return {
+        'generatedAt': now.isoformat(),
+        'recommendationsEnabled': False,
+        'events': feed(db),
+        'ops': ops_health(db, now),
     }
 
 
@@ -152,6 +199,13 @@ def _research_status(row):
 def _verdict_label(row, shadow):
     if row.get('coverProbability') is not None:
         return 'Gated'
+    stance = (row.get('researchStance') or {}).get('label')
+    if stance == 'PLAY':
+        return 'Research PLAY · unpublished'
+    if stance == 'PASS':
+        if _research_status(row) == 'sourced':
+            return 'Research PASS · unpublished'
+        return 'Research PASS · matchup evidence missing'
     status = (shadow or {}).get('status')
     if status in {'test_lean', 'test_pass'}:
         return 'Shadow lean · unpublished'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coverageCaption, formatOffer, formatOfferPair, leagueTitle } from './format';
+import { coverageCaption, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption } from './format';
 
 describe('format helpers', () => {
   it('labels the three live leagues', () => {
@@ -14,6 +14,11 @@ describe('format helpers', () => {
 
   it('does not treat a missing scan as a quiet market', () => {
     expect(coverageCaption('not_collected', null)).toMatch(/not a quiet slate/);
+  });
+
+  it('keeps research stance unpublished and sizes uncalibrated edges at zero units', () => {
+    expect(stanceCaption('PASS', 0)).toMatch(/unpublished/);
+    expect(formatUnits(0)).toContain('0.00');
   });
 
   it('shows both sides of the saved book pair', () => {
