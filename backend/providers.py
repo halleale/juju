@@ -9,12 +9,12 @@ import urllib.request
 from datetime import datetime, timezone
 
 from .booklinks import game_link
+from .odds_config import BOOKS, MARKET_KEYS, REGIONS, daily_credit_limit, monthly_credit_limit, odds_credit_cost
 from .store import BudgetExceeded, Store, utcnow
 
 SPORTS = {'nfl': 'americanfootball_nfl', 'ncaaf': 'americanfootball_ncaaf',
           'nba': 'basketball_nba', 'ncaab': 'basketball_ncaab'}
 MARKETS = {'h2h': 'Moneyline', 'spreads': 'Spread', 'totals': 'Total'}
-BOOKS = {'draftkings', 'fanduel', 'betmgm'}
 
 
 class ProviderError(Exception):
@@ -100,16 +100,39 @@ class Providers:
         previous = self.store.latest(provider, target)
         return previous if previous and (self.clock() - timestamp(previous['ingestedAt'])).total_seconds() < ttl else None
 
-    def odds(self, league, market='all'):
+    def events(self, league):
         if league not in SPORTS:
             raise ValueError('Unsupported league')
-        if market not in ('all', 'spreads', 'totals'):
+        key = os.environ.get('ODDS_API_KEY')
+        if not key:
+            raise ProviderError('ODDS_API_KEY is not configured on the server.')
+        params = urllib.parse.urlencode({'apiKey': key, 'dateFormat': 'iso'})
+        body, _ = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/events?{params}')
+        try:
+            raw = json.loads(body)
+        except (ValueError, TypeError):
+            raise ProviderError('Provider returned invalid JSON.') from None
+        if not isinstance(raw, list):
+            raise ProviderError('Unexpected events response shape.')
+        rows = []
+        for event in raw:
+            if not isinstance(event, dict) or event.get('sport_key') != SPORTS[league]:
+                continue
+            if timestamp(event.get('commence_time')) and event.get('id'):
+                rows.append({'eventId': event['id'], 'kickoff': event['commence_time'],
+                             'home': event.get('home_team'), 'away': event.get('away_team')})
+        return rows
+
+    def odds(self, league, market='all', ttl=None, closing=False):
+        if league not in SPORTS:
+            raise ValueError('Unsupported league')
+        if market not in MARKET_KEYS:
             raise ValueError('Unsupported market scope')
         target = league if market == 'all' else f'{league}:{market}'
-        markets = 'h2h,spreads,totals' if market == 'all' else market
-        credits = 3 if market == 'all' else 1
-        previous = self.cached('odds', target, ttl=300 if market == 'all' else 60)
-        if previous:
+        markets = MARKET_KEYS[market]
+        credits = odds_credit_cost(market)
+        previous = self.cached('odds', target, ttl=ttl if ttl is not None else (300 if market == 'all' else 60))
+        if previous and not closing:
             return previous
         key = os.environ.get('ODDS_API_KEY')
         if not key:
@@ -122,8 +145,8 @@ class Providers:
                 remaining = None
             if remaining is not None and remaining < credits:
                 raise BudgetExceeded('Reported provider quota is insufficient; no request was sent. Recheck the allowance after a plan reset or change.')
-        ticket = self.store.reserve('odds', credits, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), self.clock())
-        params = urllib.parse.urlencode({'apiKey': key, 'regions': 'us', 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso', 'includeLinks': 'true'})
+        ticket = self.store.reserve('odds', credits, daily_credit_limit(), monthly_credit_limit(), self.clock())
+        params = urllib.parse.urlencode({'apiKey': key, 'regions': ','.join(REGIONS), 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso', 'includeLinks': 'true'})
         body, headers = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/odds?{params}')
         headers = {k.lower(): v for k, v in headers.items()}
         try:
@@ -136,10 +159,18 @@ class Providers:
         except (ValueError, TypeError):
             raise ProviderError('Provider returned invalid JSON.') from None
         quotes = normalize_odds(raw, league, self.clock().isoformat())
-        if market != 'all':
-            quotes = [q for q in quotes if q['market'] == MARKETS[market]]
-        data = {'quotes': quotes, 'marketScope': market, 'providerQuota': {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}}
-        self.store.save('odds', target, data, self.clock())
+        wanted = {MARKETS[part] for part in markets.split(',')}
+        quotes = [q for q in quotes if q['market'] in wanted]
+        quota = {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}
+        data = {'quotes': quotes, 'marketScope': market, 'regions': list(REGIONS),
+                'closingCapture': bool(closing), 'providerQuota': quota}
+        now = self.clock()
+        self.store.save('odds', target, data, now)
+        for part in markets.split(','):
+            sliced = [q for q in quotes if q['market'] == MARKETS[part]]
+            self.store.save('odds', f'{league}:{part}', {**data, 'quotes': sliced, 'marketScope': part}, now)
+        if closing:
+            self.store.save('odds', f'{league}:close', data, now)
         return self.store.latest('odds', target)
 
     def college(self, year, week):

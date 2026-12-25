@@ -20,6 +20,7 @@ from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
 from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
@@ -40,7 +41,8 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
-PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET')}
+PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
+                ('/api/cron/cycle', 'GET')}
 
 
 class LoginBody(BaseModel):
@@ -184,7 +186,7 @@ def login(body: LoginBody):
 def providers():
     db = store()
     return {'monthlyBudgetUsd': 100, 'billingEnforced': False, 'recommendationsEnabled': False, 'providers': [
-        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf', 'nba', 'ncaab'], 'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), 'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), **db.usage('odds', utcnow())},
+        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf', 'nba', 'ncaab'], 'dailyLimit': daily_credit_limit(), 'monthlyLimit': monthly_credit_limit(), **db.usage('odds', utcnow())},
         {'id': 'cfbd', 'name': 'CollegeFootballData', 'configured': bool(os.getenv('CFBD_API_KEY')), 'leagues': ['ncaaf'], 'dailyLimit': int(os.getenv('CFBD_DAILY_REQUEST_LIMIT', '10')), 'monthlyLimit': int(os.getenv('CFBD_MONTHLY_REQUEST_LIMIT', '50')), **db.usage('cfbd', utcnow())},
         {'id': 'nflverse', 'name': 'nflverse schedules/results', 'configured': True, 'leagues': ['nfl'], 'dailyLimit': 1, 'monthlyLimit': 31, **db.usage('nflverse', utcnow())},
     ]}
@@ -333,6 +335,64 @@ def api_bankroll():
 def api_bankroll_save(body: BankrollBody):
     payload = {k: v for k, v in body.model_dump().items() if v is not None}
     return {'settings': save_settings(store(), payload, utcnow()), 'recommendationsEnabled': False}
+
+
+def _cron_authorized(request: Request):
+    import hashlib
+    import hmac
+    secret = os.getenv('CRON_SECRET', '').strip()
+    if len(secret) < 16:
+        return False
+    presented = request.headers.get('authorization', '')
+    bearer = presented.split(' ', 1)[1] if presented.lower().startswith('bearer ') else ''
+    header = request.headers.get('x-cron-secret', '')
+    candidate = bearer or header
+    if not candidate:
+        return False
+    return hmac.compare_digest(
+        hashlib.sha256(candidate.encode()).digest(),
+        hashlib.sha256(secret.encode()).digest(),
+    )
+
+
+@app.get('/api/cron/cycle')
+def api_cron_cycle(request: Request):
+    if not _cron_authorized(request):
+        return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
+    from .providers import Providers
+    from .worker import cycle
+    db = boot_store()
+    collect = bool(os.getenv('ODDS_API_KEY', '').strip())
+    receipt = cycle(Providers(db), collect=collect)
+    return {'ok': receipt.get('status') == 'ok', 'receipt': receipt, 'recommendationsEnabled': False}
+
+
+@app.post('/api/refresh')
+def api_refresh():
+    from .providers import ProviderError, Providers
+    from .store import BudgetExceeded
+    from .worker import cycle
+    db = boot_store()
+    last = db.latest('manual-refresh', 'odds')
+    now = utcnow()
+    if last and (now - timestamp(last['ingestedAt'])).total_seconds() < 60:
+        return JSONResponse({
+            'detail': 'Refresh is limited to once a minute.',
+            'oddsQuota': research_slate(db).get('oddsQuota'),
+        }, 429)
+    db.save('manual-refresh', 'odds', {'status': 'started'}, now)
+    if not os.getenv('ODDS_API_KEY', '').strip():
+        slate = research_slate(db)
+        return {'ok': False, 'reason': 'odds_key_unset', 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
+                'recommendationsEnabled': False}
+    try:
+        receipt = cycle(Providers(db), collect=True)
+    except (ProviderError, BudgetExceeded) as exc:
+        return JSONResponse({'detail': str(exc)}, 503)
+    slate = research_slate(db)
+    return {'ok': receipt.get('status') == 'ok', 'receipt': {'status': receipt.get('status'),
+            'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
+            'recommendationsEnabled': False}
 
 
 @app.get('/api/session')

@@ -5,7 +5,7 @@ from datetime import timedelta
 from .briefing import active_quotes, break_even
 from .providers import timestamp
 
-BOOK_NAMES={'draftkings':'DraftKings','fanduel':'FanDuel','betmgm':'BetMGM'}
+from .odds_config import BOOK_NAMES
 
 
 def evidence_moves(snap, earlier, event, home):

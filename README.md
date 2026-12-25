@@ -59,7 +59,8 @@ Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend
 
 | Variable | Purpose | If unset |
 | --- | --- | --- |
-| `ODDS_API_KEY` | Live spread/score collection | Saved snapshots only; no fictional odds |
+| `ODDS_API_KEY` | Live spread/score collection across US books and Pinnacle | Saved snapshots only; no fictional odds |
+| `CRON_SECRET` | Shared secret for `/api/cron/cycle` | Cron requests are rejected |
 | `JUJU_LLM_API_KEY` | Optional grounded LLM writer | Deterministic cited briefing |
 | `OPENAI_API_KEY` | Fallback LLM key when `JUJU_LLM_API_KEY` is unset | Same deterministic writer |
 | `DATABASE_URL` | PostgreSQL | SQLite at `RESEARCH_DB_PATH` |

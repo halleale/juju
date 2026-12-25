@@ -104,6 +104,14 @@ export type Game = {
   thesis?: Thesis;
   marketAnalysis?: MarketAnalysis;
   currentMarket?: MarketAnalysis;
+  sharpFair?: {
+    state: string;
+    fairHomeProb?: number;
+    fairAwayProb?: number;
+    fairHomeLine?: number | null;
+    bestUsOffer?: { bookKey?: string; selection?: string; line?: number; odds?: number } | null;
+    edgeVsSharp?: number | null;
+  };
   matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string }> };
   sizing?: Sizing;
   latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string };
@@ -130,6 +138,14 @@ export type SlateResponse = {
     marketSnapshotStatus: string;
     marketSnapshotAt: string | null;
   }>;
+  oddsQuota?: {
+    lastUpdatedAt: string | null;
+    creditsRemaining: number | null;
+    dailyReservedCredits: number;
+    monthlyReservedCredits: number;
+    dailyLimit: number;
+    monthlyLimit: number;
+  };
 };
 
 export type AskResponse = {

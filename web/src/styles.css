@@ -120,6 +120,10 @@ img, svg { max-width: 100%; }
 }
 .page-copy { margin: 0 0 16px; color: var(--body); max-width: 42rem; }
 
+.refresh-bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; }
+.refresh-bar button { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 999px; padding: 8px 14px; font-weight: 650; }
+.refresh-bar button:disabled { opacity: 0.6; }
+
 .filters {
   display: flex;
   flex-wrap: wrap;

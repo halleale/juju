@@ -14,6 +14,7 @@ from .postmortem import weekly_postmortem
 from .providers import ProviderError, Providers
 from .reeval import monitor
 from .research_view import saved_upcoming_all
+from .odds_config import daily_credit_limit, monthly_credit_limit
 from .store import BudgetExceeded, open_store, utcnow
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -25,8 +26,8 @@ def cycle(client, collect=False, college_official_notes=False):
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
         'intervalHintSeconds': int(os.getenv('JUJU_WORKER_INTERVAL', '300')),
         'budget': {
-            'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')),
-            'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')),
+            'dailyLimit': daily_credit_limit(),
+            'monthlyLimit': monthly_credit_limit(),
         },
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
         'reevaluations': [], 'recommendationsEnabled': False,

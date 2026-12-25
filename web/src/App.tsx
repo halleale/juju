@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
+  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
   promoteChallenger, rollbackChampion, saveBankroll,
 } from './api';
 import {
@@ -107,10 +107,25 @@ function SlatePage() {
   const playsOnly = params.get('view') === 'plays';
   const [data, setData] = useState<SlateResponse | null>(null);
   const [error, setError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState('');
   useEffect(() => {
     setError('');
     loadSlate(league).then(setData).catch((err: Error) => setError(err.message));
   }, [league]);
+  async function onRefresh() {
+    setRefreshing(true);
+    setRefreshNote('');
+    try {
+      const result = await refreshLiveOdds();
+      setData(result.slate);
+      setRefreshNote(result.ok ? 'Live odds refreshed.' : 'Live odds are unavailable until a server key is configured.');
+    } catch (err) {
+      setRefreshNote(err instanceof Error ? err.message : 'Refresh failed.');
+    } finally {
+      setRefreshing(false);
+    }
+  }
   const groups = useMemo(() => {
     if (!data) return [];
     return Object.values(data.leagues).map((group) => ({
@@ -136,6 +151,15 @@ function SlatePage() {
     <section>
       <h2 className="page-title">Today's slate</h2>
       <p className="page-copy">Scan the matchup, the saved price, and the unpublished research read in one glance.</p>
+      <div className="refresh-bar">
+        <button type="button" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Live Odds'}</button>
+        <p className="meta">
+          {data?.oddsQuota?.lastUpdatedAt ? `Last updated ${formatKickoff(data.oddsQuota.lastUpdatedAt)}` : 'No live odds snapshot yet.'}
+          {data?.oddsQuota?.creditsRemaining != null ? ` · ${data.oddsQuota.creditsRemaining} Odds API credits remaining` : ''}
+          {data?.oddsQuota ? ` · ${data.oddsQuota.dailyReservedCredits}/${data.oddsQuota.dailyLimit} today` : ''}
+        </p>
+      </div>
+      {refreshNote && <p className="muted">{refreshNote}</p>}
       <div className="filters">
         {LEAGUES.map((item) => (
           <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`}
@@ -183,6 +207,7 @@ function GameCard({ game }: { game: Game }) {
         <p className="quote">{formatOdds(offer?.odds)}</p>
       </div>
       <p className="meta">{offer?.bookKey || 'book unlisted'} · {formatUnits(game.sizing?.units)}</p>
+      {game.sharpFair?.state === 'observed' && <p className="meta">Pinnacle fair {game.sharpFair.fairHomeLine ?? 'n/a'} · no-vig {Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%</p>}
       <p className="thesis-line">{thesisHeadline([game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p>
     </Link>
   );
@@ -216,6 +241,7 @@ function GamePage() {
         <div className="hero-metrics">
           <div className="metric"><span>Best saved price</span><strong>{offer?.selection || 'Side'} {formatLine(offer?.line)} ({formatOdds(offer?.odds)})</strong></div>
           <div className="metric"><span>Book</span><strong>{offer?.bookKey || 'unlisted'}</strong></div>
+          <div className="metric"><span>Pinnacle fair</span><strong>{game.sharpFair?.state === 'observed' ? `${game.sharpFair.fairHomeLine ?? 'n/a'} · ${Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%` : 'Unavailable'}</strong></div>
           <div className="metric"><span>Suggested size</span><strong>{game.sizing?.units == null ? '—' : `${game.sizing.units.toFixed(2)} units`}</strong></div>
           <div className="metric"><span>Confidence</span><strong>{game.researchStatus.replace('_', ' ')}</strong></div>
         </div>

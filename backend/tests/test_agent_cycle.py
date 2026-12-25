@@ -63,13 +63,15 @@ class AgentCycleTests(unittest.TestCase):
             self.store.save('odds',league+':spreads',{'quotes':self.quotes(league)},self.now)
         first=run(self.client)
         self.assertEqual(run(self.client)['leagues']['nfl']['decisions'],first['leagues']['nfl']['decisions'])
-        def odds(league, scope):
+        self.now=self.now+timedelta(minutes=20)
+        def odds(league, scope, **_kwargs):
             if league=='nfl':
                 raise ProviderError('Limit test')
             return self.store.latest('odds',league+':'+scope)
         self.client.odds=odds
+        self.client.events=lambda league: [{'kickoff': q['kickoff']} for q in self.quotes(league)]
         self.client.transport=lambda *_: (_ for _ in ()).throw(ProviderError('Source not loaded'))
-        with patch('backend.agent_cycle.available_credits',return_value=20):
+        with patch('backend.agent_cycle.available_credits',return_value=200):
             report=run(self.client,collect=True)
         self.assertEqual(report['leagues']['nfl']['decisions'],first['leagues']['nfl']['decisions'])
         self.assertEqual(len(self.store.recent('agent-decision','nfl')),1)
@@ -90,7 +92,7 @@ class AgentCycleTests(unittest.TestCase):
             if league=='nfl':
                 raise ProviderError('Timed out')
             return {'data':{'results':normalize_finals([self.final(league)],league,self.now)}}
-        with patch('backend.agent_cycle.available_credits',return_value=20), patch('backend.agent_cycle.collect_finals',side_effect=scores):
+        with patch('backend.agent_cycle.available_credits',return_value=200), patch('backend.agent_cycle.collect_finals',side_effect=scores):
             report=run(self.client,collect=True)
         self.assertIn('Unverified results remain pending.',report['leagues']['nfl']['warnings'][0])
         self.assertEqual(report['leagues']['nfl']['stillPending'],1)

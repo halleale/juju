@@ -15,6 +15,8 @@ from .providers import timestamp
 from .reeval import feed, latest_reeval
 from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
+from .fair_value import sharp_fair_value
+from .odds_config import daily_credit_limit, monthly_credit_limit
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 
@@ -62,6 +64,9 @@ def compose_decision(db, row, now, slate_rows=None):
         db.recent('odds', f'{league}:spreads', 80),
         league=league, event_id=row['eventId'], kickoff=row['kickoff'],
         home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
+    latest = db.latest('odds', f'{league}:spreads')
+    quotes = [q for q in ((latest or {}).get('data') or {}).get('quotes') or [] if q.get('eventId') == row['eventId']]
+    composed['sharpFair'] = sharp_fair_value(quotes, home=row['home'], away=row['away'], market='Spread')
     composed['matchupDepth'] = trace.get('matchup')
     composed['sizing'] = trace.get('sizing')
     composed['latestReeval'] = latest_reeval(db, league, row['eventId'])
@@ -104,6 +109,27 @@ def slate(db, league=None, now=None):
                     if sample_visible else
                     'Frozen pregame research only. Public picks stay gated until a league beats the market out of sample.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
+        'oddsQuota': _odds_quota(db, now),
+    }
+
+
+def _odds_quota(db, now):
+    latest = db.latest('odds')
+    quota = ((latest or {}).get('data') or {}).get('providerQuota') or {}
+    usage = db.usage('odds', now)
+    remaining = quota.get('x-requests-remaining')
+    try:
+        remaining = int(remaining) if remaining is not None else None
+    except (TypeError, ValueError):
+        remaining = None
+    return {
+        'lastUpdatedAt': latest['ingestedAt'] if latest else None,
+        'creditsRemaining': remaining,
+        'creditsUsed': quota.get('x-requests-used'),
+        'dailyReservedCredits': usage['dailyReservedCredits'],
+        'monthlyReservedCredits': usage['monthlyReservedCredits'],
+        'dailyLimit': daily_credit_limit(),
+        'monthlyLimit': monthly_credit_limit(),
     }
 
 

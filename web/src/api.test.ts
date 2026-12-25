@@ -10,4 +10,9 @@ describe('API error contract', () => {
   it('keeps a plain-text failure readable', () => {
     expect(readableError('Authentication required.', 401)).toBe('Authentication required.');
   });
+
+  it('explains a rate-limited live odds refresh', () => {
+    expect(readableError(JSON.stringify({ detail: 'Refresh is limited to once a minute.' }), 429))
+      .toBe('Refresh is limited to once a minute.');
+  });
 });

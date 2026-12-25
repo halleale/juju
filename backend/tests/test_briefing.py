@@ -114,7 +114,7 @@ class BriefingTests(unittest.TestCase):
                 self.assertEqual(db.briefing(second['snapshotId'])[0]['state'], 'change')
                 with patch('backend.api.utcnow', return_value=now+timedelta(minutes=3)):
                     self.assertEqual(slate('nfl', 'spreads')['findings'][0]['state'], 'insufficient')
-                self.assertEqual(db.usage('odds', now)['dailyReservedCredits'], 3)
+                self.assertEqual(db.usage('odds', now)['dailyReservedCredits'], 6)
 
     def test_bounded_runner_skips_missed_slots(self):
         with tempfile.TemporaryDirectory() as d:

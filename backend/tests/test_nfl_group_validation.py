@@ -35,7 +35,7 @@ class GroupTests(unittest.TestCase):
     def clock(self):
         return self.now
 
-    def odds(self,league,market):
+    def odds(self,league,market,**_kwargs):
         self.calls+=1
         self.assertEqual((league,market),('nfl','spreads'))
         source_time=(self.at-timedelta(minutes=2)).isoformat()
