@@ -1,6 +1,6 @@
-# Shared football research backend
+# Juju research backend
 
-Selected stack: The Odds API for NFL/NCAAF odds, CollegeFootballData for college research, nflverse for initial NFL schedules/results. No SportsDataIO integration and no paid subscription is purchased by this code.
+Three-league FastAPI research service for NFL, NBA, and men's college basketball. The Odds API supplies timestamped spreads and scores. Official NFL/NBA reports, nflverse, and first-party college notes supply evidence. SQLite is the zero-config store; set `DATABASE_URL` for PostgreSQL.
 
 ## Start locally
 
@@ -12,14 +12,9 @@ python3 -m venv .venv
 RESEARCH_ALLOW_LOOPBACK_DEV=1 .venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
-The read-only API serves cached snapshots; app requests never trigger provider calls. SQLite is a local prototype store; migrate to PostgreSQL and managed ingestion before a shared public deployment. The API is closed by default except for a data-free liveness probe. For private
-server-to-server staging, inject a random 32–128 character URL-safe
-`JUJU_RESEARCH_SERVICE_TOKEN` through the server's secret manager and send it
-as a bearer header over TLS. Never put this service credential in Expo, web
-JavaScript, a preview, or a repository. The eventual mobile client needs
-per-user authentication at a trusted backend gateway; the shared service
-token is not a public launch solution. Leave `RESEARCH_ALLOW_LOOPBACK_DEV`
-unset outside direct localhost-only development.
+The API serves cached snapshots; app requests never trigger provider calls. The web contract lives under `/api/slate`, `/api/games/{league}/{eventId}`, `/api/ask`, `/api/performance`, and `/api/ops`. The API is closed by default except for `/health` and login. Use per-user login (`JUJU_OWNER_PASSWORD` + `JUJU_AUTH_SECRET`), a trusted gateway header, or a server-side `JUJU_RESEARCH_SERVICE_TOKEN`. Never put the service token in web JavaScript or Expo. Leave `RESEARCH_ALLOW_LOOPBACK_DEV` unset outside direct localhost-only development.
+
+Worker: `python -m backend.worker --db .data/research.sqlite --once`. Use `--collect --interval 300` on a hosted scheduler.
 
 ## Credentials and collection
 

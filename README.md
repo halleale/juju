@@ -1,50 +1,87 @@
-# juju — NFL research prototype
+# Juju — web-first AI sports betting research agent
 
-iOS-first React Native / Expo app with a web build for development. NFL and FBS college football sample research is available locally. An optional read-only backend serves separately labeled provider quotes; this is not a production recommendation service.
+Juju is a three-league research agent for **NFL**, **NBA**, and **men's college basketball**. It freezes exact pregame offers, keeps an append-only audit trail, grades those original quotes, and explains the sourced case without inventing prices, injuries, or probabilities.
 
-## Run
+Public cover/pass picks stay gated until a league beats the market out of sample. Shadow leans are research-only and labeled unpublished.
 
-Requires Node 22.13+ (Node 24 used here).
+The production client is the **web app** in `web/`. It talks to a FastAPI research contract so a later mobile app can reuse the same API. The older Expo sample-data demos remain in the repo root and `mobile/` and are isolated from the live path. See [docs/DEMO.md](docs/DEMO.md).
+
+## Architecture
+
+1. **Collectors and worker** (`backend/agent_cycle.py`, `backend/worker.py`) save timestamped spread snapshots, official availability, and frozen decisions 60–75 minutes before start when the window is met.
+2. **Append-only store** (`backend/store.py`) uses SQLite by default. Set `DATABASE_URL` for PostgreSQL. Historical snapshots are never overwritten.
+3. **Grounded reasoning** (`backend/reasoning.py`) reads only frozen evidence and returns a thesis, countercase, invalidators, and citations. Without `JUJU_LLM_API_KEY`, a deterministic writer is used.
+4. **Shadow forecasts, CLV, and weekly post-mortems** stay unpublished. Change proposals are versioned and never auto-applied.
+5. **Web app** (`web/`) shows today's slate, verdict-first briefings, Ask Juju, and performance/health.
+
+Missing data is never treated as healthy, quiet, or a pass.
+
+## Run locally
+
+Requires Python 3.12+ and Node 22+.
 
 ```sh
-cd /workspace/juju
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements-dev.txt
+RESEARCH_ALLOW_LOOPBACK_DEV=1 .venv/bin/python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal:
+
+```sh
+cd web
 npm ci
-npm start
+npm run dev
 ```
 
-Use a compatible Expo Go client on a device, or a native development build. Native iOS compilation needs macOS/Xcode or an EAS build; neither was performed in this cloud workspace. SDK 57 client availability must be checked for your device.
+Open the Vite URL (default `http://127.0.0.1:5173`). The dev server proxies `/api` and `/health` to the FastAPI process. Loopback development does not put a shared service token in the browser.
+
+Collect or replay research without publishing picks:
 
 ```sh
-npm run web
-npm run typecheck
-npm test
-npm run build:web
+.venv/bin/python -m backend.worker --db .data/research.sqlite --once
+.venv/bin/python -m backend.agent_cycle --db .data/research.sqlite
 ```
 
-If Expo metadata services are blocked, `EXPO_OFFLINE=1 npm run web` uses the installed SDK without fetching metadata. Dependencies must already be installed. In the cloud workspace use `npm_config_cache=/workspace/.npm-cache` if the default cache is not writable.
+Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend provider credits.
 
-## Implemented
+## Environment
 
-- Onboarding and book preferences.
-- NFL/NCAAF league selection, persisted on device, with separate fictional FBS scenarios.
-- Picks, Games, My Picks, Results, recommendation details, and watching/withdrawn/settled examples.
-- Separate saved research and manually entered external bets, persisted on device with AsyncStorage.
-- Exact-price sample calculations with push-aware expected return.
-- Deterministic contextual assistant with explicit sample-data provenance, unsupported-market handling, and no invented live information.
-- Original quote retained independently of entered book, line, odds, and optional stake.
-- Structured decision briefs: factor observations, relevance, opposing evidence, model-use labels, source IDs and original timestamps, and conditions for reevaluation.
-- Interactive exact-line price checker with conservative probability sensitivity and explicit abstention reasons.
-- Shared qualification gates used by price checking and the demo assistant: stale quotes, missing provenance, unresolved critical inputs, fictional evidence, and unvalidated models cannot qualify.
-- Local record deletion and clearing.
+| Variable | Purpose | If unset |
+| --- | --- | --- |
+| `ODDS_API_KEY` | Live spread/score collection | Saved snapshots only; no fictional odds |
+| `JUJU_LLM_API_KEY` | Optional grounded LLM writer | Deterministic cited briefing |
+| `DATABASE_URL` | PostgreSQL | SQLite at `RESEARCH_DB_PATH` |
+| `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login | Loopback dev or service token |
+| `JUJU_RESEARCH_SERVICE_TOKEN` | Server-to-server access | Do not ship this to a client |
+| `JUJU_TRUSTED_GATEWAY=1` | Trust `X-Juju-User` from a gateway | Header ignored |
 
-All fixtures and results are fictional. Fixed demo dates expire; changing the sample fixture dates is a development task, not a live-feed refresh. Manual bet settlement is deliberately pending, because changed lines require real scores and book rules. No validated numerical edge, acceptable-price threshold, or live recommendation is published.
+See [.env.example](.env.example) and [backend/README.md](backend/README.md).
 
-## Smoke test
+## Tests
 
-Explore the demo, open Buffalo, ask about -125 (expect a pass), save research, record a separate bet at a different price, and inspect My Picks. Reload: both records should persist separately. Filter all books off: expect an empty Picks state while Games remains available. Results must retain the withdrawn sample and its outcome. Clear local records in Preferences.
+```sh
+python -m unittest discover -s backend/tests -v
+cd web && npm ci && npm run typecheck && npm test && npm run build
+```
 
-In a decision brief, inspect supporting and opposing factors, open their source records, and enter -125 in the price checker. Positive arithmetic must still show no actionable recommendation. In Detroit, change +3 to +3.5: pricing must be suppressed and a new evaluation required. The sample probability range is an authored sensitivity scenario, not a measured confidence interval. The illustrative qualification rule is unvalidated and does not enable publication.
+Legacy Expo tests remain available with `npm test` at the repo root and in `mobile/`.
 
-## Next milestone
+## Production
 
-See [BUILD_PLAN.md](BUILD_PLAN.md) and [backend setup](backend/README.md). The provider backend has shared caching, persistent request caps, read-only research endpoints, and explicit collection commands. NFL schedule collection has been checked independently; odds and college data require credentials and live validation. No paid subscriptions, user authentication, live AI agent, live grading, model training, notifications, or production eligibility controls are configured. Do not submit this prototype as a production betting product.
+Build the image with `docker build -t juju .`. Run the API and a separate worker:
+
+```sh
+docker run --env-file .env -p 8000:8000 juju
+docker run --env-file .env juju python -m backend.worker --collect --interval 300
+```
+
+Use PostgreSQL, TLS, and either per-user login or a trusted auth gateway. Keep provider keys and `JUJU_AUTH_SECRET` on the server.
+
+## Invariants
+
+- Never overwrite historical snapshots or frozen offers.
+- Never treat missing injury, minutes, ratings, or market data as healthy, quiet, or average.
+- Never invent lines, prices, injuries, or cover probabilities.
+- Grade the exact saved offer, including pushes.
+- Keep public picks gated; shadow output is labeled unpublished.

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: juju
+          POSTGRES_PASSWORD: juju
+          POSTGRES_DB: juju
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U juju -d juju"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Run backend tests
+        env:
+          JUJU_TEST_DATABASE_URL: postgresql://juju:juju@127.0.0.1:5432/juju
+        run: python -m unittest discover -s backend/tests -v
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  legacy-frontends:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Root Expo demo tests and typecheck
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+      - name: Mobile research client tests
+        working-directory: mobile
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
