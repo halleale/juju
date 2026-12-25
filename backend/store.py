@@ -51,6 +51,13 @@ def is_postgres_url(url):
     return url.startswith(('postgres://', 'postgresql://'))
 
 
+def _postgres_url(url):
+    converted = url.replace('postgres://', 'postgresql://', 1)
+    if published_runtime() and 'sslmode=' not in converted:
+        converted += ('&' if '?' in converted else '?') + 'sslmode=require'
+    return converted
+
+
 class Store:
     def __init__(self, path=None, url=None):
         chosen = (url or '').strip()
@@ -58,7 +65,7 @@ class Store:
             chosen = database_url()
         if chosen and is_postgres_url(chosen):
             self.backend = 'postgres'
-            self.url = chosen.replace('postgres://', 'postgresql://', 1)
+            self.url = _postgres_url(chosen)
             parsed = urlparse(self.url)
             self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('/tmp') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)

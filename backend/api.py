@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, hash_password, identify, issue_token, verify_password
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -76,7 +76,11 @@ def web_dist():
     configured = os.getenv('JUJU_WEB_DIST', '').strip()
     if configured:
         return Path(configured)
-    return Path(__file__).resolve().parents[1] / 'web' / 'dist'
+    root = Path(__file__).resolve().parents[1]
+    for candidate in (root / 'web' / 'dist', root / 'public'):
+        if (candidate / 'index.html').is_file():
+            return candidate
+    return root / 'web' / 'dist'
 
 
 def is_public_ui(path, method):
@@ -154,7 +158,7 @@ def auth_status(request: Request):
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
     return {'loginEnabled': password_login and not hosted,
             'loopbackDev': os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
-            'gatewayEnabled': os.getenv('JUJU_TRUSTED_GATEWAY') == '1',
+            'gatewayEnabled': gateway_enabled(),
             'hostedSignIn': hosted,
             'viewerName': identity.get('name') if identity.get('verified') else None,
             'viewerSimulated': bool(identity.get('simulated'))}
@@ -169,7 +173,9 @@ def login(body: LoginBody):
         return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
     token = issue_token(user['username'])
     response = JSONResponse({'username': user['username'], 'tokenType': 'Bearer'})
-    response.set_cookie(COOKIE, token, httponly=True, samesite='lax', secure=os.getenv('JUJU_COOKIE_SECURE') == '1')
+    from .cursor_identity import published_app
+    secure_cookie = os.getenv('JUJU_COOKIE_SECURE') == '1' or published_app()
+    response.set_cookie(COOKIE, token, httponly=True, samesite='lax', secure=secure_cookie)
     response.headers['Cache-Control'] = 'no-store'
     return response
 

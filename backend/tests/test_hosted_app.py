@@ -81,3 +81,7 @@ class HostedAppTests(TestCase):
             self.assertTrue(status.json()['hostedSignIn'])
             denied = client.get('/api/slate')
             self.assertEqual(denied.status_code, 401)
+            self.assertEqual(denied.headers['content-type'].split(';')[0], 'application/json')
+            rewritten = client.get('/app')
+            self.assertEqual(rewritten.status_code, 200)
+            self.assertIn('text/html', rewritten.headers['content-type'])
