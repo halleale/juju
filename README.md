@@ -62,7 +62,8 @@ Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend
 | `ODDS_API_KEY` | Live spread/score collection across US books and Pinnacle | Saved snapshots only; no fictional odds |
 | `CRON_SECRET` | Shared secret for `/api/cron/cycle` | Cron requests are rejected |
 | `JUJU_LLM_API_KEY` | Optional grounded LLM writer | Deterministic cited briefing |
-| `OPENAI_API_KEY` | Fallback LLM key when `JUJU_LLM_API_KEY` is unset | Same deterministic writer |
+| `OPENAI_API_KEY` | Fallback LLM key and live web research when `JUJU_LLM_API_KEY` is unset | Same deterministic writer; web research stays unavailable |
+| `JUJU_RESEARCH_MODEL` | OpenAI Responses model for live web research | `gpt-4.1-mini`, with a fallback model if that name is rejected |
 | `DATABASE_URL` | PostgreSQL | SQLite at `RESEARCH_DB_PATH` |
 | `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login for local/self-hosted runs | Loopback dev or service token |
 | `JUJU_SAMPLE_DATA=1` | Labeled offline sample slate when live odds are absent | Empty coverage states |
