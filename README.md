@@ -37,6 +37,15 @@ npm run dev
 
 Open the Vite URL (default `http://127.0.0.1:5173`). The dev server proxies `/api` and `/health` to the FastAPI process. Loopback development does not put a shared service token in the browser.
 
+To serve the production web bundle and API on one port:
+
+```sh
+npm run build:hosted
+JUJU_SAMPLE_DATA=1 npm run start:hosted
+```
+
+Open `http://127.0.0.1:8000`.
+
 Collect or replay research without publishing picks:
 
 ```sh
@@ -52,8 +61,10 @@ Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend
 | --- | --- | --- |
 | `ODDS_API_KEY` | Live spread/score collection | Saved snapshots only; no fictional odds |
 | `JUJU_LLM_API_KEY` | Optional grounded LLM writer | Deterministic cited briefing |
+| `OPENAI_API_KEY` | Fallback LLM key when `JUJU_LLM_API_KEY` is unset | Same deterministic writer |
 | `DATABASE_URL` | PostgreSQL | SQLite at `RESEARCH_DB_PATH` |
-| `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login | Loopback dev or service token |
+| `JUJU_AUTH_SECRET`, `JUJU_OWNER_PASSWORD` | Per-user web login for local/self-hosted runs | Loopback dev or service token |
+| `JUJU_SAMPLE_DATA=1` | Labeled offline sample slate when live odds are absent | Empty coverage states |
 | `JUJU_RESEARCH_SERVICE_TOKEN` | Server-to-server access | Do not ship this to a client |
 | `JUJU_TRUSTED_GATEWAY=1` | Trust `X-Juju-User` from a gateway | Header ignored |
 | `JUJU_WEEKLY_POSTMORTEM=1` | Monday miss review and lesson capture | Set `0` to skip the weekly write |
@@ -71,14 +82,15 @@ Legacy Expo tests remain available with `npm test` at the repo root and in `mobi
 
 ## Production
 
-Build the image with `docker build -t juju .`. Run the API and a separate worker:
+Build the image with `docker build -t juju .`. The container serves the web bundle and `/api/*` on one port and can run the research cycle in-process:
 
 ```sh
 docker run --env-file .env -p 8000:8000 juju
-docker run --env-file .env juju python -m backend.worker --collect --interval 300
 ```
 
-Use PostgreSQL, TLS, and either per-user login or a trusted auth gateway. Keep provider keys and `JUJU_AUTH_SECRET` on the server.
+A separate worker remains available with `python -m backend.worker --collect --interval 300`.
+
+Use PostgreSQL, TLS, and either per-user login or a trusted auth gateway for self-hosted runs. On a private Grok Build publish, Grok Bot sign-in is the access gate and `cursor-app.json` requests the hosted Postgres database. Keep provider keys and `JUJU_AUTH_SECRET` on the server.
 
 ## Invariants
 

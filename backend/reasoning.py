@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from .agent_writeup import narrative
+from .llm_key import llm_api_key
 
 PROMPT_VERSION = 'juju-reason-v1'
 LINE_RE = re.compile(r'(?<![\w.])([+-]?\d+(?:\.\d+)?)')
@@ -14,7 +15,7 @@ ODDS_RE = re.compile(r'(?<![\w])([+-]\d{3,4})(?![\w])')
 
 
 def llm_configured():
-    return bool(os.getenv('JUJU_LLM_API_KEY', '').strip())
+    return bool(llm_api_key())
 
 
 def frozen_packet(row):
@@ -134,7 +135,7 @@ def _numbers_grounded(text, packet):
 
 
 def _complete(packet):
-    key = os.getenv('JUJU_LLM_API_KEY', '').strip()
+    key = llm_api_key()
     base = os.getenv('JUJU_LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
     model = os.getenv('JUJU_LLM_MODEL', 'gpt-4o-mini')
     body = json.dumps({

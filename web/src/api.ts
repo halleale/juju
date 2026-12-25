@@ -69,7 +69,13 @@ export function login(username: string, password: string): Promise<{ username: s
   return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
 }
 
-export function authStatus(): Promise<{ loginEnabled: boolean; loopbackDev: boolean }> {
+export function authStatus(): Promise<{
+  loginEnabled: boolean;
+  loopbackDev: boolean;
+  hostedSignIn?: boolean;
+  viewerName?: string | null;
+  viewerSimulated?: boolean;
+}> {
   return request('/api/auth/status');
 }
 

@@ -15,6 +15,7 @@ from .providers import timestamp
 from .reeval import feed, latest_reeval
 from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
+from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 
 ET = ZoneInfo('America/New_York')
@@ -72,12 +73,19 @@ def compose_decision(db, row, now, slate_rows=None):
 
 def slate(db, league=None, now=None):
     now = now or utcnow()
+    if sample_data_enabled():
+        ensure_sample_data(db, now)
+    hide_sample = live_snapshot_present(db)
     leagues = [league] if league in LEAGUES else list(LEAGUES)
     groups = {}
+    sample_visible = False
     for name in leagues:
         snap = db.latest('odds', f'{name}:spreads')
         raw = saved_upcoming(db, name, now)
+        if hide_sample:
+            raw = [row for row in raw if not row.get('sample')]
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
+        sample_visible = sample_visible or any(row.get('sample') for row in raw)
         today = [row for row in visible if _is_today(row, now)]
         groups[name] = {
             'league': name, 'title': TITLES[name],
@@ -90,9 +98,11 @@ def slate(db, league=None, now=None):
     return {
         'generatedAt': now.isoformat(),
         'recommendationsEnabled': False,
-        'demoFixtures': False,
+        'demoFixtures': sample_visible,
         'leagues': groups,
-        'message': 'Frozen pregame research only. Public picks stay gated until a league beats the market out of sample.',
+        'message': ('Sample offline research is shown because live odds are not configured. These rows are not real offers.'
+                    if sample_visible else
+                    'Frozen pregame research only. Public picks stay gated until a league beats the market out of sample.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
     }
 
@@ -108,12 +118,17 @@ def game(db, league, event_id, now=None):
     now = now or utcnow()
     if league not in LEAGUES:
         return None
-    rows = [compose_decision(db, row, now) for row in saved_upcoming(db, league, now)]
+    if sample_data_enabled():
+        ensure_sample_data(db, now)
+    rows = [compose_decision(db, row, now) for row in saved_upcoming(db, league, now)
+            if not (live_snapshot_present(db) and row.get('sample'))]
     match = next((row for row in rows if row['eventId'] == event_id), None)
     if match:
         return match
     for item in db.recent('agent-decision', league, 1024):
         if item['data'].get('eventId') == event_id:
+            if live_snapshot_present(db) and item['data'].get('sample'):
+                continue
             return compose_decision(db, item['data'], now)
     return None
 
