@@ -5,7 +5,9 @@ from .briefing import break_even
 from .nfl_market_signals import close_comparison
 from .providers import timestamp
 
-BOOKS = ('draftkings', 'fanduel', 'betmgm')
+from .odds_config import US_BOOKS
+
+BOOKS = US_BOOKS
 
 
 def grade_clv(history, offer, kickoff):
@@ -35,7 +37,7 @@ def grade_clv(history, offer, kickoff):
 
 
 def attach_settlement_clv(db, league, decision, settled, now):
-    history = db.recent('odds', f'{league}:spreads', 80)
+    history = db.recent('odds', f'{league}:close', 20) + db.recent('odds', f'{league}:spreads', 80)
     tip = decision.get('kickoff')
     graded = []
     for offer in settled.get('offers', []):

@@ -36,8 +36,8 @@ def run(client, scan=collect, nba_report=collect_report):
     start = client.clock()
     before = client.store.usage('odds', start)
     limits = [(i, int(os.getenv(k, default))) for i,k,default in (
-        ('dailyReservedCredits','ODDS_DAILY_CREDIT_LIMIT','30'),
-        ('monthlyReservedCredits','ODDS_MONTHLY_CREDIT_LIMIT','450'))]
+        ('dailyReservedCredits','ODDS_DAILY_CREDIT_LIMIT','650'),
+        ('monthlyReservedCredits','ODDS_MONTHLY_CREDIT_LIMIT','19000'))]
     if any(before[i] + minimum > cap for i,cap in limits):
         raise BudgetExceeded('No room for all three leagues within Juju’s credit cap.')
     result = {'market':'spreads','initialCreditsRemaining':remaining,'leagueChecks':{},

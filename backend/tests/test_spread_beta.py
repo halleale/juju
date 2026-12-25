@@ -27,14 +27,14 @@ class SpreadBetaTests(unittest.TestCase):
                              markets=[dict(key='spreads', last_update='2026-12-01T16:59:30Z',
                              outcomes=[dict(name='Home', price=-110, point=-2.5)]),
                              dict(key='h2h', outcomes=[dict(name='Home', price=100)])])])
-                return json.dumps([event]).encode(), {'x-requests-last': '1', 'x-requests-remaining': '499'}
+                return json.dumps([event]).encode(), {'x-requests-last': '2', 'x-requests-remaining': '499'}
             client = Providers(db, transport=fake_transport, clock=lambda: now)
             with patch.dict(os.environ, {'ODDS_API_KEY':'fixture', 'RESEARCH_DB_PATH':path}):
                 self.assertEqual(slate('nfl', 'spreads')['status'], 'unavailable')
                 snap = client.odds('nfl', 'spreads')
                 self.assertEqual(client.odds('nfl', 'spreads')['snapshotId'], snap['snapshotId'])
                 self.assertEqual(sent, ['spreads'])
-                self.assertEqual(db.usage('odds', now)['monthlyReservedCredits'], 1)
+                self.assertEqual(db.usage('odds', now)['monthlyReservedCredits'], 2)
                 self.assertEqual(slate('nfl')['status'], 'unavailable')
                 with patch('backend.api.utcnow', return_value=now):
                     result = slate('nfl', 'spreads')
@@ -74,4 +74,4 @@ class SpreadBetaTests(unittest.TestCase):
                 self.assertFalse(nba['findings'][0]['moves'][0]['keyNumber'])
                 self.assertIsNone(nba['findings'][0]['injuries'])
                 self.assertEqual(ncaa['findings'][0]['state'],'insufficient')
-                self.assertEqual(db.usage('odds',now)['dailyReservedCredits'],3)
+                self.assertEqual(db.usage('odds',now)['dailyReservedCredits'],6)

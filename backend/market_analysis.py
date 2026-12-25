@@ -5,9 +5,10 @@ from math import isfinite
 from statistics import median
 
 from .briefing import break_even
+from .odds_config import SHARP_BOOK, US_BOOKS
 from .providers import timestamp
 
-BOOKS = ('draftkings', 'fanduel', 'betmgm')
+BOOKS = (*US_BOOKS, SHARP_BOOK)
 NFL_KEYS = (3, 7, 10, 14)
 BASKETBALL_KEYS = (1, 4, 5, 7)
 STEAM_POINTS = 1.0
@@ -77,7 +78,7 @@ def analyze_market(history, *, league, event_id, kickoff, home, away, selection=
             'firstSavedLine': consensus_open,
             'currentLine': consensus_now,
             'lineMove': consensus_now - consensus_open,
-            'completeThreeBook': set(books) >= set(BOOKS),
+            'completeThreeBook': len(set(books) & set(US_BOOKS)) >= 3,
         },
         'bestPrice': {'bookKey': best[0], **best[1]['latestSaved']},
         'worstPrice': {'bookKey': worst[0], **worst[1]['latestSaved']},

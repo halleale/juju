@@ -75,13 +75,59 @@ class HostedAppTests(TestCase):
             client = TestClient(app)
             home = client.get('/')
             self.assertEqual(home.status_code, 200)
+            self.assertEqual(home.headers['content-type'], 'text/html; charset=utf-8')
+            self.assertNotIn('content-disposition', home.headers)
             self.assertIn('Juju', home.text)
+            self.assertNotIn('registerRootComponent', home.text)
+            head = client.head('/')
+            self.assertEqual(head.status_code, 200)
+            self.assertEqual(head.headers['content-type'], 'text/html; charset=utf-8')
+            asset = client.get('/assets/app.js')
+            self.assertEqual(asset.status_code, 200)
+            self.assertEqual(asset.headers['content-type'], 'application/javascript; charset=utf-8')
+            self.assertNotIn('content-disposition', asset.headers)
             status = client.get('/api/auth/status')
             self.assertEqual(status.status_code, 200)
             self.assertTrue(status.json()['hostedSignIn'])
+            self.assertFalse(status.json()['loginEnabled'])
             denied = client.get('/api/slate')
             self.assertEqual(denied.status_code, 401)
             self.assertEqual(denied.headers['content-type'].split(';')[0], 'application/json')
             rewritten = client.get('/app')
             self.assertEqual(rewritten.status_code, 200)
             self.assertIn('text/html', rewritten.headers['content-type'])
+
+    def test_missing_build_still_returns_html_for_a_signed_out_visitor(self):
+        missing = Path(self.temp.name) / 'missing-dist'
+        env = {
+            'CURSOR_APP_ID': 'app_test',
+            'RESEARCH_DB_PATH': self.path,
+            'JUJU_WEB_DIST': str(missing),
+            'JUJU_HOSTED_WORKER': '0',
+        }
+        with patch.dict('os.environ', env, clear=True):
+            from backend.api import app
+            home = TestClient(app).get('/')
+            self.assertEqual(home.status_code, 200)
+            self.assertEqual(home.headers['content-type'], 'text/html; charset=utf-8')
+            self.assertIn('<title>juju</title>', home.text)
+
+    def test_published_app_rejects_owner_password_login(self):
+        env = {
+            'CURSOR_APP_ID': 'app_test',
+            'RESEARCH_DB_PATH': self.path,
+            'JUJU_WEB_DIST': str(self.dist),
+            'JUJU_HOSTED_WORKER': '0',
+            'JUJU_OWNER_USER': 'alex',
+            'JUJU_OWNER_PASSWORD': 'correct-horse',
+            'JUJU_AUTH_SECRET': 's' * 32,
+        }
+        with patch.dict('os.environ', env, clear=True):
+            from backend.api import app
+            from backend.auth import COOKIE, issue_token
+            client = TestClient(app)
+            denied = client.post('/api/auth/login', json={'username': 'alex', 'password': 'correct-horse'})
+            self.assertEqual(denied.status_code, 401)
+            self.assertNotIn(COOKIE, denied.cookies)
+            client.cookies.set(COOKIE, issue_token('alex'))
+            self.assertEqual(client.get('/api/slate').status_code, 401)

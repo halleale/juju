@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
+  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
   promoteChallenger, rollbackChampion, saveBankroll,
 } from './api';
 import {
@@ -91,8 +91,10 @@ function LoginBox() {
   );
 }
 
-function VerdictBadge({ game }: { game: Pick<Game, 'verdictLabel' | 'researchStance' | 'shadowLeanStatus'> }) {
-  const kind = verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus);
+function VerdictBadge({ game }: { game: Pick<Game, 'verdictLabel' | 'researchStance' | 'shadowLeanStatus' | 'pick'> }) {
+  const kind = game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN' || game.pick?.tier === 'PASS'
+    ? game.pick.tier
+    : verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus);
   return <span className={`badge ${kind.toLowerCase()}`}>{kind}</span>;
 }
 
@@ -107,10 +109,25 @@ function SlatePage() {
   const playsOnly = params.get('view') === 'plays';
   const [data, setData] = useState<SlateResponse | null>(null);
   const [error, setError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNote, setRefreshNote] = useState('');
   useEffect(() => {
     setError('');
     loadSlate(league).then(setData).catch((err: Error) => setError(err.message));
   }, [league]);
+  async function onRefresh() {
+    setRefreshing(true);
+    setRefreshNote('');
+    try {
+      const result = await refreshLiveOdds();
+      setData(result.slate);
+      setRefreshNote(result.ok ? 'Live odds and research refreshed.' : 'Live odds are unavailable until a server key is configured.');
+    } catch (err) {
+      setRefreshNote(err instanceof Error ? err.message : 'Refresh failed.');
+    } finally {
+      setRefreshing(false);
+    }
+  }
   const groups = useMemo(() => {
     if (!data) return [];
     return Object.values(data.leagues).map((group) => ({
@@ -135,7 +152,16 @@ function SlatePage() {
   return (
     <section>
       <h2 className="page-title">Today's slate</h2>
-      <p className="page-copy">Scan the matchup, the saved price, and the unpublished research read in one glance.</p>
+      <p className="page-copy">Scan the matchup, the best saved price, and the cover read in one glance.</p>
+      <div className="refresh-bar">
+        <button type="button" onClick={onRefresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Live Odds & Research'}</button>
+        <p className="meta">
+          {data?.oddsQuota?.lastUpdatedAt ? `Last updated ${formatKickoff(data.oddsQuota.lastUpdatedAt)}` : 'No live odds snapshot yet.'}
+          {data?.oddsQuota?.creditsRemaining != null ? ` · ${data.oddsQuota.creditsRemaining} Odds API credits remaining` : ''}
+          {data?.oddsQuota ? ` · ${data.oddsQuota.dailyReservedCredits}/${data.oddsQuota.dailyLimit} today` : ''}
+        </p>
+      </div>
+      {refreshNote && <p className="muted">{refreshNote}</p>}
       <div className="filters">
         {LEAGUES.map((item) => (
           <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`}
@@ -150,6 +176,17 @@ function SlatePage() {
       {error && <p className="bad">{error}</p>}
       {!data && !error && <p className="muted">Loading frozen research…</p>}
       {data && <div className={`notice ${data.demoFixtures ? 'warn' : ''}`}>{data.message}</div>}
+      {data && <p className="meta">{data.webResearch?.state === 'live' ? 'Live web research is configured.' : 'Live web research is unavailable.'}</p>}
+      {data && (
+        <section className="panel">
+          <h3>Top plays</h3>
+          {Object.values(data.leagues).flatMap((group) => group.games).filter((game) => game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN').length === 0
+            ? <p className="empty">No cover play or lean is stored. Missing research is not a pick.</p>
+            : Object.values(data.leagues).flatMap((group) => group.games).filter((game) => game.pick?.tier === 'PLAY' || game.pick?.tier === 'LEAN').map((game) => (
+              <p key={game.decisionKey}><Link to={`/games/${game.league}/${game.eventId}`}>{game.pick?.label}</Link> · {game.away} at {game.home}</p>
+            ))}
+        </section>
+      )}
       {data?.exposure?.warnings?.length ? <p className="warn">{data.exposure.warnings.join(' ')}</p> : null}
       {groups.map((group) => (
         <section className="league-block" key={group.league}>
@@ -183,7 +220,9 @@ function GameCard({ game }: { game: Game }) {
         <p className="quote">{formatOdds(offer?.odds)}</p>
       </div>
       <p className="meta">{offer?.bookKey || 'book unlisted'} · {formatUnits(game.sizing?.units)}</p>
-      <p className="thesis-line">{thesisHeadline([game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p>
+      {game.sharpFair?.state === 'observed' && <p className="meta">Pinnacle fair {game.sharpFair.fairHomeLine ?? 'n/a'} · no-vig {Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%</p>}
+      {game.pick && <p className="meta">{game.pick.bookKey || 'book unlisted'} {formatLine(game.pick.line)} ({formatOdds(game.pick.odds)}) · edge {game.pick.edge == null ? 'n/a' : `${Math.round(game.pick.edge * 1000) / 10}%`}</p>}
+      <p className="thesis-line">{thesisHeadline([game.pick?.why, game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p>
     </Link>
   );
 }
@@ -216,6 +255,7 @@ function GamePage() {
         <div className="hero-metrics">
           <div className="metric"><span>Best saved price</span><strong>{offer?.selection || 'Side'} {formatLine(offer?.line)} ({formatOdds(offer?.odds)})</strong></div>
           <div className="metric"><span>Book</span><strong>{offer?.bookKey || 'unlisted'}</strong></div>
+          <div className="metric"><span>Pinnacle fair</span><strong>{game.sharpFair?.state === 'observed' ? `${game.sharpFair.fairHomeLine ?? 'n/a'} · ${Math.round((game.sharpFair.fairHomeProb || 0) * 100)}%` : 'Unavailable'}</strong></div>
           <div className="metric"><span>Suggested size</span><strong>{game.sizing?.units == null ? '—' : `${game.sizing.units.toFixed(2)} units`}</strong></div>
           <div className="metric"><span>Confidence</span><strong>{game.researchStatus.replace('_', ' ')}</strong></div>
         </div>
@@ -236,9 +276,17 @@ function GamePage() {
         <div className="stack">
           <section className="panel">
             <h3>Why this read</h3>
-            <p>{game.verdictLabel}</p>
+            <p>{game.pick?.label || game.verdictLabel}</p>
+            <p>{game.pick?.why}</p>
+            <p className="muted">{game.pick?.countercase}</p>
             <p className="muted">{game.sizing?.detail || game.sizing?.note || 'Uncalibrated edge sizes to 0 units.'}</p>
             {game.sizing?.correlatedWarning && <p className="warn">{game.sizing.correlatedWarning}</p>}
+          </section>
+          <section className="panel">
+            <h3>Live web research</h3>
+            <p className="meta">{game.webResearch?.state === 'live' ? 'Live web research' : 'Live web research unavailable'}</p>
+            <p>{game.webResearch?.summary || 'Live web research is unavailable.'}</p>
+            <Sources urls={game.pick?.sources || game.webResearch?.sources || []} />
           </section>
           <section className="panel">
             <h3>Open follow-up</h3>

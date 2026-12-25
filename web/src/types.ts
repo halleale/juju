@@ -104,10 +104,38 @@ export type Game = {
   thesis?: Thesis;
   marketAnalysis?: MarketAnalysis;
   currentMarket?: MarketAnalysis;
+  sharpFair?: {
+    state: string;
+    fairHomeProb?: number;
+    fairAwayProb?: number;
+    fairHomeLine?: number | null;
+    bestUsOffer?: { bookKey?: string; selection?: string; line?: number; odds?: number } | null;
+    edgeVsSharp?: number | null;
+  };
   matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string }> };
   sizing?: Sizing;
   latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string };
   lessons?: Array<{ classification: string; subtype: string; lesson: string }>;
+  sharpTotal?: Game['sharpFair'];
+  webResearch?: {
+    state: string;
+    summary?: string;
+    sources?: string[];
+    marketCheck?: { pricedIn?: boolean | null; detail?: string };
+  };
+  pick?: {
+    tier: 'PLAY' | 'LEAN' | 'PASS';
+    label: string;
+    selection?: string;
+    line?: number | null;
+    odds?: number | null;
+    bookKey?: string;
+    edge?: number | null;
+    why?: string;
+    countercase?: string;
+    sources?: string[];
+    researchState?: string;
+  };
 };
 
 export type SlateResponse = {
@@ -130,6 +158,15 @@ export type SlateResponse = {
     marketSnapshotStatus: string;
     marketSnapshotAt: string | null;
   }>;
+  webResearch?: { configured: boolean; state: string };
+  oddsQuota?: {
+    lastUpdatedAt: string | null;
+    creditsRemaining: number | null;
+    dailyReservedCredits: number;
+    monthlyReservedCredits: number;
+    dailyLimit: number;
+    monthlyLimit: number;
+  };
 };
 
 export type AskResponse = {

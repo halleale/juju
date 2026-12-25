@@ -15,6 +15,10 @@ from .providers import timestamp
 from .reeval import feed, latest_reeval
 from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
+from .fair_value import sharp_fair_value
+from .odds_config import daily_credit_limit, monthly_credit_limit
+from .picks import build_pick
+from .web_research import cached_research, research_configured
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 
@@ -62,11 +66,31 @@ def compose_decision(db, row, now, slate_rows=None):
         db.recent('odds', f'{league}:spreads', 80),
         league=league, event_id=row['eventId'], kickoff=row['kickoff'],
         home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
+    latest = db.latest('odds', f'{league}:spreads')
+    quotes = [q for q in ((latest or {}).get('data') or {}).get('quotes') or [] if q.get('eventId') == row['eventId']]
+    composed['sharpFair'] = sharp_fair_value(quotes, home=row['home'], away=row['away'], market='Spread')
+    total_quotes = [q for q in ((db.latest('odds', f'{league}:totals') or {}).get('data') or {}).get('quotes') or []
+                    if q.get('eventId') == row['eventId']]
+    composed['sharpTotal'] = sharp_fair_value(total_quotes, home=row['home'], away=row['away'], market='Total')
+    research = cached_research(db, league, row['eventId']) or {
+        'state': 'unavailable',
+        'reason': 'not_researched' if research_configured() else 'openai_key_unset',
+        'summary': 'Live web research is unavailable.',
+        'sources': [],
+        'injuries': [],
+        'situational': [],
+        'matchup': [],
+        'marketCheck': {'pricedIn': None, 'detail': 'Live web research is unavailable.'},
+        'supportsSide': 'none',
+    }
+    composed['webResearch'] = research
+    composed['pick'] = build_pick(composed, composed['sharpFair'], research, load_settings(db))
+    composed['verdictLabel'] = composed['pick']['label']
+    composed['researchStance'] = {'label': composed['pick']['tier'], 'reason': composed['pick']['why']}
+    composed['sizing'] = composed['pick']['sizing']
     composed['matchupDepth'] = trace.get('matchup')
-    composed['sizing'] = trace.get('sizing')
     composed['latestReeval'] = latest_reeval(db, league, row['eventId'])
     composed['lessons'] = lessons_for_spot(db, composed, trace.get('factorTags'))
-    composed['verdictLabel'] = _verdict_label(composed, shadow)
     composed['bankroll'] = load_settings(db)
     return composed
 
@@ -102,8 +126,33 @@ def slate(db, league=None, now=None):
         'leagues': groups,
         'message': ('Sample offline research is shown because live odds are not configured. These rows are not real offers.'
                     if sample_visible else
-                    'Frozen pregame research only. Public picks stay gated until a league beats the market out of sample.'),
+                    'Cover reads combine Pinnacle fair value, the best US price, and live web research. They are research verdicts, not a validated betting model.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
+        'oddsQuota': _odds_quota(db, now),
+        'webResearch': {
+            'configured': research_configured(),
+            'state': 'live' if research_configured() else 'unavailable',
+        },
+    }
+
+
+def _odds_quota(db, now):
+    latest = db.latest('odds')
+    quota = ((latest or {}).get('data') or {}).get('providerQuota') or {}
+    usage = db.usage('odds', now)
+    remaining = quota.get('x-requests-remaining')
+    try:
+        remaining = int(remaining) if remaining is not None else None
+    except (TypeError, ValueError):
+        remaining = None
+    return {
+        'lastUpdatedAt': latest['ingestedAt'] if latest else None,
+        'creditsRemaining': remaining,
+        'creditsUsed': quota.get('x-requests-used'),
+        'dailyReservedCredits': usage['dailyReservedCredits'],
+        'monthlyReservedCredits': usage['monthlyReservedCredits'],
+        'dailyLimit': daily_credit_limit(),
+        'monthlyLimit': monthly_credit_limit(),
     }
 
 

@@ -106,7 +106,7 @@ class ResearchTests(unittest.TestCase):
                 self.assertEqual(slate('nba','totals')['quotes'][0]['line'],43.5)
                 self.assertEqual(slate('nba','spreads')['quotes'][0]['line'],3.5)
             self.assertEqual(calls,['spreads','totals'])
-            self.assertEqual(db.usage('odds',N)['dailyReservedCredits'],2)
+            self.assertEqual(db.usage('odds',N)['dailyReservedCredits'],4)
 
     def test_holdout_survives_fresh_unchanged_scan_and_drops_on_price_change(self):
         from backend.analysis import holdouts

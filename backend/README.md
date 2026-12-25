@@ -33,7 +33,7 @@ CFBD currently collects regular-season FBS schedules/results plus advanced game 
 
 ## Budget controls
 
-Odds requests collect three featured markets in one US region, estimated at three credits per league request based on the provider's official sample. NFL plus NCAAF costs an estimated six credits for a full refresh; pricing and coverage must be confirmed for the selected plan. A single shared cache serves all users, with a five-minute collection cache. Default local caps are **450 reserved odds credits per UTC calendar month** and **30 per UTC day**, shared across both leagues. CFBD defaults to 50 requests/month and 10/day. Failed requests retain reservations conservatively because they might have consumed quota.
+Odds requests collect featured markets across the US and EU regions, including Pinnacle as the sharp benchmark. A full three-market pull costs six credits per league. Default caps match the paid 20,000-credit month: **19,000 reserved odds credits per UTC calendar month** and **650 per UTC day**. CFBD defaults to 50 requests/month and 10/day. Failed requests retain reservations conservatively because they might have consumed quota.
 
 Override server variables only after confirming the purchased allowance: `ODDS_MONTHLY_CREDIT_LIMIT`, `ODDS_DAILY_CREDIT_LIMIT`, `CFBD_MONTHLY_REQUEST_LIMIT`, `CFBD_DAILY_REQUEST_LIMIT`. Counts persist in `.data/research.sqlite` and limits apply atomically. Use a persistent `RESEARCH_DB_PATH` in deployment; deleting the store resets local accounting. Multiple server processes must share one database. Monthly boundaries follow UTC calendar months, which may differ from provider billing cycles.
 

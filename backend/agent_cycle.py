@@ -81,8 +81,8 @@ def collect_finals(client, league):
     if not key:
         raise ProviderError('Scores credential is not configured.')
     now = client.clock()
-    ticket = client.store.reserve('odds', 2, int(os.getenv('ODDS_DAILY_CREDIT_LIMIT','30')),
-                                  int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT','450')), now)
+    from .odds_config import daily_credit_limit, monthly_credit_limit
+    ticket = client.store.reserve('odds', 2, daily_credit_limit(), monthly_credit_limit(), now)
     params = urlencode({'apiKey':key,'daysFrom':2,'dateFormat':'iso'})
     body, headers = client.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/scores?{params}')
     try:
@@ -320,6 +320,28 @@ def enrich_saved_college(client, visible, reader):
 
 
 
+def _refresh_league_odds(client, league, current):
+    from .poll_plan import league_poll_plan
+    now = client.clock()
+    kickoffs = []
+    try:
+        kickoffs = [row['kickoff'] for row in client.events(league)]
+    except (ProviderError, ValueError, OSError, AttributeError):
+        kickoffs = [q.get('kickoff') for q in ((current or {}).get('data') or {}).get('quotes') or []]
+    last_close = client.store.latest('odds', f'{league}:close')
+    plan = league_poll_plan(now, kickoffs, (current or {}).get('ingestedAt'))
+    if plan['kind'] == 'closing':
+        captured = timestamp((last_close or {}).get('ingestedAt'))
+        if captured and (now - captured).total_seconds() < plan['ttl']:
+            return current
+        pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=True)
+        return client.store.latest('odds', f'{league}:spreads') or pulled
+    if plan['skip']:
+        return current
+    pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=False)
+    return client.store.latest('odds', f'{league}:spreads') or pulled
+
+
 def coverage_receipt(snapshot, rows, now, refresh_failed=False):
     """A feed receipt, not evidence scoring; collection and freshness are independent."""
     captured=timestamp((snapshot or {}).get('ingestedAt'))
@@ -341,13 +363,14 @@ def run(client, collect=False, venues=None, college_official_notes=False):
     with open(db.path+'.agent.lock','a',encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pending={league:open_decisions(db,league,at) for league in LEAGUES}
-        budget=len(LEAGUES)+2*sum(bool(v) for v in pending.values())
+        from .odds_config import daily_credit_limit, monthly_credit_limit, odds_credit_cost
+        budget=odds_credit_cost('all')*len(LEAGUES)+2*sum(bool(v) for v in pending.values())
         if collect:
             if available_credits(client)<budget:
                 raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
             caps=db.usage('odds',at)
-            if (caps['dailyReservedCredits']+budget>int(os.getenv('ODDS_DAILY_CREDIT_LIMIT','30')) or
-                before+budget>int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT','450'))):
+            if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
+                before+budget>monthly_credit_limit()):
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         for league in LEAGUES:
             warnings=[]
@@ -357,7 +380,7 @@ def run(client, collect=False, venues=None, college_official_notes=False):
             prior=older[1] if len(older)>1 else None
             if collect:
                 try:
-                    snap=client.odds(league,'spreads')
+                    snap=_refresh_league_odds(client, league, snap)
                 except ProviderError:
                     # Never present a failed fetch as a quiet market or freeze a new decision.
                     # BudgetExceeded is deliberately not caught.

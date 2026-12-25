@@ -67,16 +67,17 @@ class ProviderTests(unittest.TestCase):
         calls = []
         def transport(url):
             calls.append(url)
-            return json.dumps([EVENT]).encode(), {'x-requests-last': '3', 'x-requests-remaining': '90'}
+            return json.dumps([EVENT]).encode(), {'x-requests-last': '6', 'x-requests-remaining': '90'}
         client = Providers(self.store, transport, lambda: NOW)
         client.odds('nfl'); client.odds('nfl')
         self.assertEqual(len(calls), 1)
-        self.assertEqual(self.store.usage('odds', NOW)['monthlyReservedCredits'], 3)
+        self.assertIn('regions=us%2Ceu', calls[0])
+        self.assertEqual(self.store.usage('odds', NOW)['monthlyReservedCredits'], 6)
         def fail(url):
             raise ProviderError('Connection failed')
         with self.assertRaises(ProviderError):
             Providers(self.store, fail, lambda: NOW).odds('ncaaf')
-        self.assertEqual(self.store.usage('odds', NOW)['monthlyReservedCredits'], 6)
+        self.assertEqual(self.store.usage('odds', NOW)['monthlyReservedCredits'], 12)
 
     @patch.dict(os.environ, {'ODDS_API_KEY': 'test-only-key'}, clear=True)
     def test_provider_quota_exhaustion_blocks_other_league(self):

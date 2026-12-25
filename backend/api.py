@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,7 @@ from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
 from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
@@ -40,7 +41,8 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
-PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET')}
+PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
+                ('/api/cron/cycle', 'GET')}
 
 
 class LoginBody(BaseModel):
@@ -116,7 +118,7 @@ async def protect_research(request: Request, call_next):
 app.add_middleware(CORSMiddleware,
     allow_origins=os.getenv('RESEARCH_CORS_ORIGINS',
                             'http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173').split(','),
-    allow_methods=['GET', 'POST', 'OPTIONS'],
+    allow_methods=['GET', 'HEAD', 'POST', 'OPTIONS'],
     allow_headers=['Authorization', 'Content-Type'],
     allow_credentials=True)
 
@@ -166,6 +168,9 @@ def auth_status(request: Request):
 
 @app.post('/api/auth/login')
 def login(body: LoginBody):
+    from .cursor_identity import published_app
+    if published_app():
+        return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
     db = store()
     username = _ensure_owner(db)
     user = db.user(body.username)
@@ -184,7 +189,7 @@ def login(body: LoginBody):
 def providers():
     db = store()
     return {'monthlyBudgetUsd': 100, 'billingEnforced': False, 'recommendationsEnabled': False, 'providers': [
-        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf', 'nba', 'ncaab'], 'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')), 'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')), **db.usage('odds', utcnow())},
+        {'id': 'odds', 'name': 'The Odds API', 'configured': bool(os.getenv('ODDS_API_KEY')), 'leagues': ['nfl', 'ncaaf', 'nba', 'ncaab'], 'dailyLimit': daily_credit_limit(), 'monthlyLimit': monthly_credit_limit(), **db.usage('odds', utcnow())},
         {'id': 'cfbd', 'name': 'CollegeFootballData', 'configured': bool(os.getenv('CFBD_API_KEY')), 'leagues': ['ncaaf'], 'dailyLimit': int(os.getenv('CFBD_DAILY_REQUEST_LIMIT', '10')), 'monthlyLimit': int(os.getenv('CFBD_MONTHLY_REQUEST_LIMIT', '50')), **db.usage('cfbd', utcnow())},
         {'id': 'nflverse', 'name': 'nflverse schedules/results', 'configured': True, 'leagues': ['nfl'], 'dailyLimit': 1, 'monthlyLimit': 31, **db.usage('nflverse', utcnow())},
     ]}
@@ -335,6 +340,64 @@ def api_bankroll_save(body: BankrollBody):
     return {'settings': save_settings(store(), payload, utcnow()), 'recommendationsEnabled': False}
 
 
+def _cron_authorized(request: Request):
+    import hashlib
+    import hmac
+    secret = os.getenv('CRON_SECRET', '').strip()
+    if len(secret) < 16:
+        return False
+    presented = request.headers.get('authorization', '')
+    bearer = presented.split(' ', 1)[1] if presented.lower().startswith('bearer ') else ''
+    header = request.headers.get('x-cron-secret', '')
+    candidate = bearer or header
+    if not candidate:
+        return False
+    return hmac.compare_digest(
+        hashlib.sha256(candidate.encode()).digest(),
+        hashlib.sha256(secret.encode()).digest(),
+    )
+
+
+@app.get('/api/cron/cycle')
+def api_cron_cycle(request: Request):
+    if not _cron_authorized(request):
+        return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
+    from .providers import Providers
+    from .worker import cycle
+    db = boot_store()
+    collect = bool(os.getenv('ODDS_API_KEY', '').strip())
+    receipt = cycle(Providers(db), collect=collect)
+    return {'ok': receipt.get('status') == 'ok', 'receipt': receipt, 'recommendationsEnabled': False}
+
+
+@app.post('/api/refresh')
+def api_refresh():
+    from .providers import ProviderError, Providers
+    from .store import BudgetExceeded
+    from .worker import cycle
+    db = boot_store()
+    last = db.latest('manual-refresh', 'odds')
+    now = utcnow()
+    if last and (now - timestamp(last['ingestedAt'])).total_seconds() < 60:
+        return JSONResponse({
+            'detail': 'Refresh is limited to once a minute.',
+            'oddsQuota': research_slate(db).get('oddsQuota'),
+        }, 429)
+    db.save('manual-refresh', 'odds', {'status': 'started'}, now)
+    if not os.getenv('ODDS_API_KEY', '').strip():
+        slate = research_slate(db)
+        return {'ok': False, 'reason': 'odds_key_unset', 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
+                'recommendationsEnabled': False}
+    try:
+        receipt = cycle(Providers(db), collect=True)
+    except (ProviderError, BudgetExceeded) as exc:
+        return JSONResponse({'detail': str(exc)}, 503)
+    slate = research_slate(db)
+    return {'ok': receipt.get('status') == 'ok', 'receipt': {'status': receipt.get('status'),
+            'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
+            'recommendationsEnabled': False}
+
+
 @app.get('/api/session')
 def api_session(request: Request):
     auth = getattr(request.state, 'auth', {}) or {}
@@ -348,36 +411,73 @@ def api_session(request: Request):
     }
 
 
-@app.get('/')
+ASSET_TYPES = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json',
+    '.map': 'application/json',
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+}
+
+
+FALLBACK_HTML = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<title>juju</title></head><body><p>juju</p></body></html>'
+)
+
+
+def html_index():
+    try:
+        index = web_dist() / 'index.html'
+        if index.is_file():
+            return HTMLResponse(index.read_text(encoding='utf-8'), media_type='text/html; charset=utf-8')
+    except OSError:
+        pass
+    return HTMLResponse(FALLBACK_HTML, media_type='text/html; charset=utf-8')
+
+
+def typed_file(path: Path):
+    media_type = ASSET_TYPES.get(path.suffix.lower(), 'application/octet-stream')
+    return Response(path.read_bytes(), media_type=media_type)
+
+
+@app.api_route('/', methods=['GET', 'HEAD'])
 def spa_index():
-    index = web_dist() / 'index.html'
-    if index.is_file():
-        return FileResponse(index)
-    return JSONResponse({'detail': 'Not Found'}, 404)
+    return html_index()
 
 
-@app.get('/favicon.svg')
+@app.api_route('/index.html', methods=['GET', 'HEAD'])
+def spa_index_html():
+    return html_index()
+
+
+@app.api_route('/favicon.svg', methods=['GET', 'HEAD'])
 def favicon():
     path = web_dist() / 'favicon.svg'
     if path.is_file():
-        return FileResponse(path)
+        return typed_file(path)
     return JSONResponse({'detail': 'Not Found'}, 404)
 
 
-@app.get('/assets/{asset_path:path}')
+@app.api_route('/assets/{asset_path:path}', methods=['GET', 'HEAD'])
 def spa_asset(asset_path: str):
     path = (web_dist() / 'assets' / asset_path).resolve()
     root = (web_dist() / 'assets').resolve()
     if path.is_file() and path.is_relative_to(root):
-        return FileResponse(path)
+        return typed_file(path)
     return JSONResponse({'detail': 'Not Found'}, 404)
 
 
-@app.get('/{full_path:path}')
+@app.api_route('/{full_path:path}', methods=['GET', 'HEAD'])
 def spa(full_path: str):
     if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
-    index = web_dist() / 'index.html'
-    if index.is_file():
-        return FileResponse(index)
-    return JSONResponse({'detail': 'Not Found'}, 404)
+    return html_index()

@@ -24,6 +24,10 @@ export function loadSlate(league?: League): Promise<SlateResponse> {
   return request<SlateResponse>(`/api/slate${query}`);
 }
 
+export function refreshLiveOdds(): Promise<{ ok: boolean; slate: SlateResponse; oddsQuota?: SlateResponse['oddsQuota']; detail?: string; reason?: string }> {
+  return request('/api/refresh', { method: 'POST', body: '{}' });
+}
+
 export function loadGame(league: League, eventId: string): Promise<Game> {
   return request<Game>(`/api/games/${league}/${encodeURIComponent(eventId)}`);
 }

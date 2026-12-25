@@ -14,6 +14,7 @@ from .postmortem import weekly_postmortem
 from .providers import ProviderError, Providers
 from .reeval import monitor
 from .research_view import saved_upcoming_all
+from .odds_config import daily_credit_limit, monthly_credit_limit
 from .store import BudgetExceeded, open_store, utcnow
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -25,8 +26,8 @@ def cycle(client, collect=False, college_official_notes=False):
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
         'intervalHintSeconds': int(os.getenv('JUJU_WORKER_INTERVAL', '300')),
         'budget': {
-            'dailyLimit': int(os.getenv('ODDS_DAILY_CREDIT_LIMIT', '30')),
-            'monthlyLimit': int(os.getenv('ODDS_MONTHLY_CREDIT_LIMIT', '450')),
+            'dailyLimit': daily_credit_limit(),
+            'monthlyLimit': monthly_credit_limit(),
         },
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
         'reevaluations': [], 'recommendationsEnabled': False,
@@ -77,6 +78,25 @@ def cycle(client, collect=False, college_official_notes=False):
     ensure_lifecycle(client.store, now)
     record_lessons(client.store, now)
     upcoming = saved_upcoming_all(client.store, now)
+    try:
+        from .web_research import refresh_slate_research
+        research_rows = []
+        for row in upcoming:
+            offer = next((item for item in row.get('offers') or [] if item.get('selection') == row.get('home')), None)
+            research_rows.append({
+                'league': row.get('league'), 'eventId': row.get('eventId'),
+                'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
+                'line': None if not offer else offer.get('line'),
+                'materialMove': bool(row.get('moves')),
+                'edge': 0,
+            })
+        receipt['webResearch'] = [
+            {'eventId': item.get('eventId'), 'state': item.get('state'), 'reason': item.get('reason')}
+            for item in refresh_slate_research(client.store, research_rows, now)
+        ]
+    except Exception:
+        receipt['webResearch'] = [{'state': 'unavailable', 'reason': 'research_failed'}]
+        receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
     if upcoming:
         evaluate_slate(client.store, upcoming, now)
     reevals = monitor(client.store, now, persist=True)
