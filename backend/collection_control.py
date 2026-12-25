@@ -1,7 +1,7 @@
 """Single-worker provider boundary. No platform identity or secret presence activates it."""
 import os
 from contextlib import contextmanager
-from datetime import timezone
+from datetime import datetime, timezone
 from threading import local
 from urllib.parse import urlsplit, urlencode
 
@@ -39,6 +39,10 @@ def worker_cycle(store):
             db.execute('SELECT pg_advisory_unlock(87236403)')
 
 
+def worker_owns_cycle():
+    return bool(getattr(_scope, 'worker', False))
+
+
 def allow_external_transport(url):
     """Last-mile protection even if a legacy caller calls the default transport."""
     host = urlsplit(url).hostname
@@ -53,6 +57,19 @@ def _transport_scope():
         yield
     finally:
         _scope.provider = False
+
+
+def period_contains(value, now):
+    """Provider billing period is an explicit UTC half-open interval, not a calendar month."""
+    try:
+        start_text, end_text = value.split('/')
+        start = datetime.fromisoformat(start_text.replace('Z', '+00:00'))
+        end = datetime.fromisoformat(end_text.replace('Z', '+00:00'))
+        if start.tzinfo is None or end.tzinfo is None or start >= end:
+            return False
+        return start <= now < end
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
 def _control_lock(db):
@@ -79,7 +96,7 @@ def controlled_odds(client, url, target, credits, headers=None):
     with store.connect() as db:
         _control_lock(db)
         row = db.execute("SELECT state, expected_used, quota_limit, period FROM provider_control WHERE provider='odds'").fetchone()
-        if not row or row[0] != 'enabled' or row[3] != now.strftime('%Y-%m'):
+        if not row or row[0] != 'enabled' or not period_contains(row[3], now):
             raise BudgetExceeded('Shared Odds API control has not been reconciled for this period.')
         if db.execute("SELECT 1 FROM provider_claims WHERE provider='odds' AND state='pending' LIMIT 1").fetchone():
             raise BudgetExceeded('Unreconciled provider request; all further collection held.')

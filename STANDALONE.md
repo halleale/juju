@@ -52,13 +52,17 @@ loopback bypass; legacy deployment adapters are retained only for compatibility.
    also requires a shared PostgreSQL lock and a durable pending request claim.
    A failed or ambiguous request remains pending and blocks subsequent
    acquisition until independently reconciled. Never reset usage counters
-   or a pending claim to get around this stop condition. Confirm the actual
-   provider billing-cycle boundary, since it may differ from a calendar month.
-5. Paid OpenAI research remains disabled in this build until a separately
-   verified lifetime USD ledger, hard reservation per call, and authoritative
-   price reconciliation enforce the approved total MVP limit. Current
-   historical receipts and exact market data may be reviewed without paid
-   research.
+   or a pending claim to get around this stop condition. Confirm the actual provider billing-cycle boundary; the operator control
+   period uses explicit authorized ISO timestamps `start/end` (end exclusive),
+   not a calendar month.
+5. Paid OpenAI research has a separate default-off activation flag and
+   lifetime micro-dollar ledger with a worst-case reservation per game.
+   Require independently verified prior accounted spend and prepaid remaining
+   balance, dated price proof, authorized expiry, and exact provider receipts.
+   No assumed opening balance or provider key expiry is embedded in source.
+   No retry or model fallback; ambiguous cost stops subsequent requests.
+   Validate this guard in staging before enabling it. Current historical
+   receipts and exact market data may be reviewed without paid research.
 6. Enable the one worker only after those checks pass, using the existing
    included quota and a conservative daily cap. Observe a complete live
    acquisition cycle, confirm provider debit and saved exact timestamped
@@ -86,5 +90,5 @@ loopback bypass; legacy deployment adapters are retained only for compatibility.
 Prove PostgreSQL concurrency, worker restart and hosted health in a real
 staging environment; complete native official schedule/source adapters and
 historical odds/result training mappings; connect real pregame evidence to
-sport-specific prospectively graded models; implement the cumulative AI budget
-guard. Activate none of these paid paths on the basis of local tests alone.
+sport-specific prospectively graded models; verify the cumulative AI budget
+guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.

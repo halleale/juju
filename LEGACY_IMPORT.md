@@ -54,3 +54,35 @@ unavailable/stale schedule when no verified result exists, never imply there
 are no games. Expired/partial slate does not fall back to stale data. This
 adapter does not itself refresh schedules; standalone worker needs independently
 verified schedule capture using the same contract.
+
+### Explicit staging PostgreSQL migration
+
+A separate executable is available for an existing isolated staging schema,
+not public or a production database. The operator must provision an empty
+`juju_staging_*` schema in the dedicated staging database and stop both the
+web-triggered refresh paths and the standalone worker before transfer. Set
+`JUJU_MIGRATION_DATABASE_URL` securely via the staging secret manager to the
+explicit PostgreSQL TCP URL (external host requires `sslmode=verify-full`
+and a trusted CA; verified SSL is checked at connection). Do not place
+credentials in scripts or shell command arguments. Nothing uses ambient
+`DATABASE_URL`. The migration process must have the provider hold set:
+
+    JUJU_MIGRATION_MODE=staging JUJU_RUNTIME_ROLE=web JUJU_LIVE_COLLECTION=0 \
+      python -m backend.legacy_import_pg --source-root /path/to/recovered-data \
+      --schema juju_staging_import1 --confirm-staging
+
+The schema must preexist; the command will not create a database/schema or
+change the selected public schema. It acquires the same database advisory
+lock as the live worker, refuses active or unresolved provider control, and
+does not mutate quotas, claims, or keys. Source rows are validated before
+one atomic data transaction. Schema initialization is separate and may
+create empty staging tables even if a later source validation fails. Only
+identical immutable rows deduplicate. The CLI suppresses connection details
+and aborts on any error, so credentials are not printed.
+
+CI-only PostgreSQL tests use `JUJU_TEST_DATABASE_URL` (a dedicated test
+database; no real sources or account keys), create and remove unique
+`juju_staging_*` schemas, and test exact synthetic archive/native counts,
+repeat import, rollback of conflicts, and shared worker lock exclusion.
+Locally these tests skip when that test URL is absent. No production
+migration or actual PostgreSQL user-data import is implied by this feature.

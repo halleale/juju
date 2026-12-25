@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SQLITE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -23,6 +23,16 @@ CREATE TABLE IF NOT EXISTS provider_control (
 CREATE TABLE IF NOT EXISTS provider_claims (
     claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
     reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -40,6 +50,16 @@ CREATE TABLE IF NOT EXISTS provider_control (
 CREATE TABLE IF NOT EXISTS provider_claims (
     claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
     reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''

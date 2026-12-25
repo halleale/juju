@@ -1,5 +1,5 @@
 """Live web research via the OpenAI Responses API. Cached per game; never crashes the slate."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from urllib.error import HTTPError, URLError
@@ -14,7 +14,6 @@ CACHE_TTL = timedelta(hours=3)
 LINE_MOVE = 0.5
 WINDOW = timedelta(hours=36)
 MAX_GAMES = 6
-FALLBACK_MODELS = ('gpt-4.1-mini', 'gpt-4o-mini')
 
 
 def research_model():
@@ -76,6 +75,26 @@ def _citations(payload):
     return list(dict.fromkeys(urls))
 
 
+def _verified_native_citations(payload):
+    # Require a genuine URL citation attached to actual response text, not
+    # a URL emitted as an arbitrary string inside model JSON.
+    urls=[]
+    for item in payload.get('output') or []:
+        if not isinstance(item,dict) or item.get('type')!='message':
+            continue
+        for part in item.get('content') or []:
+            if not isinstance(part,dict) or not isinstance(part.get('text'),str):
+                continue
+            for note in part.get('annotations') or []:
+                if not isinstance(note,dict) or note.get('type')!='url_citation':
+                    continue
+                start,end=note.get('start_index'),note.get('end_index')
+                url=https_url(note.get('url'))
+                if url and type(start) is int and type(end) is int and 0<=start<end<=len(part['text']):
+                    urls.append(url)
+    return list(dict.fromkeys(urls))
+
+
 def _parse_research(text, citations):
     raw = (text or '').strip()
     if raw.startswith('```'):
@@ -129,38 +148,20 @@ def _prompt(game):
 
 
 def call_openai(game, transport=None):
+    """Offline parser transport only; production requests require durable game ledger."""
     key = llm_api_key()
     if not key:
         return unavailable('openai_key_unset')
     if transport is None:
         return unavailable('paid_research_held_pending_budget_reconciliation')
-    models = [research_model()]
-    for model in FALLBACK_MODELS:
-        if model not in models:
-            models.append(model)
-    last_error = 'openai_request_failed'
-    for model in models:
-        body = json.dumps({
-            'model': model,
-            'tools': [{'type': 'web_search'}],
-            'input': _prompt(game),
-        }).encode()
-        try:
-            payload = (transport or _post)(body, key)
-        except HTTPError as exc:
-            last_error = 'openai_rate_limited' if exc.code == 429 else f'openai_http_{exc.code}'
-            if exc.code in {400, 404}:
-                continue
-            return unavailable(last_error)
-        except (URLError, TimeoutError, OSError, ValueError):
-            return unavailable('openai_request_failed')
-        try:
-            parsed = _parse_research(_extract_text(payload), _citations(payload))
-        except (ValueError, TypeError, json.JSONDecodeError):
-            return unavailable('openai_response_unreadable')
-        parsed['model'] = model
-        return parsed
-    return unavailable(last_error)
+    body = json.dumps({'model': research_model(), 'tools': [{'type': 'web_search'}], 'input': _prompt(game)}).encode()
+    try:
+        payload = transport(body, key)
+        parsed = _parse_research(_extract_text(payload), _citations(payload))
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError, json.JSONDecodeError):
+        return unavailable('openai_response_unreadable')
+    parsed['model'] = research_model()
+    return parsed
 
 
 def _post(body, key):
@@ -191,8 +192,44 @@ def research_game(db, game, now, transport=None, force=False):
         return saved
     if not research_configured():
         result = unavailable('openai_key_unset')
-    else:
+    elif transport is not None:
+        # Parser fixture path deliberately cannot invoke the production HTTP client.
+        if db.backend != 'sqlite':
+            raise ValueError('Injected parser transport is only allowed for offline SQLite.')
         result = call_openai(game, transport=transport)
+    else:
+        from .ai_budget import execute, ResearchHeld, MODEL
+        try:
+            payload, status = execute(db, game, _prompt(game), now, llm_api_key())
+            if status != 'complete':
+                result = unavailable('research_terminal_truncated')
+            else:
+                native = _verified_native_citations(payload)
+                if not native:
+                    result = unavailable('research_missing_native_citations')
+                else:
+                    result = _parse_research(_extract_text(payload), native)
+                    result['sources'] = native[:12]
+                    # Never treat unverified model-emitted URLs as receipt-backed.
+                    for kind in ('injuries','situational','matchup'):
+                        result[kind] = [item for item in result[kind] if isinstance(item,dict) and item.get('sourceUrl') in native]
+                    # Only surface cited candidate facts as AI research; the
+                    # generic model summary or directional claim is not verified evidence.
+                    evidence = [str(item.get('detail','')).strip() for kind in ('injuries','situational','matchup')
+                                for item in result[kind] if item.get('detail')]
+                    result['summary'] = ' '.join(evidence[:3]) if evidence else 'No source-linked facts passed the research check.'
+                    result['supportsSide'] = 'none'
+                    result['marketCheck'] = {'pricedIn':None,'detail':'Market impact has not been independently verified.'}
+                    result['model'] = MODEL
+                    result['researchConfidence'] = 'source_linked_ai_report_not_model_forecast'
+        except ResearchHeld as exc:
+            # No snapshot update on a held budget; saved evidence stays immutable.
+            return unavailable(str(exc))
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError, KeyError):
+            # execute() leaves a pending reservation on transport ambiguity.
+            return unavailable('research_unverified_or_unavailable')
+    if transport is None:
+        now = datetime.now(timezone.utc)
     result = {**result, 'league': league, 'eventId': event_id, 'line': game.get('line'),
               'researchedAt': now.isoformat()}
     db.save(RESEARCH_PROVIDER, f'{league}:{event_id}', result, now)
@@ -215,6 +252,10 @@ def refresh_slate_research(db, games, now, transport=None):
     selected = ranked[:MAX_GAMES]
     if not selected:
         return []
+    if transport is None:
+        # Actual worker runs sequentially on the shared advisory owner thread.
+        # The lifetime ledger retains global pending-claim and duplicate protection.
+        return [research_game(db, game, now) for game in selected]
     from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []
     with ThreadPoolExecutor(max_workers=4) as pool:
