@@ -48,3 +48,47 @@ export function formatUnits(units?: number): string {
   if (units == null) return 'sizing unavailable';
   return `${units.toFixed(2)} suggested units`;
 }
+
+export function leagueShort(league: string): string {
+  if (league === 'ncaab') return 'NCAAB';
+  return leagueTitle(league);
+}
+
+export function formatSigned(value?: number | null, digits = 1): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  const text = Math.abs(value).toFixed(digits).replace(/\.0$/, '');
+  return `${value > 0 ? '+' : value < 0 ? '-' : ''}${text}`;
+}
+
+export function formatOdds(value?: number | null): string {
+  if (value == null) return '—';
+  return `${value > 0 ? '+' : ''}${value}`;
+}
+
+export function formatLine(value?: number | null): string {
+  if (value == null) return '—';
+  return `${value > 0 ? '+' : ''}${value}`;
+}
+
+export function formatClv(value?: number | null): string {
+  if (value == null) return 'not recorded';
+  return `${value > 0 ? '+' : ''}${value.toFixed(3)}`;
+}
+
+export function verdictKind(label?: string, stance?: string, shadow?: string): 'PLAY' | 'LEAN' | 'PASS' {
+  const text = `${stance || ''} ${label || ''} ${shadow || ''}`.toUpperCase();
+  if (/\bPLAY\b/.test(text)) return 'PLAY';
+  if (/\bLEAN\b/.test(text) || shadow === 'test_lean') return 'LEAN';
+  return 'PASS';
+}
+
+export function readableReason(value?: string | null): string {
+  if (!value) return '';
+  if (/^[a-z0-9_]+$/.test(value)) return value.replaceAll('_', ' ');
+  return value;
+}
+
+export function thesisHeadline(parts: Array<string | undefined | null>): string {
+  const text = parts.map((part) => readableReason(part)).find((part) => part && part.trim()) || 'No sourced thesis is stored yet.';
+  return text.split(/(?<=[.!?])\s/)[0];
+}
