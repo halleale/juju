@@ -38,6 +38,10 @@ __pycache__/
 *.pyc
 .data/
 
+# web app
+web/node_modules/
+web/dist/
+
 # typescript
 *.tsbuildinfo
 

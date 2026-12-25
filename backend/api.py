@@ -1,59 +1,102 @@
-import os
-import re
-import secrets
 from datetime import timedelta
+import os
 from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from .analysis import analysis, holdouts
+from .ask import answer as ask_juju
+from .auth import COOKIE, hash_password, identify, issue_token, verify_password
 from .briefing import public_findings
 from .nba_injuries import for_game as nba_injuries_for_game
 from .providers import quote_status, timestamp
-from .store import Store, utcnow
+from .research_view import game as research_game
+from .research_view import ops_health, performance_payload, slate as research_slate
+from .store import open_store, utcnow
 
-app = FastAPI(title='juju research', version='0.1.0')
-TOKEN_PATTERN=re.compile(r'[A-Za-z0-9_-]{32,128}',re.ASCII)
+app = FastAPI(title='juju research', version='0.2.0')
+PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET')}
+
+
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class AskBody(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    league: Literal['nfl', 'nba', 'ncaab'] | None = None
+    eventId: str | None = None
 
 
 @app.middleware('http')
 async def protect_research(request: Request, call_next):
-    # The liveness probe reveals no config or market data.
-    if request.url.path=='/health' and request.method=='GET':
-        return await call_next(request)
-    token=os.getenv('JUJU_RESEARCH_SERVICE_TOKEN','')
-    local_dev=(not token and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV')=='1'
-               and request.client and request.client.host in {'127.0.0.1','::1'}
-               and not any(h in request.headers for h in
-                           ('forwarded','x-forwarded-for','x-real-ip','x-forwarded-host','x-forwarded-proto')))
-    if not local_dev:
-        if not TOKEN_PATTERN.fullmatch(token):
-            return JSONResponse({'detail':'Research access is not configured.'},503,
-                                headers={'Cache-Control':'no-store'})
-        scheme,_,presented=request.headers.get('authorization','').partition(' ')
-        if (scheme.lower()!='bearer' or not TOKEN_PATTERN.fullmatch(presented)
-            or not secrets.compare_digest(token,presented)):
-            return JSONResponse({'detail':'Authentication required.'},401,
-                                headers={'WWW-Authenticate':'Bearer','Cache-Control':'no-store'})
-    response=await call_next(request)
-    response.headers['Cache-Control']='no-store'
+    path, method = request.url.path, request.method
+    if (path, method) in PUBLIC_PATHS or method == 'OPTIONS':
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    mode, subject = identify(request)
+    if mode is None:
+        if subject == 'unconfigured':
+            return JSONResponse({'detail': 'Research access is not configured.'}, 503,
+                                headers={'Cache-Control': 'no-store'})
+        return JSONResponse({'detail': 'Authentication required.'}, 401,
+                            headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
+    request.state.auth = {'mode': mode, 'subject': subject}
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
     return response
 
 
 app.add_middleware(CORSMiddleware,
-    allow_origins=os.getenv('RESEARCH_CORS_ORIGINS','http://localhost:8081,http://127.0.0.1:8081').split(','),
-    allow_methods=['GET'],allow_headers=['Authorization','Content-Type'])
+    allow_origins=os.getenv('RESEARCH_CORS_ORIGINS',
+                            'http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173').split(','),
+    allow_methods=['GET', 'POST', 'OPTIONS'],
+    allow_headers=['Authorization', 'Content-Type'],
+    allow_credentials=True)
 
 
 def store():
-    return Store(os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
+    return open_store()
+
+
+def _ensure_owner(db):
+    username = os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'
+    password = os.getenv('JUJU_OWNER_PASSWORD', '')
+    if password and not db.user(username):
+        db.upsert_user(username, hash_password(password), utcnow())
+    return username
 
 
 @app.get('/health')
 def health():
     return {'status': 'ok', 'recommendationsEnabled': False}
+
+
+@app.get('/api/auth/status')
+def auth_status():
+    return {'loginEnabled': bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32),
+            'loopbackDev': os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
+            'gatewayEnabled': os.getenv('JUJU_TRUSTED_GATEWAY') == '1'}
+
+
+@app.post('/api/auth/login')
+def login(body: LoginBody):
+    db = store()
+    username = _ensure_owner(db)
+    user = db.user(body.username)
+    if body.username != username or not user or not verify_password(body.password, user['passwordHash']):
+        return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
+    token = issue_token(user['username'])
+    response = JSONResponse({'username': user['username'], 'tokenType': 'Bearer'})
+    response.set_cookie(COOKIE, token, httponly=True, samesite='lax', secure=os.getenv('JUJU_COOKIE_SECURE') == '1')
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.get('/v1/providers')
@@ -145,3 +188,36 @@ def game_analysis(event: str, league: Literal['nfl', 'nba', 'ncaab'] = 'nfl',
                 break
     result=analysis(snapshots,event,now,entries)
     return {'league': league, 'market':market, 'eventId':event, 'recommendationsEnabled':False, **result}
+
+
+@app.get('/api/slate')
+def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
+    return research_slate(store(), league)
+
+
+@app.get('/api/games/{league}/{event_id}')
+def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
+    row = research_game(store(), league, event_id)
+    if not row:
+        return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
+    return row
+
+
+@app.post('/api/ask')
+def api_ask(body: AskBody):
+    return ask_juju(store(), body.question, body.league, body.eventId)
+
+
+@app.get('/api/performance')
+def api_performance():
+    return performance_payload(store())
+
+
+@app.get('/api/ops')
+def api_ops():
+    return ops_health(store())
+
+
+_web_dist = os.getenv('JUJU_WEB_DIST', 'web/dist')
+if os.path.isdir(_web_dist):
+    app.mount('/', StaticFiles(directory=_web_dist, html=True), name='web')

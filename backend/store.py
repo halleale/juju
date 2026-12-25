@@ -1,30 +1,102 @@
+"""Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
+
+
+SCHEMA_VERSION = 2
+
+SQLITE_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
+CREATE TABLE IF NOT EXISTS pregame_briefings (
+    snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
+    ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+'''
+
+POSTGRES_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage (id SERIAL PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS snapshots (id SERIAL PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
+CREATE TABLE IF NOT EXISTS pregame_briefings (
+    snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
+    ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+    id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+'''
 
 
 class BudgetExceeded(Exception):
     pass
 
 
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def database_url():
+    return os.getenv('DATABASE_URL', '').strip()
+
+
+def is_postgres_url(url):
+    return url.startswith(('postgres://', 'postgresql://'))
+
+
 class Store:
-    def __init__(self, path):
-        self.path = str(path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path=None, url=None):
+        chosen = (url or '').strip()
+        if not chosen and path is None:
+            chosen = database_url()
+        if chosen and is_postgres_url(chosen):
+            self.backend = 'postgres'
+            self.url = chosen.replace('postgres://', 'postgresql://', 1)
+            parsed = urlparse(self.url)
+            self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('.data') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        else:
+            self.backend = 'sqlite'
+            self.url = None
+            self.path = str(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _sql(self, statement):
+        return statement.replace('?', '%s') if self.backend == 'postgres' else statement
+
+    def _init_schema(self):
         with self.connect() as db:
-            db.executescript('''
-                CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
-                CREATE TABLE IF NOT EXISTS pregame_briefings (
-                    snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
-                    ruleset TEXT NOT NULL, body TEXT NOT NULL);
-            ''')
+            script = POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA
+            if self.backend == 'postgres':
+                for statement in [part.strip() for part in script.split(';') if part.strip()]:
+                    db.execute(statement)
+            else:
+                db.executescript(script)
+            row = db.execute(self._sql('SELECT COALESCE(MAX(version),0) FROM schema_migrations')).fetchone()
+            current = row[0] if row else 0
+            if current < SCHEMA_VERSION:
+                db.execute(self._sql('INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)'),
+                           (SCHEMA_VERSION, utcnow().isoformat()))
 
     @contextmanager
     def connect(self):
+        if self.backend == 'postgres':
+            import psycopg
+            db = psycopg.connect(self.url)
+            try:
+                with db:
+                    yield _PgAdapter(db)
+            finally:
+                db.close()
+            return
         db = sqlite3.connect(self.path, timeout=30)
         try:
             with db:
@@ -37,52 +109,111 @@ class Store:
             raise ValueError('Invalid credit budget')
         at = now.astimezone(timezone.utc).isoformat()
         with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            daily = db.execute('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,10)=?', (provider, at[:10])).fetchone()[0]
-            monthly = db.execute('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,7)=?', (provider, at[:7])).fetchone()[0]
+            if self.backend == 'sqlite':
+                db.execute('BEGIN IMMEDIATE')
+            else:
+                db.execute('SELECT pg_advisory_xact_lock(87236401)')
+            daily = db.execute(self._sql('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,10)=?'),
+                               (provider, at[:10])).fetchone()[0]
+            monthly = db.execute(self._sql('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,7)=?'),
+                                 (provider, at[:7])).fetchone()[0]
             if daily + credits > daily_limit or monthly + credits > monthly_limit:
                 raise BudgetExceeded('Provider usage cap reached; no request was sent.')
+            if self.backend == 'postgres':
+                row = db.execute(self._sql('INSERT INTO usage(provider,at,credits) VALUES(?,?,?) RETURNING id'),
+                                 (provider, at, credits)).fetchone()
+                return row[0]
             row = db.execute('INSERT INTO usage(provider,at,credits) VALUES(?,?,?)', (provider, at, credits))
             return row.lastrowid
 
     def reconcile(self, reservation, actual):
         # Never refund ambiguous failures or unexpectedly smaller reported usage.
         with self.connect() as db:
-            db.execute('UPDATE usage SET credits=MAX(credits,?) WHERE id=?', (actual, reservation))
+            fn = 'GREATEST' if self.backend == 'postgres' else 'MAX'
+            db.execute(self._sql(f'UPDATE usage SET credits={fn}(credits,?) WHERE id=?'), (actual, reservation))
 
     def usage(self, provider, now):
         at = now.astimezone(timezone.utc).isoformat()
         with self.connect() as db:
-            day = db.execute('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,10)=?', (provider, at[:10])).fetchone()[0]
-            month = db.execute('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,7)=?', (provider, at[:7])).fetchone()[0]
+            day = db.execute(self._sql('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,10)=?'),
+                             (provider, at[:10])).fetchone()[0]
+            month = db.execute(self._sql('SELECT COALESCE(SUM(credits),0) FROM usage WHERE provider=? AND substr(at,1,7)=?'),
+                               (provider, at[:7])).fetchone()[0]
         return {'dailyReservedCredits': day, 'monthlyReservedCredits': month}
 
     def save(self, provider, target, data, now):
         with self.connect() as db:
-            db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)', (provider, target, now.isoformat(), json.dumps(data)))
+            db.execute(self._sql('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)'),
+                       (provider, target, now.isoformat(), json.dumps(data)))
 
     def save_briefing(self, snapshot, prior, version, rows, published_at):
         with self.connect() as db:
-            db.execute('INSERT OR IGNORE INTO pregame_briefings VALUES(?,?,?,?,?,?)', (
+            sql = ('INSERT INTO pregame_briefings VALUES(?,?,?,?,?,?) ON CONFLICT (snapshot_id) DO NOTHING'
+                   if self.backend == 'postgres' else
+                   'INSERT OR IGNORE INTO pregame_briefings VALUES(?,?,?,?,?,?)')
+            db.execute(self._sql(sql), (
                 snapshot['snapshotId'], prior['snapshotId'] if prior else None,
                 snapshot['ingestedAt'], published_at.isoformat(), version, json.dumps(rows)))
 
     def briefing(self, snapshot_id):
         with self.connect() as db:
-            row = db.execute('SELECT body FROM pregame_briefings WHERE snapshot_id=?', (snapshot_id,)).fetchone()
+            row = db.execute(self._sql('SELECT body FROM pregame_briefings WHERE snapshot_id=?'), (snapshot_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
     def recent(self, provider, target, limit=40):
         with self.connect() as db:
-            rows = db.execute('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?',
+            rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?'),
                               (provider, target, limit)).fetchall()
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
         with self.connect() as db:
-            row = db.execute('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1', (provider,)).fetchone() if target is None else db.execute('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT 1', (provider, target)).fetchone()
+            row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
+                              (provider,)).fetchone() if target is None else
+                   db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT 1'),
+                              (provider, target)).fetchone())
         return {'snapshotId': row[0], 'ingestedAt': row[1], 'data': json.loads(row[2])} if row else None
 
+    def upsert_user(self, username, password_hash, now):
+        with self.connect() as db:
+            existing = db.execute(self._sql('SELECT id FROM users WHERE username=?'), (username,)).fetchone()
+            if existing:
+                db.execute(self._sql('UPDATE users SET password_hash=? WHERE username=?'), (password_hash, username))
+                return existing[0]
+            if self.backend == 'postgres':
+                row = db.execute(self._sql('INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?) RETURNING id'),
+                                 (username, password_hash, now.isoformat())).fetchone()
+                return row[0]
+            row = db.execute('INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)',
+                             (username, password_hash, now.isoformat()))
+            return row.lastrowid
 
-def utcnow():
-    return datetime.now(timezone.utc)
+    def user(self, username):
+        with self.connect() as db:
+            row = db.execute(self._sql('SELECT id,username,password_hash,created_at FROM users WHERE username=?'),
+                             (username,)).fetchone()
+        return {'id': row[0], 'username': row[1], 'passwordHash': row[2], 'createdAt': row[3]} if row else None
+
+
+class _PgAdapter:
+    """Minimal sqlite-like execute wrapper around a psycopg connection."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, statement, params=None):
+        cursor = self._db.cursor()
+        cursor.execute(statement, params or ())
+        return cursor
+
+    def executescript(self, script):
+        for statement in [part.strip() for part in script.split(';') if part.strip()]:
+            self.execute(statement)
+
+
+def open_store(path=None):
+    """Open PostgreSQL when DATABASE_URL is set; otherwise use the SQLite path."""
+    url = database_url()
+    if url and is_postgres_url(url) and path is None:
+        return Store(url=url)
+    return Store(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))

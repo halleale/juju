@@ -14,11 +14,16 @@ from .briefing import active_quotes
 from .college_matchup_notes import OfficialNotes
 from .agent_schedule import upcoming
 from .agent_writeup import evidence_moves, narrative, teams_without_availability
+from .basketball_research import college_context, nba_rotation
+from .clv import attach_settlement_clv
 from .injuries import InjuryReader, SOURCE as NFL_INJURIES
 from .live_pilot import LEAGUES, available_credits
 from .nba_injuries import ET, collect_report, for_game
 from .nba_schedule import back_to_back, collect_schedule, official_game
+from .next_check import next_check
 from .providers import ProviderError, Providers, SPORTS, timestamp
+from .reasoning import brief as grounded_brief
+from .shadow_cycle import freeze_shadow
 from .store import BudgetExceeded, Store, utcnow
 from .weather import collect_weather
 
@@ -217,11 +222,20 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
             if note:
                 row.update(note)
                 start=min(start,timestamp(note['researchCutoff']))
+        if league=='nba':
+            row['basketballResearch']=nba_rotation(row, db.latest('nba-minutes', event) or db.latest('nba-minutes', league))
+        if league=='ncaab':
+            row['basketballResearch']=college_context(row, db.latest('ncaab-ratings', event) or db.latest('ncaab-ratings', league))
+        row['nextCheck']=next_check(row)
         row['writeup']=narrative(row)
+        row['reasoning']=grounded_brief(row)
         if client.clock() >= start:
             continue
         if persist:
             db.save('agent-decision',league,row,client.clock())
+            freeze_shadow(db, row, client.clock())
+            db.save('agent-next-check', league, {'decisionKey': row['decisionKey'], 'eventId': event,
+                                                'nextCheck': row['nextCheck'], 'cutoff': start.isoformat()}, client.clock())
         result.append(row)
     return result
 
@@ -383,7 +397,8 @@ def run(client, collect=False, venues=None, college_official_notes=False):
                 match=scored.get(row['eventId'])
                 results=settle(row['offers'],match) if match else []
                 if results:
-                    settled={'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}
+                    settled=attach_settlement_clv(db, league, row,
+                        {'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}, client.clock())
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             grades=recent_grades(db,league,client.clock())
