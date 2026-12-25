@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coverageCaption, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption } from './format';
+import { coverageCaption, formatClv, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption, thesisHeadline, verdictKind } from './format';
 
 describe('format helpers', () => {
   it('labels the three live leagues', () => {
@@ -19,6 +19,19 @@ describe('format helpers', () => {
   it('keeps research stance unpublished and sizes uncalibrated edges at zero units', () => {
     expect(stanceCaption('PASS', 0)).toMatch(/unpublished/);
     expect(formatUnits(0)).toContain('0.00');
+  });
+
+  it('maps unpublished research labels onto PLAY LEAN PASS', () => {
+    expect(verdictKind('Research PLAY · unpublished', 'PLAY')).toBe('PLAY');
+    expect(verdictKind('Shadow lean · unpublished', 'PASS', 'test_lean')).toBe('LEAN');
+    expect(verdictKind('Research PASS · unpublished', 'PASS')).toBe('PASS');
+  });
+
+  it('keeps a one-line thesis and signed CLV', () => {
+    expect(thesisHeadline(['critical_matchup_evidence_missing', 'Home is the cleaner side. The price still fails the guard.'])).toBe('critical matchup evidence missing');
+    expect(thesisHeadline(['Home is the cleaner side. The price still fails the guard.'])).toBe('Home is the cleaner side.');
+    expect(formatClv(0.042)).toBe('+0.042');
+    expect(formatClv(-0.01)).toBe('-0.010');
   });
 
   it('shows both sides of the saved book pair', () => {

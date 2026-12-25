@@ -4,28 +4,38 @@ import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
   promoteChallenger, rollbackChampion, saveBankroll,
 } from './api';
-import { coverageCaption, formatKickoff, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption } from './format';
+import {
+  coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer, formatUnits,
+  leagueShort, leagueTitle, thesisHeadline, verdictKind,
+} from './format';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, PerformanceResponse, SlateResponse,
 } from './types';
 
 const LEAGUES: Array<League | 'all'> = ['all', 'nfl', 'nba', 'ncaab'];
+const NAV = [
+  { to: '/', label: 'Slate', glyph: '◇', end: true },
+  { to: '/feed', label: 'Feed', glyph: '◉', end: false },
+  { to: '/ask', label: 'Ask', glyph: '✎', end: false },
+  { to: '/performance', label: 'Lab', glyph: '↗', end: false },
+];
 
 export default function App() {
   return (
     <div className="shell">
-      <header className="top">
+      <header className="topbar">
         <div>
-          <h1 className="brand">Juju</h1>
-          <p className="kicker">Autonomous three-league research for NFL, NBA, and men's college basketball. Public picks stay gated.</p>
+          <h1 className="brand">juju<span>.</span></h1>
+          <p className="kicker">Pregame research for NFL, NBA, and men's college basketball. Public picks stay gated.</p>
         </div>
         <LoginBox />
       </header>
-      <nav>
-        <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : '')}>Today's slate</NavLink>
-        <NavLink to="/feed" className={({ isActive }) => (isActive ? 'active' : '')}>Agent Feed</NavLink>
-        <NavLink to="/ask" className={({ isActive }) => (isActive ? 'active' : '')}>Ask Juju</NavLink>
-        <NavLink to="/performance" className={({ isActive }) => (isActive ? 'active' : '')}>Learning Lab</NavLink>
+      <nav className="desktop-nav" aria-label="Primary">
+        {NAV.map((item) => (
+          <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => (isActive ? 'active' : '')}>
+            {item.label === 'Slate' ? "Today's slate" : item.label === 'Feed' ? 'Agent Feed' : item.label === 'Ask' ? 'Ask Juju' : 'Learning Lab'}
+          </NavLink>
+        ))}
       </nav>
       <Routes>
         <Route path="/" element={<SlatePage />} />
@@ -34,6 +44,14 @@ export default function App() {
         <Route path="/ask" element={<AskPage />} />
         <Route path="/performance" element={<LearningPage />} />
       </Routes>
+      <nav className="bottom-nav" aria-label="Primary">
+        {NAV.map((item) => (
+          <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => (isActive ? 'active' : '')}>
+            <span className="glyph" aria-hidden="true">{item.glyph}</span>
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
     </div>
   );
 }
@@ -52,8 +70,8 @@ function LoginBox() {
       setViewer(status.viewerName || '');
     }).catch(() => setEnabled(false));
   }, []);
-  if (hosted) return <p className="muted">{viewer ? `Signed in as ${viewer}` : 'Private Grok Build session'}</p>;
-  if (!enabled) return <p className="muted">Local research session</p>;
+  if (hosted) return <p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>;
+  if (!enabled) return <p className="session">Local research session</p>;
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     try {
@@ -73,48 +91,75 @@ function LoginBox() {
   );
 }
 
+function VerdictBadge({ game }: { game: Pick<Game, 'verdictLabel' | 'researchStance' | 'shadowLeanStatus'> }) {
+  const kind = verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus);
+  return <span className={`badge ${kind.toLowerCase()}`}>{kind}</span>;
+}
+
+function LeaguePill({ league }: { league?: string }) {
+  if (!league) return null;
+  return <span className="pill league">{leagueShort(league)}</span>;
+}
+
 function SlatePage() {
   const [params, setParams] = useSearchParams();
   const league = (params.get('league') as League | null) || undefined;
+  const playsOnly = params.get('view') === 'plays';
   const [data, setData] = useState<SlateResponse | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     setError('');
     loadSlate(league).then(setData).catch((err: Error) => setError(err.message));
   }, [league]);
-  const groups = useMemo(() => data ? Object.values(data.leagues) : [], [data]);
+  const groups = useMemo(() => {
+    if (!data) return [];
+    return Object.values(data.leagues).map((group) => ({
+      ...group,
+      games: playsOnly
+        ? group.games.filter((game) => verdictKind(game.verdictLabel, game.researchStance?.label, game.shadowLeanStatus) !== 'PASS')
+        : group.games,
+    }));
+  }, [data, playsOnly]);
+  function setFilter(next: { league?: string; view?: string }) {
+    const merged = new URLSearchParams(params);
+    if (next.league !== undefined) {
+      if (next.league === 'all') merged.delete('league');
+      else merged.set('league', next.league);
+    }
+    if (next.view !== undefined) {
+      if (next.view === 'all') merged.delete('view');
+      else merged.set('view', next.view);
+    }
+    setParams(merged);
+  }
   return (
     <section>
-      <div className="actions">
+      <h2 className="page-title">Today's slate</h2>
+      <p className="page-copy">Scan the matchup, the saved price, and the unpublished research read in one glance.</p>
+      <div className="filters">
         {LEAGUES.map((item) => (
           <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`}
-            onClick={() => setParams(item === 'all' ? {} : { league: item })}>
-            {item === 'all' ? 'All leagues' : leagueTitle(item)}
+            onClick={() => setFilter({ league: item })}>
+            {item === 'all' ? 'All' : leagueShort(item)}
           </button>
         ))}
+        <button className={`chip ${playsOnly ? 'active' : ''}`} onClick={() => setFilter({ view: playsOnly ? 'all' : 'plays' })}>
+          Plays
+        </button>
       </div>
       {error && <p className="bad">{error}</p>}
       {!data && !error && <p className="muted">Loading frozen research…</p>}
-      {data && <p className={data.demoFixtures ? 'warn' : 'muted'}>{data.message}</p>}
+      {data && <div className={`notice ${data.demoFixtures ? 'warn' : ''}`}>{data.message}</div>}
       {data?.exposure?.warnings?.length ? <p className="warn">{data.exposure.warnings.join(' ')}</p> : null}
       {groups.map((group) => (
-        <section className="panel" key={group.league}>
-          <h2>{group.title}</h2>
-          <p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p>
-          <p className="meta">{group.coverage.withVerifiedContext} sourced · {group.coverage.marketOnly} market-only</p>
-          {group.games.length === 0 && <p className="empty">No frozen upcoming decisions. Missing coverage is not a pass.</p>}
-          <div className="grid cards">
-            {group.games.map((game) => (
-              <Link className="card" key={game.decisionKey} to={`/games/${game.league}/${game.eventId}`}>
-                <h3>{game.away} at {game.home}</h3>
-                <p className="meta">{formatKickoff(game.kickoff)}</p>
-                <p className="offer">{formatOfferPair(game.offers || [], game.featuredOffer).split('  ·  ').map((line) => <span key={line} style={{ display: 'block' }}>{line}</span>)}</p>
-                <p className="verdict">{game.verdictLabel}</p>
-                <p className="meta">{stanceCaption(game.researchStance?.label, game.sizing?.units)}</p>
-                <p className="meta">Research: {game.researchStatus} · Shadow: {game.shadowLeanStatus || 'not_evaluated'}</p>
-                <p className="meta">{(game.moves || []).length ? `${game.moves?.length} verified line/price change(s)` : 'No verified movement in the saved comparison. That is not proof the market was quiet.'}</p>
-              </Link>
-            ))}
+        <section className="league-block" key={group.league}>
+          <div className="league-head">
+            <h2>{group.title}</h2>
+            <p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p>
+          </div>
+          {group.games.length === 0 && <p className="empty">{playsOnly ? 'No unpublished plays or leans on this filter.' : 'No frozen upcoming decisions. Missing coverage is not a pass.'}</p>}
+          <div className="cards">
+            {group.games.map((game) => <GameCard key={game.decisionKey} game={game} />)}
           </div>
         </section>
       ))}
@@ -122,10 +167,32 @@ function SlatePage() {
   );
 }
 
+function GameCard({ game }: { game: Game }) {
+  const offer = game.featuredOffer;
+  return (
+    <Link className="game-card" to={`/games/${game.league}/${game.eventId}`}>
+      <div className="card-top">
+        <div>
+          <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
+          <h3 className="matchup">{game.away} <span className="at">at</span> {game.home}</h3>
+        </div>
+        <VerdictBadge game={game} />
+      </div>
+      <div className="card-line">
+        <p className="selection">{offer?.selection || 'Saved side'} {formatLine(offer?.line)}</p>
+        <p className="quote">{formatOdds(offer?.odds)}</p>
+      </div>
+      <p className="meta">{offer?.bookKey || 'book unlisted'} · {formatUnits(game.sizing?.units)}</p>
+      <p className="thesis-line">{thesisHeadline([game.thesis?.bull, game.reasoning?.thesis, game.verdictLabel])}</p>
+    </Link>
+  );
+}
+
 function GamePage() {
   const { league, eventId } = useParams();
   const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState('');
+  const [tab, setTab] = useState<'overview' | 'trace' | 'thesis' | 'market' | 'ask'>('overview');
   useEffect(() => {
     if (!league || !eventId) return;
     loadGame(league as League, eventId).then(setGame).catch((err: Error) => setError(err.message));
@@ -135,126 +202,146 @@ function GamePage() {
   const reasoning = game.reasoning;
   const thesis = game.thesis;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
+  const offer = game.featuredOffer;
   return (
-    <article className="grid split">
-      <section className="panel">
-        <p className="meta">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
-        <h2>{game.away} at {game.home}</h2>
-        <p className="verdict banner">{game.verdictLabel}</p>
-        <p className="offer">{formatOffer(game.featuredOffer)}</p>
+    <article>
+      <Link className="back" to="/">← Today's slate</Link>
+      <section className="hero">
+        <div className="card-top">
+          <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
+          <VerdictBadge game={game} />
+        </div>
+        <h1>{game.away} <span className="at">at</span> {game.home}</h1>
+        <p className="page-copy">{thesisHeadline([game.verdictLabel, thesis?.bull, reasoning?.thesis, thesis?.stanceReason])}</p>
+        <div className="hero-metrics">
+          <div className="metric"><span>Best saved price</span><strong>{offer?.selection || 'Side'} {formatLine(offer?.line)} ({formatOdds(offer?.odds)})</strong></div>
+          <div className="metric"><span>Book</span><strong>{offer?.bookKey || 'unlisted'}</strong></div>
+          <div className="metric"><span>Suggested size</span><strong>{game.sizing?.units == null ? '—' : `${game.sizing.units.toFixed(2)} units`}</strong></div>
+          <div className="metric"><span>Confidence</span><strong>{game.researchStatus.replace('_', ' ')}</strong></div>
+        </div>
         <p className="muted">Saved {formatKickoff(game.savedAt)}. Shadow lean: {game.shadowLeanStatus || 'not_evaluated'} · unpublished.</p>
-        {game.researchTrace && (
-          <>
-            <h3>Research trace</h3>
-            <ol className="trace">
-              {game.researchTrace.steps.map((step) => (
-                <li key={step.id}><strong>{step.title}</strong> · {step.status}</li>
-              ))}
-            </ol>
-          </>
-        )}
-        {thesis && (
-          <>
-            <h3>Bull case</h3>
-            <p>{thesis.bull}</p>
-            <h3>Bear case</h3>
-            <p>{thesis.bear}</p>
-            <h3>Devil's advocate</h3>
-            <p>{thesis.devilsAdvocate}</p>
-            <h3>Invalidation triggers</h3>
-            <ul>{thesis.invalidationTriggers.map((item) => <li key={item.id}>{item.condition} ({item.flips})</li>)}</ul>
-          </>
-        )}
-        {!thesis && reasoning && (
-          <>
-            <h3>Thesis</h3>
-            <p>{reasoning.thesis}</p>
-            <h3>Strongest countercase</h3>
-            <p>{reasoning.countercase}</p>
-            <h3>What would change this read</h3>
-            <ul>{reasoning.invalidators.map((item) => <li key={item}>{item}</li>)}</ul>
-          </>
-        )}
-        {(game.writeup || []).filter((block) => !['What changed', "What's missing", 'What’s missing'].includes(block.title)).map((block) => (
-          <section key={block.title}>
-            <h3>{block.title}</h3>
-            <p>{block.text}</p>
-            <Sources urls={block.sources} />
-          </section>
-        ))}
-        {game.collegeNote?.map((block) => (
-          <section key={block.title}>
-            <h3>{block.title}</h3>
-            <p>{block.text}</p>
-            <Sources urls={block.sources} />
-          </section>
-        ))}
-        {(game.lessons || []).length > 0 && (
-          <>
-            <h3>Relevant past lessons</h3>
-            <ul>{game.lessons?.map((lesson, index) => <li key={index}>{lesson.classification}: {lesson.lesson}</li>)}</ul>
-          </>
-        )}
       </section>
-      <aside>
-        <AskPanel league={game.league} eventId={game.eventId} />
+      <div className="tabs" role="tablist">
+          {([
+          ['overview', 'Overview'],
+          ['trace', 'Trace'],
+          ['thesis', 'Thesis'],
+          ['market', 'Market'],
+          ['ask', 'Ask'],
+        ] as const).map(([id, label]) => (
+          <button key={id} role="tab" className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'overview' && (
+        <div className="stack">
+          <section className="panel">
+            <h3>Why this read</h3>
+            <p>{game.verdictLabel}</p>
+            <p className="muted">{game.sizing?.detail || game.sizing?.note || 'Uncalibrated edge sizes to 0 units.'}</p>
+            {game.sizing?.correlatedWarning && <p className="warn">{game.sizing.correlatedWarning}</p>}
+          </section>
+          <section className="panel">
+            <h3>Open follow-up</h3>
+            <p>{game.nextCheck?.detail || 'No open next_check is stored.'}</p>
+            <p className="meta">Status: {game.nextCheck?.status || 'open'}</p>
+            {game.latestReeval?.diff && (
+              <p className="pill delta">{game.latestReeval.diff.previousStance} → {game.latestReeval.diff.currentStance}</p>
+            )}
+          </section>
+          <section className="panel">
+            <h3>Injuries and lineup notes</h3>
+            {(game.evidence || []).length === 0 && <p className="empty">No verified availability rows. Missing reports do not mean healthy.</p>}
+            <ul>{(game.evidence || []).map((item, index) => <li key={index}>{String(item.detail || item.kind)}</li>)}</ul>
+          </section>
+          {(game.lessons || []).length > 0 && (
+            <section className="panel">
+              <h3>Relevant past lessons</h3>
+              <ul>{game.lessons?.map((lesson, index) => <li key={index}>{lesson.classification}: {lesson.lesson}</li>)}</ul>
+            </section>
+          )}
+        </div>
+      )}
+      {tab === 'trace' && (
         <section className="panel">
-          <h3>Line movement and books</h3>
-          {market?.state === 'observed' ? (
-            <>
-              <p>First saved consensus {market.consensus?.firstSavedLine} · latest saved {market.consensus?.currentLine}</p>
-              <p className="meta">Latest saved quotes can differ from the frozen offer. First saved is not claimed as the true opener.</p>
-              <p className="meta">Best saved price: {market.bestPrice?.bookKey} {market.bestPrice?.line} ({market.bestPrice?.odds})</p>
-              <p className="meta">Steam: {market.steam?.detected ? 'detected' : 'not verified'} · Key numbers crossed: {(market.keyNumbers?.crossed || []).join(', ') || 'none'}</p>
-              <p className="muted">{market.reverseLineMovement?.detail}</p>
-              <ul>{Object.entries(market.books || {}).map(([book, info]) => (
-                <li key={book}>{book}: {info.firstSaved?.line} → {info.latestSaved?.line} ({info.latestSaved?.odds})</li>
-              ))}</ul>
-            </>
-          ) : <p className="empty">{market?.detail || 'No verified saved quotes for a book comparison.'}</p>}
-        </section>
-        <section className="panel">
-          <h3>Suggested sizing</h3>
-          <p>{formatUnits(game.sizing?.units)}</p>
-          <p className="muted">{game.sizing?.detail || game.sizing?.note || 'Uncalibrated edge sizes to 0 units.'}</p>
-          {game.sizing?.correlatedWarning && <p className="warn">{game.sizing.correlatedWarning}</p>}
-        </section>
-        <section className="panel">
-          <h3>Matchup depth</h3>
+          <h3>Research trace</h3>
+          <ol className="trace">
+            {(game.researchTrace?.steps || []).map((step) => (
+              <li key={step.id}><strong>{step.title}</strong> · {step.status}</li>
+            ))}
+          </ol>
           {(game.matchupDepth?.factors || []).map((factor) => (
             <p key={factor.id}><strong>{factor.id}</strong>: {factor.status}. {factor.detail}</p>
           ))}
         </section>
-        <section className="panel">
-          <h3>Exact saved offers</h3>
-          <ul>{game.offers.map((offer, index) => <li key={index}>{formatOffer(offer)}</li>)}</ul>
-        </section>
-        <section className="panel">
-          <h3>Injuries and lineup notes</h3>
-          {(game.evidence || []).length === 0 && <p className="empty">No verified availability rows. Missing reports do not mean healthy.</p>}
-          <ul>{(game.evidence || []).map((item, index) => <li key={index}>{String(item.detail || item.kind)}</li>)}</ul>
-        </section>
-        <section className="panel">
-          <h3>Open follow-up</h3>
-          <p>{game.nextCheck?.detail || 'No open next_check is stored.'}</p>
-          <p className="meta">Status: {game.nextCheck?.status || 'open'}</p>
-          {game.latestReeval?.diff && (
-            <p className="meta">Latest re-eval: {game.latestReeval.diff.previousStance} → {game.latestReeval.diff.currentStance}</p>
+      )}
+      {tab === 'thesis' && (
+        <div className="stack">
+          {thesis && (
+            <>
+              <section className="panel"><h3>Bull case</h3><p>{thesis.bull}</p></section>
+              <section className="panel"><h3>Bear case</h3><p>{thesis.bear}</p></section>
+              <section className="panel"><h3>Devil's advocate</h3><p>{thesis.devilsAdvocate}</p></section>
+              <section className="panel">
+                <h3>Invalidation triggers</h3>
+                <ul>{thesis.invalidationTriggers.map((item) => <li key={item.id}>{item.condition} ({item.flips})</li>)}</ul>
+              </section>
+            </>
           )}
-        </section>
-        {game.basketballResearch && (
+          {!thesis && reasoning && (
+            <>
+              <section className="panel"><h3>Thesis</h3><p>{reasoning.thesis}</p></section>
+              <section className="panel"><h3>Strongest countercase</h3><p>{reasoning.countercase}</p></section>
+              <section className="panel">
+                <h3>What would change this read</h3>
+                <ul>{reasoning.invalidators.map((item) => <li key={item}>{item}</li>)}</ul>
+              </section>
+            </>
+          )}
+          {(game.writeup || []).filter((block) => !['What changed', "What's missing", 'What’s missing'].includes(block.title)).map((block) => (
+            <section className="panel" key={block.title}>
+              <h3>{block.title}</h3>
+              <p>{block.text}</p>
+              <Sources urls={block.sources} />
+            </section>
+          ))}
+        </div>
+      )}
+      {tab === 'market' && (
+        <div className="stack">
           <section className="panel">
-            <h3>Basketball research</h3>
-            {Object.entries(game.basketballResearch).map(([key, value]) => (
-              <p key={key}><strong>{key}</strong>: {value.status || 'recorded'} {value.detail || ''}</p>
-            ))}
+            <h3>Line movement and books</h3>
+            {market?.state === 'observed' ? (
+              <>
+                <p className="num">First saved consensus {formatLine(market.consensus?.firstSavedLine)} · latest saved {formatLine(market.consensus?.currentLine)}</p>
+                <p className="meta">Latest saved quotes can differ from the frozen offer. First saved is not claimed as the true opener.</p>
+                <p className="meta">Best saved price: {market.bestPrice?.bookKey} {formatLine(market.bestPrice?.line)} ({formatOdds(market.bestPrice?.odds)})</p>
+                <p className="meta">Steam: {market.steam?.detected ? 'detected' : 'not verified'} · Key numbers crossed: {(market.keyNumbers?.crossed || []).join(', ') || 'none'}</p>
+                <p className="muted">{market.reverseLineMovement?.detail}</p>
+                <ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => (
+                  <li key={book}><span>{book}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>
+                ))}</ul>
+              </>
+            ) : <p className="empty">{market?.detail || 'No verified saved quotes for a book comparison.'}</p>}
           </section>
-        )}
-        <section className="panel">
-          <h3>Sources</h3>
-          <Sources urls={[game.sourceUrl, ...(reasoning?.citations.map((c) => c.sourceUrl) || [])].filter(Boolean) as string[]} />
-        </section>
-      </aside>
+          <section className="panel">
+            <h3>Exact saved offers</h3>
+            <ul className="book-list">{game.offers.map((row, index) => <li key={index}><span>{formatOffer(row)}</span></li>)}</ul>
+          </section>
+          {game.basketballResearch && (
+            <section className="panel">
+              <h3>Basketball research</h3>
+              {Object.entries(game.basketballResearch).map(([key, value]) => (
+                <p key={key}><strong>{key}</strong>: {value.status || 'recorded'} {value.detail || ''}</p>
+              ))}
+            </section>
+          )}
+          <section className="panel">
+            <h3>Sources</h3>
+            <Sources urls={[game.sourceUrl, ...(reasoning?.citations.map((c) => c.sourceUrl) || [])].filter(Boolean) as string[]} />
+          </section>
+        </div>
+      )}
+      {tab === 'ask' && <AskPanel league={game.league} eventId={game.eventId} />}
     </article>
   );
 }
@@ -269,21 +356,27 @@ function FeedPage() {
   if (!data) return <p className="muted">Loading agent feed…</p>;
   return (
     <section>
-      <div className="panel">
-        <h2>Agent Feed / Alerts</h2>
-        <p className="muted">Line moves, injury flips, thesis changes, and scheduled re-checks. Missing events are not a quiet slate.</p>
-        {data.events.length === 0 && <p className="empty">No agent-feed events are stored yet. Run the worker to monitor frozen games.</p>}
-        <ol className="feed">
-          {data.events.map((event, index) => (
-            <li key={`${event.savedAt}-${index}`}>
-              <p className="verdict">{event.kind}{event.league ? ` · ${leagueTitle(event.league)}` : ''}</p>
-              <p>{event.away && event.home ? `${event.away} at ${event.home}: ` : ''}{event.detail}</p>
-              {event.thesisDiff && <p className="meta">{event.thesisDiff.previousStance} → {event.thesisDiff.currentStance}</p>}
+      <h2 className="page-title">Agent Feed</h2>
+      <p className="page-copy">Line moves, injury flips, thesis changes, and scheduled re-checks. Missing events are not a quiet slate.</p>
+      {data.events.length === 0 && <p className="empty">No agent-feed events are stored yet. Run the worker to monitor frozen games.</p>}
+      <div className="feed-list">
+        {data.events.map((event, index) => (
+          <article className="alert-card" key={`${event.savedAt}-${index}`}>
+            <div className="alert-top">
+              <div className="actions" style={{ marginTop: 0 }}>
+                <span className="badge pass">{event.kind}</span>
+                <LeaguePill league={event.league} />
+                {event.thesisDiff && (
+                  <span className="pill delta">{event.thesisDiff.previousStance} → {event.thesisDiff.currentStance}</span>
+                )}
+              </div>
               <p className="meta">{formatKickoff(event.savedAt || event.generatedAt || '')}</p>
-              {event.league && event.eventId && <Link to={`/games/${event.league}/${event.eventId}`}>Open briefing</Link>}
-            </li>
-          ))}
-        </ol>
+            </div>
+            <p>{event.away && event.home ? `${event.away} at ${event.home}` : 'Desk alert'}</p>
+            <p className="muted">{event.detail}</p>
+            {event.league && event.eventId && <Link to={`/games/${event.league}/${event.eventId}`}>Open briefing</Link>}
+          </article>
+        ))}
       </div>
     </section>
   );
@@ -291,9 +384,9 @@ function FeedPage() {
 
 function AskPage() {
   return (
-    <section className="panel">
-      <h2>Ask Juju</h2>
-      <p className="muted">Answers come from frozen research, line history, bull/bear theses, and graded history. Demo picks are never used.</p>
+    <section>
+      <h2 className="page-title">Ask Juju</h2>
+      <p className="page-copy">Answers come from frozen research, line history, bull/bear theses, and graded history. Demo picks are never used.</p>
       <AskPanel />
     </section>
   );
@@ -320,7 +413,7 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
     <form onSubmit={onSubmit} className="panel">
       <h3>Ask Juju</h3>
       {reply && (
-        <div className="panel" ref={replyRef}>
+        <div className="notice" ref={replyRef}>
           <p>{reply.answer}</p>
           {reply.citations.length > 0 && <Sources urls={reply.citations.map((c) => c.sourceUrl)} />}
         </div>
@@ -357,6 +450,9 @@ function LearningPage() {
   }, []);
   if (error) return <p className="bad">{error}</p>;
   if (!data || !learning || !bankroll) return <p className="muted">Loading graded record…</p>;
+  const graded = Object.values(learning.segments).reduce((sum, league) => sum + league.gradedOffers, 0);
+  const clvValues = Object.values(learning.segments).map((league) => league.meanClv).filter((value): value is number => value != null);
+  const meanClv = clvValues.length ? clvValues.reduce((sum, value) => sum + value, 0) / clvValues.length : null;
   async function onPromote() {
     setMessage('');
     try {
@@ -389,38 +485,60 @@ function LearningPage() {
   }
   return (
     <section>
-      <div className="panel">
+      <h2 className="page-title">Learning Lab</h2>
+      <p className="page-copy">Graded research only. Promotion stays blocked until the challenger beats the champion on enough samples.</p>
+      <div className="kpi-strip">
+        <div className="kpi"><span>Graded offers</span><strong>{graded}</strong></div>
+        <div className="kpi"><span>Mean CLV</span><strong className={`clv ${meanClv == null ? '' : meanClv >= 0 ? 'pos' : 'neg'}`}>{formatClv(meanClv)}</strong></div>
+        <div className="kpi"><span>Worker</span><strong>{data.ops.worker?.status || 'not_run'}</strong></div>
+        <div className="kpi"><span>Health</span><strong>{data.ops.healthy ? 'Current' : 'Gaps'}</strong></div>
+      </div>
+      <section className="panel">
         <h2>Agent health</h2>
         <p className={data.ops.healthy ? 'muted' : 'warn'}>{data.ops.healthy ? 'Feed and grading receipts are current.' : 'Coverage gaps are listed below. A failed or unrun worker is not a quiet slate.'}</p>
         <ul>{data.ops.alerts.map((alert, index) => <li key={index}>{alert.detail}</li>)}</ul>
-        <p className="meta">Worker: {data.ops.worker?.status || 'not_run'}</p>
-      </div>
-      <div className="panel">
+      </section>
+      <section className="panel">
         <h2>Champion vs shadow challenger</h2>
-        <p>Champion {learning.headToHead.champion.version} · samples {learning.headToHead.champion.samples} · CLV {fmt(learning.headToHead.champion.meanClv)} · Brier {fmt(learning.headToHead.champion.brier)}</p>
-        <p>Challenger {learning.headToHead.challenger.version} · samples {learning.headToHead.challenger.samples} · CLV {fmt(learning.headToHead.challenger.meanClv)} · Brier {fmt(learning.headToHead.challenger.brier)}</p>
+        <div className="compare">
+          <ModelCard title="Champion" model={learning.headToHead.champion} />
+          <ModelCard title="Shadow challenger" model={learning.headToHead.challenger} />
+        </div>
         <p className="meta">Promotion eligible: {String(learning.headToHead.promotionEligible)} · minimum samples {learning.headToHead.minSamples}. Guardrails block promotion on noise.</p>
         <div className="actions">
           <button type="button" onClick={onPromote}>Promote challenger</button>
           <button type="button" className="chip" onClick={onRollback}>Rollback champion</button>
         </div>
         {message && <p className="warn">{message}</p>}
-      </div>
+      </section>
       {Object.values(learning.segments).map((league) => (
         <section className="panel" key={league.league}>
-          <h2>{leagueTitle(league.league)}</h2>
-          <p>{league.gradedOffers} graded offers · win rate {fmtPct(league.winRate)} · CLV {fmt(league.meanClv)} · ROI {fmt(league.roi)}</p>
+          <div className="league-head">
+            <h2>{leagueTitle(league.league)}</h2>
+            <LeaguePill league={league.league} />
+          </div>
+          <div className="stat-row"><span>Graded offers</span><strong>{league.gradedOffers}</strong></div>
+          <div className="stat-row"><span>Win rate</span><strong>{fmtPct(league.winRate)}</strong></div>
+          <div className="stat-row"><span>CLV</span><strong className={`clv ${league.meanClv == null ? '' : league.meanClv >= 0 ? 'pos' : 'neg'}`}>{formatClv(league.meanClv)}</strong></div>
+          <div className="stat-row"><span>ROI</span><strong>{fmt(league.roi)}</strong></div>
           <p className="meta">Brier {fmt(league.calibration?.brier ?? null)} · calibration samples {league.calibration?.samples ?? 0}</p>
-          <p className="meta">Edge buckets: no edge {league.byEdgeBucket?.no_edge ?? 0} · thin {league.byEdgeBucket?.thin ?? 0} · cleared {league.byEdgeBucket?.cleared ?? 0}</p>
-          <p className="meta">Research factors: {Object.keys(league.byResearchFactor || {}).slice(0, 8).join(', ') || 'none yet'}</p>
         </section>
       ))}
       <section className="panel">
         <h2>Post-mortem lessons</h2>
         {learning.lessons.length === 0 && <p className="empty">No durable lessons stored yet.</p>}
-        <ul>{learning.lessons.map((lesson, index) => (
-          <li key={index}>{lesson.league.toUpperCase()} · {lesson.classification}/{lesson.subtype}: {lesson.lesson}</li>
-        ))}</ul>
+        <div className="lesson-list">
+          {learning.lessons.map((lesson, index) => (
+            <article className="lesson-card" key={index}>
+              <div className="alert-top">
+                <LeaguePill league={lesson.league} />
+                <span className="badge pass">{lesson.classification}</span>
+              </div>
+              <p>{lesson.lesson}</p>
+              <p className="meta">{lesson.subtype}</p>
+            </article>
+          ))}
+        </div>
       </section>
       <section className="panel">
         <h2>Bankroll discipline</h2>
@@ -445,6 +563,18 @@ function LearningPage() {
         )}
       </section>
     </section>
+  );
+}
+
+function ModelCard({ title, model }: { title: string; model: { version: string; samples: number; meanClv: number | null; brier: number | null } }) {
+  return (
+    <article className="model-card">
+      <h3>{title}</h3>
+      <div className="stat-row"><span>Version</span><strong>{model.version}</strong></div>
+      <div className="stat-row"><span>Samples</span><strong>{model.samples}</strong></div>
+      <div className="stat-row"><span>CLV</span><strong className={`clv ${model.meanClv == null ? '' : model.meanClv >= 0 ? 'pos' : 'neg'}`}>{formatClv(model.meanClv)}</strong></div>
+      <div className="stat-row"><span>Brier</span><strong>{fmt(model.brier)}</strong></div>
+    </article>
   );
 }
 
