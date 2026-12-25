@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -116,7 +116,7 @@ async def protect_research(request: Request, call_next):
 app.add_middleware(CORSMiddleware,
     allow_origins=os.getenv('RESEARCH_CORS_ORIGINS',
                             'http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173').split(','),
-    allow_methods=['GET', 'POST', 'OPTIONS'],
+    allow_methods=['GET', 'HEAD', 'POST', 'OPTIONS'],
     allow_headers=['Authorization', 'Content-Type'],
     allow_credentials=True)
 
@@ -348,36 +348,63 @@ def api_session(request: Request):
     }
 
 
-@app.get('/')
-def spa_index():
+ASSET_TYPES = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json',
+    '.map': 'application/json',
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+}
+
+
+def html_index():
     index = web_dist() / 'index.html'
-    if index.is_file():
-        return FileResponse(index)
-    return JSONResponse({'detail': 'Not Found'}, 404)
+    if not index.is_file():
+        return JSONResponse({'detail': 'Not Found'}, 404)
+    return HTMLResponse(index.read_text(encoding='utf-8'), media_type='text/html; charset=utf-8')
 
 
-@app.get('/favicon.svg')
+def typed_file(path: Path):
+    media_type = ASSET_TYPES.get(path.suffix.lower(), 'application/octet-stream')
+    return Response(path.read_bytes(), media_type=media_type)
+
+
+@app.api_route('/', methods=['GET', 'HEAD'])
+def spa_index():
+    return html_index()
+
+
+@app.api_route('/index.html', methods=['GET', 'HEAD'])
+def spa_index_html():
+    return html_index()
+
+
+@app.api_route('/favicon.svg', methods=['GET', 'HEAD'])
 def favicon():
     path = web_dist() / 'favicon.svg'
     if path.is_file():
-        return FileResponse(path)
+        return typed_file(path)
     return JSONResponse({'detail': 'Not Found'}, 404)
 
 
-@app.get('/assets/{asset_path:path}')
+@app.api_route('/assets/{asset_path:path}', methods=['GET', 'HEAD'])
 def spa_asset(asset_path: str):
     path = (web_dist() / 'assets' / asset_path).resolve()
     root = (web_dist() / 'assets').resolve()
     if path.is_file() and path.is_relative_to(root):
-        return FileResponse(path)
+        return typed_file(path)
     return JSONResponse({'detail': 'Not Found'}, 404)
 
 
-@app.get('/{full_path:path}')
+@app.api_route('/{full_path:path}', methods=['GET', 'HEAD'])
 def spa(full_path: str):
     if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
-    index = web_dist() / 'index.html'
-    if index.is_file():
-        return FileResponse(index)
-    return JSONResponse({'detail': 'Not Found'}, 404)
+    return html_index()
