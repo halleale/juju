@@ -4,7 +4,7 @@ version = "0.3.0"
 requires-python = ">=3.12"
 
 [tool.vercel]
-entrypoint = "backend.api:app"
+entrypoint = "app:app"
 
 [tool.vercel.scripts]
 build = "bash scripts/vercel-build.sh"

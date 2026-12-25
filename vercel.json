@@ -1,7 +1,14 @@
 {
+  "framework": null,
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/app" },
+    { "source": "/v1/(.*)", "destination": "/app" },
+    { "source": "/health", "destination": "/app" },
+    { "source": "/((?!assets/|favicon.svg).*)", "destination": "/index.html" }
+  ],
   "functions": {
-    "backend/api.py": {
-      "includeFiles": "{web/dist/**,cursor/**,scripts/**}"
+    "app.py": {
+      "includeFiles": "{backend/**,web/dist/**,public/**,cursor/**,scripts/**}"
     }
   }
 }

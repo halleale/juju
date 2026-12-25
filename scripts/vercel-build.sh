@@ -12,3 +12,7 @@ fi
 npm ci --prefix web
 npm run build --prefix web
 test -f web/dist/index.html
+rm -rf public
+mkdir -p public
+cp -R web/dist/. public/
+test -f public/index.html
