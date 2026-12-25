@@ -364,11 +364,21 @@ ASSET_TYPES = {
 }
 
 
+FALLBACK_HTML = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<title>juju</title></head><body><p>juju</p></body></html>'
+)
+
+
 def html_index():
-    index = web_dist() / 'index.html'
-    if not index.is_file():
-        return JSONResponse({'detail': 'Not Found'}, 404)
-    return HTMLResponse(index.read_text(encoding='utf-8'), media_type='text/html; charset=utf-8')
+    try:
+        index = web_dist() / 'index.html'
+        if index.is_file():
+            return HTMLResponse(index.read_text(encoding='utf-8'), media_type='text/html; charset=utf-8')
+    except OSError:
+        pass
+    return HTMLResponse(FALLBACK_HTML, media_type='text/html; charset=utf-8')
 
 
 def typed_file(path: Path):
