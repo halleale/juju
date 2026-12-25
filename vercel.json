@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "backend/api.py": {
+      "includeFiles": "{web/dist/**,cursor/**,scripts/**}"
+    }
+  }
+}

@@ -60,7 +60,7 @@ class Store:
             self.backend = 'postgres'
             self.url = chosen.replace('postgres://', 'postgresql://', 1)
             parsed = urlparse(self.url)
-            self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('.data') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
+            self.path = os.getenv('RESEARCH_LOCK_PATH', str(Path('/tmp') / f"{parsed.path.strip('/') or 'juju'}.lockdb"))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         else:
             self.backend = 'sqlite'
