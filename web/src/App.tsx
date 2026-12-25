@@ -111,17 +111,33 @@ function SlatePage() {
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState('');
+  const bootstrapped = useRef(false);
   useEffect(() => {
     setError('');
-    loadSlate(league).then(setData).catch((err: Error) => setError(err.message));
+    loadSlate(league).then((slate) => {
+      setData(slate);
+      if (!bootstrapped.current && slate.oddsConfigured && !slate.liveSnapshots) {
+        bootstrapped.current = true;
+        void onRefresh();
+      }
+    }).catch((err: Error) => setError(err.message));
   }, [league]);
   async function onRefresh() {
     setRefreshing(true);
-    setRefreshNote('');
+    setRefreshNote('Pulling live odds...');
     try {
-      const result = await refreshLiveOdds();
-      setData(result.slate);
-      setRefreshNote(result.ok ? 'Live odds and research refreshed.' : 'Live odds are unavailable until a server key is configured.');
+      const odds = await refreshLiveOdds('odds');
+      const afterOdds = await loadSlate(league);
+      setData(afterOdds);
+      if (!odds.ok && odds.reason === 'odds_key_unset') {
+        setRefreshNote('Live odds are unavailable until a server key is configured.');
+        return;
+      }
+      setRefreshNote('Running live web research...');
+      await refreshLiveOdds('research');
+      const afterResearch = await loadSlate(league);
+      setData(afterResearch);
+      setRefreshNote('Live odds and research refreshed.');
     } catch (err) {
       setRefreshNote(err instanceof Error ? err.message : 'Refresh failed.');
     } finally {
@@ -176,7 +192,7 @@ function SlatePage() {
       {error && <p className="bad">{error}</p>}
       {!data && !error && <p className="muted">Loading frozen research…</p>}
       {data && <div className={`notice ${data.demoFixtures ? 'warn' : ''}`}>{data.message}</div>}
-      {data && <p className="meta">{data.webResearch?.state === 'live' ? 'Live web research is configured.' : 'Live web research is unavailable.'}</p>}
+      {data && <p className="meta">{data.webResearch?.detail || (data.webResearch?.state === 'ready' ? 'Ready — click Refresh to run live web research.' : data.webResearch?.state === 'live' ? 'Live web research is saved.' : 'Live web research is unavailable.')}</p>}
       {data && (
         <section className="panel">
           <h3>Top plays</h3>

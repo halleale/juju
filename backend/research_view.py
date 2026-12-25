@@ -1,5 +1,6 @@
 """Compose frozen research for the web API without rewriting snapshots."""
 from datetime import timedelta
+import os
 from zoneinfo import ZoneInfo
 
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
@@ -129,11 +130,30 @@ def slate(db, league=None, now=None):
                     'Cover reads combine Pinnacle fair value, the best US price, and live web research. They are research verdicts, not a validated betting model.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
         'oddsQuota': _odds_quota(db, now),
-        'webResearch': {
-            'configured': research_configured(),
-            'state': 'live' if research_configured() else 'unavailable',
-        },
+        'oddsConfigured': bool(os.getenv('ODDS_API_KEY', '').strip()),
+        'liveSnapshots': live_snapshot_present(db),
+        'webResearch': _web_research_status(db),
     }
+
+
+def _web_research_status(db):
+    configured = research_configured()
+    if not configured:
+        return {'configured': False, 'state': 'unavailable', 'reason': 'openai_key_unset',
+                'detail': 'Live web research is unavailable because no OpenAI key is configured.'}
+    latest = None
+    for league in LEAGUES:
+        for row in saved_upcoming(db, league, utcnow()):
+            saved = cached_research(db, league, row.get('eventId'))
+            if saved and (latest is None or (saved.get('researchedAt') or '') > (latest.get('researchedAt') or '')):
+                latest = saved
+    if not latest:
+        return {'configured': True, 'state': 'ready',
+                'detail': 'Ready — click Refresh to run live web research.'}
+    if latest.get('state') == 'live':
+        return {'configured': True, 'state': 'live', 'detail': 'Live web research is saved.'}
+    return {'configured': True, 'state': 'unavailable', 'reason': latest.get('reason') or 'research_failed',
+            'detail': 'Live web research failed on the last run.'}
 
 
 def _odds_quota(db, now):

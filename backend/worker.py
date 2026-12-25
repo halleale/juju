@@ -20,7 +20,7 @@ from .store import BudgetExceeded, open_store, utcnow
 LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
-def cycle(client, collect=False, college_official_notes=False):
+def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
     started = client.clock()
     receipt = {
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
@@ -33,7 +33,7 @@ def cycle(client, collect=False, college_official_notes=False):
         'reevaluations': [], 'recommendationsEnabled': False,
     }
     try:
-        report = run(client, collect=collect, college_official_notes=college_official_notes)
+        report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
         client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
@@ -78,25 +78,26 @@ def cycle(client, collect=False, college_official_notes=False):
     ensure_lifecycle(client.store, now)
     record_lessons(client.store, now)
     upcoming = saved_upcoming_all(client.store, now)
-    try:
-        from .web_research import refresh_slate_research
-        research_rows = []
-        for row in upcoming:
-            offer = next((item for item in row.get('offers') or [] if item.get('selection') == row.get('home')), None)
-            research_rows.append({
-                'league': row.get('league'), 'eventId': row.get('eventId'),
-                'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
-                'line': None if not offer else offer.get('line'),
-                'materialMove': bool(row.get('moves')),
-                'edge': 0,
-            })
-        receipt['webResearch'] = [
-            {'eventId': item.get('eventId'), 'state': item.get('state'), 'reason': item.get('reason')}
-            for item in refresh_slate_research(client.store, research_rows, now)
-        ]
-    except Exception:
-        receipt['webResearch'] = [{'state': 'unavailable', 'reason': 'research_failed'}]
-        receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
+    if research:
+        try:
+            from .web_research import refresh_slate_research
+            research_rows = []
+            for row in upcoming:
+                offer = next((item for item in row.get('offers') or [] if item.get('selection') == row.get('home')), None)
+                research_rows.append({
+                    'league': row.get('league'), 'eventId': row.get('eventId'),
+                    'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
+                    'line': None if not offer else offer.get('line'),
+                    'materialMove': bool(row.get('moves')),
+                    'edge': 0,
+                })
+            receipt['webResearch'] = [
+                {'eventId': item.get('eventId'), 'state': item.get('state'), 'reason': item.get('reason')}
+                for item in refresh_slate_research(client.store, research_rows, now)
+            ]
+        except Exception:
+            receipt['webResearch'] = [{'state': 'unavailable', 'reason': 'research_failed'}]
+            receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
     if upcoming:
         evaluate_slate(client.store, upcoming, now)
     reevals = monitor(client.store, now, persist=True)
