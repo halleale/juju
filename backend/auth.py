@@ -115,11 +115,11 @@ def identify(request):
     service = os.getenv('JUJU_RESEARCH_SERVICE_TOKEN', '')
     if TOKEN_PATTERN.fullmatch(service) and TOKEN_PATTERN.fullmatch(presented) and secrets.compare_digest(service, presented):
         return 'service', 'service'
+    from .cursor_identity import published_app
     cookie = request.cookies.get(COOKIE, '')
     username = read_token(presented) or read_token(cookie)
-    if username:
+    if username and not published_app():
         return 'user', username
-    from .cursor_identity import published_app
     configured = bool(TOKEN_PATTERN.fullmatch(service) or len(auth_secret()) >= 32 or gateway_enabled()
                       or os.getenv('JUJU_OWNER_PASSWORD') or published_app())
     if not configured:

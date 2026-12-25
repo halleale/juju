@@ -89,6 +89,7 @@ class HostedAppTests(TestCase):
             status = client.get('/api/auth/status')
             self.assertEqual(status.status_code, 200)
             self.assertTrue(status.json()['hostedSignIn'])
+            self.assertFalse(status.json()['loginEnabled'])
             denied = client.get('/api/slate')
             self.assertEqual(denied.status_code, 401)
             self.assertEqual(denied.headers['content-type'].split(';')[0], 'application/json')
@@ -110,3 +111,23 @@ class HostedAppTests(TestCase):
             self.assertEqual(home.status_code, 200)
             self.assertEqual(home.headers['content-type'], 'text/html; charset=utf-8')
             self.assertIn('<title>juju</title>', home.text)
+
+    def test_published_app_rejects_owner_password_login(self):
+        env = {
+            'CURSOR_APP_ID': 'app_test',
+            'RESEARCH_DB_PATH': self.path,
+            'JUJU_WEB_DIST': str(self.dist),
+            'JUJU_HOSTED_WORKER': '0',
+            'JUJU_OWNER_USER': 'alex',
+            'JUJU_OWNER_PASSWORD': 'correct-horse',
+            'JUJU_AUTH_SECRET': 's' * 32,
+        }
+        with patch.dict('os.environ', env, clear=True):
+            from backend.api import app
+            from backend.auth import COOKIE, issue_token
+            client = TestClient(app)
+            denied = client.post('/api/auth/login', json={'username': 'alex', 'password': 'correct-horse'})
+            self.assertEqual(denied.status_code, 401)
+            self.assertNotIn(COOKIE, denied.cookies)
+            client.cookies.set(COOKIE, issue_token('alex'))
+            self.assertEqual(client.get('/api/slate').status_code, 401)

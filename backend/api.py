@@ -168,6 +168,9 @@ def auth_status(request: Request):
 
 @app.post('/api/auth/login')
 def login(body: LoginBody):
+    from .cursor_identity import published_app
+    if published_app():
+        return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
     db = store()
     username = _ensure_owner(db)
     user = db.user(body.username)
