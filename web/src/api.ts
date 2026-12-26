@@ -73,8 +73,22 @@ export function login(username: string, password: string): Promise<{ username: s
   return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
 }
 
+export function requestEmailCode(email: string): Promise<{ ok: boolean }> {
+  return request('/api/auth/email/request', { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export function exchangeEmailLink(accessToken: string): Promise<{ username: string }> {
+  return request('/api/auth/email/link', { method: 'POST', body: JSON.stringify({ accessToken }) });
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return request('/api/auth/logout', { method: 'POST' });
+}
+
 export function authStatus(): Promise<{
   loginEnabled: boolean;
+  emailLoginEnabled?: boolean;
+  emailLoginRequired?: boolean;
   loopbackDev: boolean;
   hostedSignIn?: boolean;
   viewerName?: string | null;

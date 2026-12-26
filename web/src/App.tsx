@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
-  promoteChallenger, rollbackChampion, saveBankroll,
+  promoteChallenger, rollbackChampion, saveBankroll, requestEmailCode, exchangeEmailLink, logout,
 } from './api';
 import {
   coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer,
@@ -59,18 +59,64 @@ export default function App() {
 function LoginBox() {
   const [enabled, setEnabled] = useState(false);
   const [hosted, setHosted] = useState(false);
+  const [emailEnabled, setEmailEnabled] = useState(false);
+  const [emailRequired, setEmailRequired] = useState(false);
+  const [email, setEmail] = useState('');
+  const [linkSent, setLinkSent] = useState(false);
+  const linkHandled = useRef(false);
+  const [busy, setBusy] = useState(false);
   const [viewer, setViewer] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   useEffect(() => {
+    if (!linkHandled.current) {
+      linkHandled.current = true;
+      const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const token = fragment.get('access_token');
+      if (token || fragment.has('error')) {
+        // Clear the credential and refresh token before any later navigation.
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        if (token && fragment.get('type') === 'magiclink') {
+          setBusy(true);
+          exchangeEmailLink(token).then(() => window.location.replace('/')).catch(() => {
+            setMessage('This sign-in link has expired or is invalid. Request a new one.');
+            setBusy(false);
+          });
+        } else setMessage('This sign-in link has expired or is invalid. Request a new one.');
+      }
+    }
     authStatus().then((status) => {
       setEnabled(status.loginEnabled);
+      setEmailEnabled(Boolean(status.emailLoginEnabled));
+      setEmailRequired(Boolean(status.emailLoginRequired));
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
     }).catch(() => setEnabled(false));
   }, []);
   if (hosted) return <p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>;
+  if (viewer) return <div className="session"><span>Signed in</span> <button type="button" onClick={async () => {
+    try { await logout(); window.location.reload(); } catch { setMessage('Could not sign out. Try again.'); }
+  }}>Sign out</button>{message && <p role="alert">{message}</p>}</div>;
+  if (emailRequired && !emailEnabled) return <p role="alert" className="session">Email sign-in is temporarily unavailable.</p>;
+  if (emailEnabled) return <form className="login" onSubmit={async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setMessage('');
+    try {
+      await requestEmailCode(email);
+      setLinkSent(true);
+      setMessage('Check your email for a one-time sign-in link.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Sign-in failed. Try again.');
+    } finally { setBusy(false); }
+  }}>
+    <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
+      readOnly={linkSent} onChange={(e) => setEmail(e.target.value)} />
+    {!linkSent && <button type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Email me a sign-in link'}</button>}
+    {linkSent && <button type="button" disabled={busy} onClick={() => { setLinkSent(false); setMessage(''); }}>Change email or resend</button>}
+    {message && <p className="muted" role="status">{message}</p>}
+  </form>;
   if (!enabled) return <p className="session">Local research session</p>;
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
