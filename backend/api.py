@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import os
+import logging
+from time import perf_counter
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +30,7 @@ from backend.store import utcnow
 from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
+_SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
 
 
 @asynccontextmanager
@@ -147,8 +150,16 @@ async def protect_research(request: Request, call_next):
         return JSONResponse({'detail': 'Authentication required.'}, 401,
                             headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
     request.state.auth = {'mode': mode, 'subject': subject}
+    started = perf_counter()
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store'
+    if method == 'GET' and path.startswith(('/api/', '/v1/')):
+        elapsed_ms = (perf_counter() - started) * 1000
+        response.headers['Server-Timing'] = f'app;dur={elapsed_ms:.1f}'
+        if elapsed_ms >= 1000:
+            route = getattr(request.scope.get('route'), 'path', 'unknown')
+            _SAVED_VIEW_LOG.warning('Slow saved read: route=%s status=%s elapsed_ms=%.0f',
+                                    route, response.status_code, elapsed_ms)
     return response
 
 
@@ -519,12 +530,12 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 @app.get('/api/performance')
 def api_performance():
-    return performance_payload(store())
+    return read_saved_view(performance_payload)
 
 
 @app.get('/api/ops')
 def api_ops():
-    return ops_health(store())
+    return read_saved_view(ops_health)
 
 
 @app.get('/api/feed')
@@ -534,7 +545,7 @@ def api_feed():
 
 @app.get('/api/learning')
 def api_learning():
-    return learning_payload(store(), utcnow())
+    return read_saved_view(lambda db: learning_payload(db, utcnow()))
 
 
 @app.post('/api/learning/promote')
@@ -553,8 +564,7 @@ def api_rollback(body: RollbackBody):
 
 @app.get('/api/bankroll')
 def api_bankroll():
-    db = store()
-    return {'settings': load_settings(db), 'recommendationsEnabled': False}
+    return read_saved_view(lambda db: {'settings': load_settings(db), 'recommendationsEnabled': False})
 
 
 @app.post('/api/bankroll')

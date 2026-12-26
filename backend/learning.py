@@ -71,7 +71,8 @@ def evaluate_slate(db, rows, now):
 
 
 def head_to_head(db, now, days=28):
-    champion, challenger = ensure_lifecycle(db, now)
+    # Diagnostics must not initialize models during a read-only GET.
+    champion, challenger = current_champion(db), current_challenger(db)
     champ_stats = _version_stats(db, champion, now, days)
     chall_stats = _version_stats(db, challenger, now, days)
     return {
@@ -156,7 +157,6 @@ def segmented_performance(db, now):
 
 
 def learning_payload(db, now):
-    ensure_lifecycle(db, now)
     return {
         'generatedAt': now.isoformat(),
         'recommendationsEnabled': False,

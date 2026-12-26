@@ -9,7 +9,7 @@ TRACE = 'agent-research-trace'
 
 
 def run_pipeline(db, row, now, *, persist=False, slate_rows=None, champion=None, performance=None):
-    history = db.recent('odds', f"{row['league']}:spreads", 80) if db is not None else []
+    history = db.event_odds_history(row['league'], row['eventId']) if db is not None else []
     cutoff = timestamp(row.get('savedAt')) or now
     market = analyze_market(
         history, league=row['league'], event_id=row['eventId'], kickoff=row['kickoff'],
