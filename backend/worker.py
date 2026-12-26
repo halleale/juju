@@ -124,6 +124,13 @@ def _cycle(client, collect, college_official_notes, research, include_context):
     for event in reevals:
         receipt['alerts'].append({'kind': event['kind'], 'league': event.get('league'),
                                   'detail': event.get('detail')})
+    # Browser push follows material saved rechecks only; delivery is optional
+    # and must not prevent collection or grading from completing.
+    try:
+        from .personalization import notify_matches
+        receipt['push'] = notify_matches(client.store, reevals, now)
+    except Exception:
+        receipt['push'] = {'status': 'unavailable'}
     receipt.update(status='ok', finishedAt=now.isoformat(),
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())

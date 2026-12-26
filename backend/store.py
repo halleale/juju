@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SQLITE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -88,7 +88,8 @@ class Store:
 
     def _init_schema(self):
         with self.connect() as db:
-            script = POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA
+            from .personalization import PERSONAL_SCHEMA
+            script = (POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA) + PERSONAL_SCHEMA
             if self.backend == 'postgres':
                 db.execute('SELECT pg_advisory_xact_lock(87236402)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:

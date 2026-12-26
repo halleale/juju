@@ -102,3 +102,37 @@ Use PostgreSQL, TLS, and either per-user login or a trusted auth gateway for sel
 - Never invent lines, prices, injuries, or cover probabilities.
 - Grade the exact saved offer, including pushes.
 - Keep public picks gated; shadow output is labeled unpublished.
+
+## Personal research and web push
+
+Ask Juju in the web client remembers up to 16 turns per account and research
+context. Earlier questions can resolve a follow-up to a saved matchup; prior
+answers are not treated as current evidence. Clear Conversation deletes that
+context. Service-token clients remain stateless unless a personal session is
+available. The device-local watchlist sends only watched event IDs to the server
+when browser notifications are enabled.
+
+To enable Web Push on a TLS deployment, generate a persistent P-256 key once:
+
+```sh
+python -c 'import base64; from cryptography.hazmat.primitives.asymmetric import ec; from cryptography.hazmat.primitives import serialization as s; k=ec.generate_private_key(ec.SECP256R1()); print(base64.urlsafe_b64encode(k.private_bytes(s.Encoding.DER,s.PrivateFormat.PKCS8,s.NoEncryption())).decode().rstrip("="))'
+```
+
+Set the result as the **secret** `JUJU_PUSH_PRIVATE_KEY` in the API and worker
+environment, and set `JUJU_PUSH_SUBJECT` to your actual operator contact (a
+`mailto:` address or HTTPS contact URL). Use the same key on all instances.
+Never put it in Git, the browser, or logs. Leave both unset to disable push.
+The public key is derived server-side. On iPhone, install Juju to the Home
+Screen before opening Settings → Watchlist notifications and opting in.
+Each material saved line or availability change for watched games can produce
+one best-effort notification per device; expired browser subscriptions are
+removed. Push does not publish picks or place bets. The worker must run for
+alerts to be delivered. A failed send does not block grading, and the feed
+remains authoritative.
+
+Team identification uses exact NFL/NBA and common college mappings with
+third-party ESPN CDN images and neutral initials for unrecognized or unavailable
+images. Marks belong to their owners. The deployment operator should confirm
+image-use rights before public distribution; set `VITE_TEAM_LOGO_BASE=disabled`
+or supply a licensed equivalent catalog when needed. No copyrighted logo files
+are bundled.

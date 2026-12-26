@@ -22,6 +22,7 @@ from backend.research_view import feed_payload, game as research_game
 from backend.research_view import ops_health, performance_payload, slate as research_slate
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
+from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 
@@ -54,6 +55,26 @@ class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     league: Literal['nfl', 'nba', 'ncaab'] | None = None
     eventId: str | None = None
+    remember: bool = False
+
+
+class ContextBody(BaseModel):
+    league: Literal['nfl', 'nba', 'ncaab'] | None = None
+    eventId: str | None = None
+
+
+class PushBody(BaseModel):
+    subscription: dict
+    watched: list[str] = Field(default_factory=list, max_length=100)
+
+
+class PushWatchBody(BaseModel):
+    endpoint: str = Field(max_length=2048)
+    watched: list[str] = Field(default_factory=list, max_length=100)
+
+
+class PushRemoveBody(BaseModel):
+    endpoint: str = Field(max_length=2048)
 
 
 class BankrollBody(BaseModel):
@@ -289,9 +310,90 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
     return row
 
 
+def _personal_owner(request):
+    return personal.owner_key(getattr(request.state, 'auth', {}) or {},
+                              getattr(request.state, 'cursor_identity', {}) or {})
+
+
 @app.post('/api/ask')
-def api_ask(body: AskBody):
-    return ask_juju(store(), body.question, body.league, body.eventId)
+def api_ask(body: AskBody, request: Request):
+    db = store()
+    owner = _personal_owner(request) if body.remember else None
+    if not owner:
+        return {**ask_juju(db, body.question, body.league, body.eventId), 'memoryEnabled': False}
+    try:
+        context = personal.context_key(body.league, body.eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    prior = personal.history(db, owner, context)
+    reply = ask_juju(db, body.question, body.league, body.eventId, history=prior)
+    turns = personal.append_turn(db, owner, context, body.question, reply)
+    return {**reply, 'memoryEnabled': True, 'turns': turns}
+
+
+@app.get('/api/ask/history')
+def api_ask_history(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, eventId: str | None = None):
+    owner = _personal_owner(request)
+    if not owner:
+        return {'memoryEnabled': False, 'turns': []}
+    try:
+        context = personal.context_key(league, eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'memoryEnabled': True, 'turns': personal.history(store(), owner, context)}
+
+
+@app.post('/api/ask/clear')
+def api_ask_clear(body: ContextBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return {'memoryEnabled': False, 'turns': []}
+    try:
+        context = personal.context_key(body.league, body.eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    personal.clear_history(store(), owner, context)
+    return {'memoryEnabled': True, 'turns': []}
+
+
+@app.get('/api/push/config')
+def api_push_config(request: Request):
+    return personal.push_config() if _personal_owner(request) else {'enabled': False, 'publicKey': None}
+
+
+@app.post('/api/push/subscribe')
+def api_push_subscribe(body: PushBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    if not personal.push_config()['enabled']:
+        return JSONResponse({'detail': 'Push is not configured on the server.'}, 503)
+    try:
+        personal.save_subscription(store(), owner, body.subscription, body.watched)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'ok': True}
+
+
+@app.post('/api/push/watches')
+def api_push_watches(body: PushWatchBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    try:
+        updated = personal.update_watches(store(), owner, body.endpoint, body.watched)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'ok': updated}
+
+
+@app.post('/api/push/unsubscribe')
+def api_push_unsubscribe(body: PushRemoveBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    personal.remove_subscription(store(), owner, body.endpoint)
+    return {'ok': True}
 
 
 @app.get('/api/performance')
@@ -476,6 +578,16 @@ def favicon():
     if path.is_file():
         return typed_file(path)
     return JSONResponse({'detail': 'Not Found'}, 404)
+
+
+@app.api_route('/sw.js', methods=['GET', 'HEAD'])
+@app.api_route('/manifest.webmanifest', methods=['GET', 'HEAD'])
+def pwa_file(request: Request):
+    path = web_dist() / request.url.path.lstrip('/')
+    if not path.is_file():
+        return JSONResponse({'detail': 'Not Found'}, 404)
+    media = 'application/manifest+json' if path.suffix == '.webmanifest' else 'application/javascript; charset=utf-8'
+    return Response(path.read_bytes(), media_type=media, headers={'Service-Worker-Allowed': '/'})
 
 
 @app.api_route('/assets/{asset_path:path}', methods=['GET', 'HEAD'])
