@@ -34,6 +34,8 @@ class MarginTests(unittest.TestCase):
         r=self.model.forecast(3,-3,(1.,0.))
         self.assertAlmostEqual(sum(r['model'].values()),1.)
         self.assertNotEqual(r['marginAdjustments']['opponent_adjusted_passing'],0.)
+        self.assertEqual(r['modelVariants']['without_passing'],r['market'])
+        self.assertEqual(r['modelVariants']['without_pressure'],r['model'])
 
     def test_frozen_live_timestamp_not_backdated_and_target_book_excluded(self):
         row=self.row()

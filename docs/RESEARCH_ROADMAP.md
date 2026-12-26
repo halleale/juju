@@ -35,3 +35,14 @@ The current pass is a conservative, testable increment. Source-URL provenance an
 ## Coverage and model evidence pass
 
 See [VALIDATION_PROTOCOL.md](VALIDATION_PROTOCOL.md). Saved-data tracking now captures observed schedule-only fixtures and missed windows independently of whether the worker can forecast. The provider schedule is not an official complete denominator. As-of historical basketball results aggregate verified archived receipts, NFL dated artifacts require prior-season training and exact source capture, and the track record includes paired improvement, exploratory slate-day uncertainty, calibration and push diagnostics. Provider holds do not block saved-data validation. Routine scheduled checks do not trigger the operator webhook unless the stance changed; repeated ops notifications are throttled. No production activation, new subscription, public pick, stake, or model promotion is included.
+
+## Continuous learning: same-offer model experiments
+
+Frozen shadow alternatives now test the basketball team-only/market-only
+structures and NFL passing/pressure removals, with comparable exact-offer
+scores, model identity and pilot-size planning. The main model remains
+research-only. The Track record reports exploratory evidence and data
+integrity exclusions; no outcome-based refits, retroactive alternatives,
+model promotion or paid acquisition were enabled. Next: accumulate actual
+pilot data, agree on effect/coverage targets, lock an independent future
+cohort, and verify final results against a trusted second source.

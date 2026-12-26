@@ -32,3 +32,56 @@ The current UI shows **exploratory** 95% intervals from deterministic resampling
 Use the standalone staging checklist in STANDALONE.md: verified restore, readiness, owner login, no client provider secrets, old collector reconciliation, actual quota/AI receipts, and one worker. Keep paid paths held until explicitly authorized and all conditions pass. No new paid provider requests are required for the coverage or validation ledger; existing saved-data validation continues when collection is held.
 
 Only configured notifications use the existing operator webhook. Material changes carry their event identity; routine scheduled checks without a changed stance stay in the feed. Persistent notification attempts suppress repeated operational alerts for one hour and repeated attempts for the same material event. Attempts are not delivery guarantees. User-facing push notifications/watchlists and verified native device testing are separate follow-ups.
+
+## 5. Model input experiments
+
+At the actual pregame cutoff the worker freezes the full forecast and, when
+all inputs are available, a small fixed family of alternatives. Basketball
+compares its market-anchored team-rating model with team ratings alone and
+with the structural market-margin distribution alone. The latter is **not**
+the sportsbook's exact no-vig price; that price remains a separate benchmark.
+NFL's offline artifact freezes the full forecast, a forecast without the
+passing adjustment, and a forecast without the pressure adjustment. The
+remaining input and fixed adjustment cap are unchanged; the model is not
+refit. Older NFL artifacts lacking a current code/training fingerprint are
+legacy diagnostics, not new model experiments.
+
+All alternatives are scored on the identical pregame side, exact spread,
+book, price, timestamp and outcome. They compare conditional cover
+probabilities on non-push games, using the same graded rows for primary,
+alternative and sportsbook scores. Pushes remain separate diagnostics.
+The freeze contains a digest of the comparison and a fingerprint over model
+version, model/input/validation source code, and (for NFL) the training hash.
+Changing the fingerprint starts a distinct diagnostic group; there is no
+merging of old versions or computation of new alternatives after kickoff.
+The report rejects duplicate registrations, duplicate grade receipts,
+missing referenced final receipts, mismatched scores or quote identity,
+and results inconsistent with exact settlement arithmetic. The original
+provider result receipt is retained; independent official result
+reconciliation and handling subsequent corrections still need verification.
+
+The Track record page shows matched games, slate days, paired Brier scores
+and exploratory date-block intervals. An alternative scoring better than the
+main model in these data is a lead to investigate, not causal proof of an
+input's value or authorization to promote it. Small samples, multiple
+alternatives and correlated games require caution. No model is retrained,
+selected or promoted automatically.
+
+For planning a future independent test, choose a minimum meaningful
+paired Brier improvement *before* starting the test, then run the
+saved-data-only pilot sizing command, for example with a value chosen by
+the owner:
+
+```sh
+python -m backend.plan_validation --league nba --pilot-days 28 --minimum-improvement <owner-agreed-Brier-delta>
+```
+
+This provides a rough normal-approximation sample estimate using variation
+of the per-slate-day paired loss sums centered for games per slate. It
+requires at least ten distinct pilot slate days and nonzero estimated
+variation; it returns no estimate when these conditions are not met.
+The 80% power and two-sided 5% error assumptions are planning parameters,
+not demonstrated power. Check provider/fixture coverage, possible cross-date
+dependence, missing grades and multiple comparisons; agree on a fixed
+future test period and target count with an independent reviewer. The command
+does not start a holdout, impose a meaningful-effect target or approve a model.

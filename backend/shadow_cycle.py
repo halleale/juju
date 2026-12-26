@@ -108,7 +108,15 @@ def _nfl(db, row, now):
                    for key, q in (('quote', home), ('oppositeQuote', away)))):
         return {'status': 'not_evaluated', 'reason': 'forecast_not_point_in_time'}
     verdict = evaluate('nfl', forecast)
-    return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
+    from .model_experiments import fingerprint, freeze
+    model_fingerprint = fingerprint('nfl', VERSION, meta['trainingHash'])
+    # Legacy artifacts may still be inspected, but must not be labeled as a
+    # verified new experiment or combined with the newer artifacts.
+    verified = meta.get('modelFingerprint') == model_fingerprint
+    comparison = freeze('nfl', row['eventId'], row['kickoff'], (home, away), verdict,
+                        forecast.get('modelVariants'), model_fingerprint, now) if verified and verdict['status'] in {'test_lean','test_pass'} else None
+    return {'modelFingerprint': model_fingerprint if verified else None, 'modelComparison': comparison,
+            'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
             'evaluation': verdict, 'modelVersion': VERSION,
             'historyEvidence': {'artifactSnapshotId': artifact['snapshotId'], 'sourceCaptureId': source_capture,
                                 'trainingHash': meta['trainingHash'], 'trainingLastSeason': meta['trainingLastSeason'],
@@ -150,5 +158,11 @@ def _basketball(db, row, now, history_cache=None):
         'marginAdjustments': forecast.get('marginAdjustments', {}),
     }
     verdict = evaluate(row['league'], payload)
-    return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
+    from .model_experiments import fingerprint, freeze
+    model_fingerprint = fingerprint(row['league'], payload['modelContext']['modelVersion'])
+    comparison = freeze(row['league'], row['eventId'], row['kickoff'], (home_offer, away_offer or {}),
+                        verdict, {'team_only': forecast['teamOnly'], 'market_margin_only': forecast['market']},
+                        model_fingerprint, now) if verdict['status'] in {'test_lean','test_pass'} else None
+    return {'modelFingerprint': model_fingerprint, 'modelComparison': comparison,
+            'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
             'evaluation': verdict, 'modelVersion': payload['modelContext']['modelVersion'], 'historyEvidence': provenance, 'publishPicks': False}
