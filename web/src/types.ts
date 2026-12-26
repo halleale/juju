@@ -147,6 +147,8 @@ export type Game = {
   };
 };
 
+export type ScheduleCoverage = { state: string; observedAt: string | null; listedUpcoming: number | null; officialComplete: boolean; basis: string };
+
 export type SlateResponse = {
   generatedAt: string;
   recommendationsEnabled: boolean;
@@ -158,6 +160,7 @@ export type SlateResponse = {
     title: string;
     games: Game[];
     scheduleOnlyCount?: number;
+    scheduleCoverage?: ScheduleCoverage;
     upcoming?: Array<{ eventId: string; home: string; away: string; kickoff: string; savedAt: string }>;
     coverage: {
       marketSnapshotStatus: string;
@@ -227,7 +230,14 @@ export type LearningResponse = {
       pendingGrades: number;
       pushes: number;
       abstentionReasons: Record<string, number>;
-      models: { modelVersion: string; samples: number; brier: number; marketBrier: number; logLoss: number; marketLogLoss: number }[];
+      fixtureCoverage?: { observedGames: number; knownBeforeCutoffEnd: number; registeredBeforeStart: number;
+        missingRegistration: number; lateDiscovery: number; ambiguousIdentity: number;
+        registrationRate: number | null; historyLimitReached: boolean; officialComplete: boolean };
+      models: { modelVersion: string; samples: number; brier: number; marketBrier: number; logLoss: number; marketLogLoss: number;
+        slateDays?: number; brierImprovement?: number; brierImprovement95?: [number, number] | null;
+        logLossImprovement95?: [number, number] | null; uncertaintyStatus?: string;
+        calibration?: { lower: number; upper: number; n: number; meanProbability: number | null; observedRate: number | null }[] }[];
+      pushDiagnostics?: { modelVersion: string; samples: number; expectedRate: number; observedRate: number; brier: number }[];
     };
     calibration?: { brier: number | null; marketBrier?: number | null; samples: number; validationStatus?: string; buckets?: Array<{lo: number; hi: number; n: number; coverRate: number | null}> };
   }>;
@@ -274,7 +284,7 @@ export type PerformanceResponse = {
   ops: {
     healthy: boolean;
     alerts: Array<{ kind: string; league?: string; detail: string }>;
-    receipts: Array<{ league: string; marketSnapshotStatus: string; ungradedFinals: number }>;
+    receipts: Array<{ league: string; marketSnapshotStatus: string; ungradedFinals: number; scheduleCoverage?: ScheduleCoverage }>;
     worker: { status?: string };
   };
   learning?: LearningResponse;

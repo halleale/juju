@@ -128,11 +128,16 @@ def provider_schedule(db, league, now, native_rows=()):
     if not at or not timedelta(0) <= now-at < FRESH:
         return []
     data = snap['data']
-    if data.get('providerCoverageOnly') is not True or data.get('source') != 'The Odds API events':
+    if (data.get('providerCoverageOnly') is not True or data.get('source') != 'The Odds API events'
+            or data.get('sample') or not isinstance(data.get('events'), list)):
         return []
     end = now.astimezone(ET).date()+timedelta(days=7)
     rows = []
     for event in data['events']:
+        if (not isinstance(event, dict) or event.get('sample')
+                or not all(isinstance(event.get(k), str) and event[k] for k in ('eventId','home','away','kickoff'))
+                or event['home'] == event['away']):
+            continue
         tip=timestamp(event['kickoff'])
         if not tip or tip <= now or tip.astimezone(ET).date() > end:
             continue

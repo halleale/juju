@@ -463,3 +463,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .section-heading { margin: 16px 0 8px; }
   .team-name > span:last-child { overflow-wrap: anywhere; min-width: 0; }
 }
+
+.schedule-coverage { margin: 0 0 10px; font-size: 12px; }
+.coverage-audit { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); }
+.coverage-audit h4 { margin: 0 0 10px; }

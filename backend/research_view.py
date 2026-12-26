@@ -23,6 +23,7 @@ from .web_research import cached_research, research_configured, needs_refresh, m
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
+from .fixture_coverage import schedule_status
 
 ET = ZoneInfo('America/New_York')
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -133,6 +134,7 @@ def slate(db, league=None, now=None):
             'league': name, 'title': TITLES[name],
             'games': all_games,
             'scheduleOnlyCount': len(schedule_rows) + len(provider_rows),
+            'scheduleCoverage': schedule_status(db, name, now),
             'coverage': coverage_receipt(snap, visible, now, False),
             'upcoming': [] if hide_sample and (snap or {}).get('data', {}).get('sample') else upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
@@ -236,12 +238,17 @@ def ops_health(db, now=None):
             tip = timestamp(row.get('kickoff'))
             if not row.get('sample') and row['decisionKey'] not in completed and tip and now - tip > timedelta(hours=6):
                 pending += 1
+        schedule = schedule_status(db, league, now)
         receipt = {'league': league, 'marketSnapshotStatus': status,
+                   'scheduleCoverage': schedule,
                    'marketSnapshotAt': captured.isoformat() if captured else None,
                    'ungradedFinals': pending}
         receipts.append(receipt)
         if status != 'saved':
             alerts.append({'kind': 'feed', 'league': league, 'detail': f'{TITLES[league]} market snapshot is {status}.'})
+        if schedule['state'] != 'fresh':
+            alerts.append({'kind': 'schedule', 'league': league,
+                           'detail': f"{TITLES[league]} provider schedule is {schedule['state']}; absence of games is not verified."})
         if pending:
             alerts.append({'kind': 'ungraded_finals', 'league': league,
                            'detail': f'{pending} frozen decision(s) still lack a verified final.'})
@@ -252,6 +259,8 @@ def ops_health(db, now=None):
         alerts.append({'kind': 'worker', 'detail': 'The hosted worker has not written a coverage receipt yet.'})
     elif worker_status.get('status') != 'ok':
         alerts.append({'kind': 'worker', 'detail': 'The last research cycle did not complete successfully.'})
+    elif worker_status.get('validationStatus') == 'failed':
+        alerts.append({'kind': 'validation', 'detail': 'The latest saved-data validation did not complete.'})
     elif not finished or not timedelta(0) <= now - finished <= timedelta(minutes=30):
         alerts.append({'kind': 'worker', 'detail': 'No successful research cycle in the last 30 minutes.'})
     return {

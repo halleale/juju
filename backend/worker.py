@@ -28,8 +28,17 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
         # Live transport additionally needs the dedicated provider/migration lock.
         with client.store.exclusive('agent'):
             if collect and client.transport is request:
-                with worker_cycle(client.store):
-                    return _cycle(client, collect, college_official_notes, research, include_context)
+                try:
+                    with worker_cycle(client.store):
+                        return _cycle(client, collect, college_official_notes, research, include_context)
+                except BudgetExceeded as exc:
+                    # A provider hold must not stop the free, saved-data cohort ledger.
+                    receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
+                               'finishedAt': client.clock().isoformat(), 'recommendationsEnabled': False,
+                               'alerts': []}
+                    _record_validation(client, receipt)
+                    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
+                    return receipt
             return _cycle(client, collect, college_official_notes, research, include_context)
     except ResearchBusy:
         # A skipped request must not replace the active worker's health receipt.
@@ -56,11 +65,13 @@ def _cycle(client, collect, college_official_notes, research, include_context):
         report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
+        _record_validation(client, receipt)
         client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
         return receipt
     except (ProviderError, OSError, ValueError) as exc:
         receipt.update(status='failed', error=str(exc), finishedAt=client.clock().isoformat())
         receipt['alerts'].append({'kind': 'worker_failure', 'detail': str(exc)})
+        _record_validation(client, receipt)
         client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
         return receipt
     now = client.clock()
@@ -97,11 +108,8 @@ def _cycle(client, collect, college_official_notes, research, include_context):
             weekly_postmortem(client.store, now)
     ensure_lifecycle(client.store, now)
     record_lessons(client.store, now)
-    from .validation import register_due, grade_due
     now = client.clock()
-    registered = register_due(client.store, now)
-    grade_due(client.store, now)
-    receipt['validationRegistrations'] = len(registered)
+    _record_validation(client, receipt)
     upcoming = saved_upcoming_all(client.store, now)
     if research:
         try:
@@ -133,22 +141,42 @@ def _cycle(client, collect, college_official_notes, research, include_context):
                                  'flipped': (e.get('thesisDiff') or {}).get('flipped')} for e in reevals]
     for event in reevals:
         receipt['alerts'].append({'kind': event['kind'], 'league': event.get('league'),
+                                  'eventId': event.get('eventId'), 'trigger': event.get('trigger'),
+                                  'generatedAt': event.get('generatedAt'),
+                                  'flipped': (event.get('thesisDiff') or {}).get('flipped'),
                                   'detail': event.get('detail')})
     receipt.update(status='ok', finishedAt=now.isoformat(),
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())
-    client.store.save('scheduler-receipt', 'worker', receipt, now)
-    _alert(receipt)
+    _alert(client.store, receipt, now)
+    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
     return receipt
 
 
-def _alert(receipt):
+def _record_validation(client, receipt):
+    from .validation import register_due, grade_due
+    try:
+        at = client.clock()
+        receipt['validationRegistrations'] = len(register_due(client.store, at))
+        grade_due(client.store, client.clock())
+    except Exception:
+        receipt.setdefault('alerts', []).append({'kind': 'validation_failure',
+                                  'detail': 'Saved-data validation did not finish; check the worker logs.'})
+        receipt['validationStatus'] = 'failed'
+
+
+def _alert(db, receipt, now):
     hook = os.getenv('JUJU_ALERT_WEBHOOK', '').strip()
     if not hook or not receipt.get('alerts'):
         return
+    from .notifications import claim_batch
+    batch = claim_batch(db, receipt['alerts'], now)
+    receipt['notificationAttempts'] = len(batch)
+    if not batch:
+        return
     try:
         from urllib.request import Request, urlopen
-        body = json.dumps({'service': 'juju-worker', 'alerts': receipt['alerts']}).encode()
+        body = json.dumps({'service': 'juju-worker', 'alerts': batch}).encode()
         urlopen(Request(hook, data=body, headers={'Content-Type': 'application/json'}), timeout=10)
     except OSError:
         receipt.setdefault('alerts', []).append({'kind': 'alert_hook_failed', 'detail': 'Alert webhook could not be reached.'})

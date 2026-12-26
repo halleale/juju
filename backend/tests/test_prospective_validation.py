@@ -25,7 +25,9 @@ class ProspectiveTests(TestCase):
         self.row = dict(league='ncaab', eventId='game', decisionKey='early:k',
                         home='Home', away='Away', kickoff=self.tip.isoformat(),
                         savedAt=(self.now-timedelta(hours=2)).isoformat(),
-                        basketballResearch={'neutralSite': {'status':'verified', 'site':'home'}})
+                        basketballResearch={'neutralSite': {'status':'verified', 'site':'home',
+                              'sourceUrl':'https://example.com/venue',
+                              'observedAt':(self.now-timedelta(hours=2)).isoformat()}})
 
     def quotes(self, at):
         q = dict(eventId='game', home='Home', away='Away', league='ncaab',
@@ -44,7 +46,7 @@ class ProspectiveTests(TestCase):
                 tip = self.now-timedelta(days=i+1)
                 finals.append(dict(eventId=f'history{i}', home='Home', away='Away', league='ncaab',
                                    kickoff=tip.isoformat(), providerUpdatedAt=(tip+timedelta(hours=2)).isoformat(),
-                                   homeScore=80+i%4, awayScore=70+i%3, neutral=False))
+                                   homeScore=80+i%4, awayScore=70+i%3, neutral=False, neutralSourceUrl='https://example.com/venue'))
             self.db.save('odds-finals','ncaab',{'results':finals},
                          self.now+timedelta(minutes=1) if future_history else self.now-timedelta(hours=1))
 
@@ -61,6 +63,7 @@ class ProspectiveTests(TestCase):
         grade_due(self.db, later)
         self.assertEqual(report(self.db,'ncaab',later)['pendingGrades'],1)
         self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        self.db.save('odds-finals','ncaab',{'results':[]},later)
         grade_due(self.db, later)
         grade_due(self.db, later)
         result = report(self.db,'ncaab',later)

@@ -1,8 +1,10 @@
 """Attach unpublished shadow forecasts to frozen pregame decisions."""
 from datetime import timedelta
+from zoneinfo import ZoneInfo
+import re
 
-from .basketball_shadow_margin import basketball_forecast
-from .nfl_margin import VERSION
+from .basketball_shadow_margin import basketball_forecast, CONFIG
+from .nfl_margin import VERSION, MIN_GAMES, features
 from .providers import timestamp
 from .spread_shadow_mvp import evaluate
 
@@ -54,59 +56,88 @@ def _existing(db, row):
 def _nfl(db, row, now):
     from .nfl_margin_shadow import exact_pairs
     captured = timestamp(row['savedAt'])
-    stats = row.get('nflMatchupStats') or {}
     pairs = exact_pairs(row, captured) if captured else {}
     if len(pairs) < 3:
         return {'status': 'not_evaluated', 'reason': 'incomplete_three_book_pairs'}
-    x = features(stats.get('teams', {}), row['home'], row['away']) if stats else None
-    if x is None:
-        return {'status': 'not_evaluated', 'reason': 'matchup_stats_unavailable'}
     book = next(iter(pairs))
     home, away = pairs[book]
-    from statistics import median
-    consensus = median(-pair[0]['line'] for key, pair in pairs.items() if key != book)
-    artifact = db.latest('nfl-margin-forecast', row.get('decisionKey') or row['eventId'])
+    tip = timestamp(row['kickoff'])
+    date = tip.astimezone(ZoneInfo('America/New_York')).date()
+    season = date.year - int(date.month < 3)
+    # The existing NFL offline freezer writes one artifact per slate date.
+    # Also accept a decision-key artifact if it supplies the same audit proof.
+    artifact = (db.latest('nfl-margin-forecast', row['decisionKey'])
+                or db.latest('nfl-margin-forecast', date.isoformat()))
     if not artifact:
         return {'status': 'not_evaluated', 'reason': 'nfl_shadow_forecast_unavailable',
                 'detail': 'No frozen NFL margin forecast is stored for this decision. Weights are not invented at cycle time.'}
-    forecast = artifact['data']
+    meta = artifact['data']
     written = timestamp(artifact['ingestedAt'])
+    if (meta.get('version') != VERSION or type(meta.get('trainGames')) is not int
+            or meta['trainGames'] < MIN_GAMES or type(meta.get('trainingLastSeason')) is not int
+            or meta['trainingLastSeason'] >= season
+            or not re.fullmatch(r'[0-9a-f]{64}', meta.get('trainingHash') or '')
+            or not written or written > now or meta.get('publishPicks') is not False):
+        return {'status': 'not_evaluated', 'reason': 'forecast_training_provenance_unverified'}
+    forecasts = meta.get('forecasts') or [meta]
+    matches = [f for f in forecasts if f.get('eventId') == row['eventId']]
+    if len(matches) != 1:
+        return {'status': 'not_evaluated', 'reason': 'forecast_event_unverified'}
+    forecast = matches[0]
     frozen = timestamp(forecast.get('frozenAt'))
-    tip = timestamp(row['kickoff'])
+    source_capture = meta.get('sourceCaptureId')
+    captures = db.recent('nfl-shadow', date.isoformat(), 128)
+    source = next((item for item in captures if item['snapshotId'] == source_capture), None)
+    source_at = timestamp((source or {}).get('ingestedAt'))
+    source_rows = [r for r in ((source or {}).get('data') or {}).get('rows', [])
+                   if r.get('eventId') == row['eventId'] and r.get('decisionKey') == forecast.get('decisionKey')]
+    source_row = source_rows[0] if len(source_rows) == 1 else {}
+    stats = source_row.get('nflMatchupStats') or {}
+    observed = timestamp(stats.get('observedAt'))
+    x = (features(stats.get('teams', {}), row['home'], row['away'])
+         if observed and observed <= captured and stats.get('source') else None)
+    if x is None or not source_at or not frozen or not (captured <= source_at <= frozen):
+        return {'status': 'not_evaluated', 'reason': 'matchup_stats_unavailable'}
     # Never supply a missing quote/date or relabel a later model as a frozen forecast.
     quote_keys = ('eventId', 'home', 'away', 'kickoff', 'bookKey', 'selection', 'line', 'odds', 'capturedAt', 'providerUpdatedAt')
-    if (not written or not frozen or not (captured <= frozen <= written <= now <= tip - WINDOW[0])
-            or forecast.get('eventId') != row['eventId']
+    if (not (captured <= frozen <= written <= now <= tip - WINDOW[0])
+            or forecast.get('sourceCaptureId') != source_capture
+            or forecast.get('statsObservedAt') != stats.get('observedAt')
             or (forecast.get('modelContext') or {}).get('modelVersion') != VERSION
             or any(not all((forecast.get(key) or {}).get(k) == q.get(k) for k in quote_keys)
                    for key, q in (('quote', home), ('oppositeQuote', away)))):
         return {'status': 'not_evaluated', 'reason': 'forecast_not_point_in_time'}
     verdict = evaluate('nfl', forecast)
     return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
-            'evaluation': verdict, 'modelVersion': VERSION, 'publishPicks': False}
+            'evaluation': verdict, 'modelVersion': VERSION,
+            'historyEvidence': {'artifactSnapshotId': artifact['snapshotId'], 'sourceCaptureId': source_capture,
+                                'trainingHash': meta['trainingHash'], 'trainingLastSeason': meta['trainingLastSeason'],
+                                'historyGames': meta['trainGames']}, 'publishPicks': False}
 
 
-def _basketball(db, row, now):
+def _basketball(db, row, now, history_cache=None):
     research = row.get('basketballResearch') or {}
     site = (research.get('neutralSite') or {})
-    if site.get('status') != 'verified' or site.get('site') not in {'home', 'neutral', 'away'}:
+    cutoff = timestamp(row['savedAt'])
+    observed = timestamp(site.get('observedAt'))
+    if (site.get('status') != 'verified' or site.get('site') not in {'home', 'neutral'}
+            or not observed or observed > cutoff or not isinstance(site.get('sourceUrl'), str)
+            or not site['sourceUrl'].startswith('https://')):
         return {'status': 'not_evaluated', 'reason': 'neutral_site_unverified'}
     home_offer = next((q for q in row.get('offers', []) if q.get('selection') == row['home']), None)
     if not home_offer:
         return {'status': 'not_evaluated', 'reason': 'home_offer_missing'}
-    finals = []
-    cutoff = timestamp(row['savedAt'])
-    # Provider timestamps alone cannot prove a historical result was known then.
-    saved = next((item for item in db.recent('odds-finals', row['league'], 512)
-                  if timestamp(item['ingestedAt']) and timestamp(item['ingestedAt']) <= cutoff
-                  and not item['data'].get('sample')), None)
-    if saved:
-        for item in saved['data'].get('results', []):
-            finals.append({**item, 'league': row['league'], 'neutral': item.get('neutral')})
+    # Aggregate archived result receipts across scans, not just the last two days.
+    from .historical_finals import as_of_finals
+    cache = history_cache if history_cache is not None else {}
+    key = (row['league'], cutoff)
+    if key not in cache:
+        cache[key] = as_of_finals(db, row['league'], cutoff, CONFIG[row['league']][0])
+    finals, provenance = cache[key]
     forecast = basketball_forecast(row['league'], row['home'], row['away'], cutoff, home_offer['line'],
                                    finals, neutral=site['site'] == 'neutral')
     if not forecast:
-        return {'status': 'not_evaluated', 'reason': 'insufficient_verified_finals'}
+        return {'status': 'not_evaluated', 'reason': 'insufficient_verified_finals', 'historyEvidence': provenance}
     away_offer = next((q for q in row.get('offers', []) if q.get('selection') == row['away']
                        and q.get('bookKey') == home_offer.get('bookKey')), None)
     payload = {
@@ -115,9 +146,9 @@ def _basketball(db, row, now):
         'model': forecast['model'],
         'modelContext': {'league': row['league'], 'eventId': row['eventId'], 'homeLine': home_offer['line'],
                          'cutoff': (timestamp(row['kickoff']) - timedelta(minutes=60)).isoformat(),
-                         'modelVersion': f"{row['league']}-margin-shadow-v1"},
+                         'modelVersion': f"{row['league']}-margin-shadow-v2-history"},
         'marginAdjustments': forecast.get('marginAdjustments', {}),
     }
     verdict = evaluate(row['league'], payload)
     return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
-            'evaluation': verdict, 'modelVersion': payload['modelContext']['modelVersion'], 'publishPicks': False}
+            'evaluation': verdict, 'modelVersion': payload['modelContext']['modelVersion'], 'historyEvidence': provenance, 'publishPicks': False}

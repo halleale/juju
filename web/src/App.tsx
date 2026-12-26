@@ -212,6 +212,7 @@ function SlatePage() {
         <div className="section-heading"><h3>Matchups</h3><span className="meta">Times shown in your local zone · slate date ET</span></div>
         {groups.map(group => <section className="league-block" key={group.league}>
           <div className="league-head"><h2>{group.title}</h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p></div>
+          {group.scheduleCoverage && <p className="meta schedule-coverage">{group.scheduleCoverage.state === 'fresh' ? `Provider lists ${group.scheduleCoverage.listedUpcoming} upcoming games · official coverage unconfirmed` : 'Provider schedule ' + group.scheduleCoverage.state.replaceAll('_', ' ') + ' · coverage may be incomplete'}</p>}
           {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} for this date. Coverage may be incomplete.</p>}
           <div className="cards">{group.games.map(game => <GameCard key={game.decisionKey} game={game}/>)}
             {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span></div><Team name={game.away}/><Team name={game.home}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
@@ -499,6 +500,14 @@ function LearningPage() {
         <h3>Prospective model validation</h3>
         <p className="meta">First cutoff observation per registered matchup. Only real games that have started in the last 28 days.</p>
         {league.prospective ? <>
+          {league.prospective.fixtureCoverage && <div className="coverage-audit">
+            <h4>Fixture coverage</h4>
+            <div className="stat-row"><span>Known before cutoff</span><strong>{league.prospective.fixtureCoverage.knownBeforeCutoffEnd}</strong></div>
+            <div className="stat-row"><span>Registered before start</span><strong>{league.prospective.fixtureCoverage.registeredBeforeStart}</strong></div>
+            <div className="stat-row"><span>Missed registration</span><strong>{league.prospective.fixtureCoverage.missingRegistration}</strong></div>
+            <div className="stat-row"><span>Late discovery / ambiguous identity</span><strong>{league.prospective.fixtureCoverage.lateDiscovery} / {league.prospective.fixtureCoverage.ambiguousIdentity}</strong></div>
+            <p className="meta">Observed fixtures only, not complete league schedule coverage.{league.prospective.fixtureCoverage.historyLimitReached ? ' History limit reached.' : ''}</p>
+          </div>}
           <div className="stat-row"><span>Registered games</span><strong>{league.prospective.registeredGames}</strong></div>
           <div className="stat-row"><span>Valid forecasts</span><strong>{league.prospective.forecastedGames}</strong></div>
           <div className="stat-row"><span>No forecast</span><strong>{league.prospective.abstainedGames}</strong></div>
@@ -508,7 +517,14 @@ function LearningPage() {
             <strong>{model.modelVersion} · {model.samples} games</strong>
             <div className="stat-row"><span>Model / market Brier</span><strong>{fmt(model.brier)} / {fmt(model.marketBrier)}</strong></div>
             <div className="stat-row"><span>Model / market log loss</span><strong>{fmt(model.logLoss)} / {fmt(model.marketLogLoss)}</strong></div>
+            {model.slateDays != null && <p className="meta">{model.slateDays} distinct slate days · {model.brierImprovement95 ? `Exploratory 95% Brier improvement interval: ${fmt(model.brierImprovement95[0])} to ${fmt(model.brierImprovement95[1])}` : 'Not enough slate days for an uncertainty interval.'}</p>}
+            {!!model.calibration?.some(b => b.n) && <details><summary>Probability calibration</summary>
+              {model.calibration.filter(b => b.n).map(b => <div className="stat-row" key={b.lower}><span>{fmtPct(b.meanProbability)} forecast · {b.n} games</span><strong>{fmtPct(b.observedRate)} observed</strong></div>)}
+            </details>}
           </div>)}
+          {!!league.prospective.pushDiagnostics?.length && <details><summary>Push probability diagnostics</summary>
+            {league.prospective.pushDiagnostics.map(model => <div key={model.modelVersion} className="evidence-item"><p>{model.modelVersion} · {model.samples} grades</p><div className="stat-row"><span>Expected / observed pushes</span><strong>{fmtPct(model.expectedRate)} / {fmtPct(model.observedRate)}</strong></div></div>)}
+          </details>}
           {!!Object.keys(league.prospective.abstentionReasons).length && <details><summary>Why forecasts were unavailable</summary><ul>{Object.entries(league.prospective.abstentionReasons).map(([reason, count]) => <li key={reason}>{reason.replaceAll('_', ' ')} · {count}</li>)}</ul></details>}
           <p className="meta">Lower scores are better on matched offers; pushes are reported separately. This is data collection, not a launch decision.</p>
         </> : <p className="muted">Prospective validation data is not available from this server.</p>}
