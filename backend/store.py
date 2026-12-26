@@ -1,5 +1,6 @@
 """Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+from copy import deepcopy
 import hashlib
 import fcntl
 import os
@@ -100,7 +101,7 @@ def _postgres_url(url):
 
 
 class Store:
-    def __init__(self, path=None, url=None):
+    def __init__(self, path=None, url=None, initialize=True):
         chosen = (url or '').strip()
         if not chosen and path is None:
             chosen = database_url()
@@ -115,7 +116,10 @@ class Store:
             self.url = None
             self.path = str(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._read_connection = None
+        self._read_cache = None
+        if initialize:
+            self._init_schema()
 
     def _sql(self, statement):
         return statement.replace('?', '%s') if self.backend == 'postgres' else statement
@@ -139,7 +143,33 @@ class Store:
                            (SCHEMA_VERSION, utcnow().isoformat()))
 
     @contextmanager
+    def read_scope(self):
+        """One read-only, request-local database session; no shared global cache."""
+        if self._read_connection is not None:
+            raise RuntimeError('Read scope already active.')
+        with self.connect() as conn:
+            if self.backend == 'postgres':
+                conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            else:
+                conn.execute('PRAGMA query_only = ON')
+            self._read_connection, self._read_cache = conn, {}
+            try:
+                yield self
+            finally:
+                self._read_connection = self._read_cache = None
+
+    def cached_read(self, key, fetch):
+        if self._read_cache is None:
+            return fetch()
+        if key not in self._read_cache:
+            self._read_cache[key] = fetch()
+        return deepcopy(self._read_cache[key])
+
+    @contextmanager
     def connect(self):
+        if self._read_connection is not None:
+            yield self._read_connection
+            return
         if self.backend == 'postgres':
             import psycopg
             db = psycopg.connect(self.url)
@@ -241,6 +271,9 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def recent(self, provider, target=None, limit=40):
+        return self.cached_read(('recent', provider, target, limit), lambda: self._recent(provider, target, limit))
+
+    def _recent(self, provider, target=None, limit=40):
         with self.connect() as db:
             if target is None:
                 rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT ?'),
@@ -251,6 +284,9 @@ class Store:
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
+        return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
+
+    def _latest(self, provider, target=None):
         with self.connect() as db:
             row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
                               (provider,)).fetchone() if target is None else
@@ -300,11 +336,11 @@ def published_runtime():
     return bool(os.getenv('CURSOR_APP_ID', '').strip()) and not building
 
 
-def open_store(path=None):
+def open_store(path=None, initialize=True):
     """Open PostgreSQL when DATABASE_URL is set; otherwise use the SQLite path."""
     url = database_url()
     if url and is_postgres_url(url) and path is None:
-        return Store(url=url)
+        return Store(url=url, initialize=initialize)
     if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
         raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
     if published_runtime() and path is None:
