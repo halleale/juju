@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
 from .agent_schedule import upcoming
 from .bankroll import load_settings, slate_exposure
-from .learning import current_champion, ensure_lifecycle, learning_payload
+from .learning import current_champion, learning_payload
 from .lessons import lessons_for_spot
 from .market_analysis import analyze_market
 from .next_check import resolve
@@ -54,7 +54,7 @@ def compose_decision(db, row, now, slate_rows=None):
         'lineMovement': row.get('moves') or [],
         'researchStatus': _research_status(row),
     }
-    ensure_lifecycle(db, now)
+    # The worker owns lifecycle initialization; read views use defaults when absent.
     trace = row.get('researchTrace') or latest_trace(db, league, row['decisionKey'])
     if not trace:
         trace = run_pipeline(db, composed, now, persist=False, slate_rows=slate_rows,
@@ -207,11 +207,11 @@ def game(db, league, event_id, now=None):
         return None
     if sample_data_enabled():
         ensure_sample_data(db, now)
-    rows = [compose_decision(db, row, now) for row in saved_upcoming(db, league, now)
-            if not (live_snapshot_present(db) and row.get('sample'))]
-    match = next((row for row in rows if row['eventId'] == event_id), None)
+    hide_sample = live_snapshot_present(db)
+    raw = [row for row in saved_upcoming(db, league, now) if not (hide_sample and row.get('sample'))]
+    match = next((row for row in raw if row['eventId'] == event_id), None)
     if match:
-        return match
+        return compose_decision(db, match, now, slate_rows=raw)
     for item in db.recent('agent-decision', league, 1024):
         if item['data'].get('eventId') == event_id:
             if live_snapshot_present(db) and item['data'].get('sample'):
