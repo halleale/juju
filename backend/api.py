@@ -369,14 +369,28 @@ def game_analysis(event: str, league: Literal['nfl', 'nba', 'ncaab'] = 'nfl',
     return {'league': league, 'market':market, 'eventId':event, 'recommendationsEnabled':False, **result}
 
 
+def read_saved_view(callback):
+    # Hosted database is provisioned by startup; do not rerun DDL for a view.
+    from .sample_data import sample_data_enabled
+    from .store import open_store
+    if sample_data_enabled():
+        return callback(store())
+    try:
+        db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') == 'web' and os.getenv('DATABASE_URL') else store()
+        with db.read_scope():
+            return callback(db)
+    except Exception as exc:
+        raise RuntimeError('Research store is unavailable.') from exc
+
+
 @app.get('/api/slate')
 def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
-    return research_slate(store(), league)
+    return read_saved_view(lambda db: research_slate(db, league))
 
 
 @app.get('/api/games/{league}/{event_id}')
 def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
-    row = research_game(store(), league, event_id)
+    row = read_saved_view(lambda db: research_game(db, league, event_id))
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
     return row
@@ -399,7 +413,7 @@ def api_ops():
 
 @app.get('/api/feed')
 def api_feed():
-    return feed_payload(store())
+    return read_saved_view(feed_payload)
 
 
 @app.get('/api/learning')
