@@ -62,6 +62,27 @@ class PrivateTargetTests(TestCase):
         with patch.dict(os.environ, {**worker, 'JUJU_WORKER_INTERVAL': '0'}, clear=True), self.assertRaises(ValueError):
             validate_environment()
 
+    def test_email_auth_startup_and_worker_isolation(self):
+        env = {**BASE, 'JUJU_AUTH_MODE': 'supabase_otp',
+               'JUJU_OWNER_PASSWORD': '', 'JUJU_SUPABASE_URL': 'https://fixture.supabase.co',
+               'JUJU_SUPABASE_PUBLISHABLE_KEY': 'sb_publishable_fixture',
+               'JUJU_SUPABASE_OWNER_EMAIL': 'owner@example.com',
+               'JUJU_SUPABASE_OWNER_ID': 'aabbccdd-1234-5678-90ab-0123456789ab'}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(validate_environment(), 'web')
+        for key in ('JUJU_SUPABASE_URL', 'JUJU_SUPABASE_PUBLISHABLE_KEY',
+                    'JUJU_SUPABASE_OWNER_EMAIL', 'JUJU_SUPABASE_OWNER_ID', 'JUJU_AUTH_SECRET'):
+            with patch.dict(os.environ, {**env, key: ''}, clear=True), self.assertRaises(ValueError):
+                validate_environment()
+        worker = {k: v for k, v in env.items() if not k.startswith('JUJU_SUPABASE_')
+                  and k not in ('JUJU_AUTH_SECRET', 'JUJU_OWNER_PASSWORD')}
+        worker['JUJU_RUNTIME_ROLE'] = 'worker'
+        with patch.dict(os.environ, worker, clear=True):
+            self.assertEqual(validate_environment(), 'worker')
+        with patch.dict(os.environ, {**worker, 'JUJU_SUPABASE_OWNER_ID': env['JUJU_SUPABASE_OWNER_ID']},
+                        clear=True), self.assertRaises(ValueError):
+            validate_environment()
+
 
 @skipUnless(os.getenv('JUJU_TEST_DATABASE_URL'), 'Dedicated PostgreSQL CI URL not configured')
 class PrivateSchemaPostgresTests(TestCase):
@@ -103,6 +124,22 @@ class PrivateSchemaPostgresTests(TestCase):
             with self.assertRaises(ResearchBusy):
                 with second.exclusive('private-test'):
                     self.fail('second session acquired lock')
+
+    def test_read_scope_keeps_private_target_and_read_only_transaction(self):
+        import psycopg
+        db = self.store()
+        now = datetime.now(timezone.utc)
+        db.save('fixture', 'read-only', {'value': 1}, now)
+        with patch('psycopg.connect', wraps=psycopg.connect) as connect:
+            with db.read_scope():
+                with db.connect() as conn:
+                    self.assertEqual(conn.execute('SELECT current_schema()').fetchone()[0], self.schema)
+                    self.assertEqual(conn.execute('SHOW transaction_read_only').fetchone()[0], 'on')
+                self.assertEqual(db.latest('fixture', 'read-only')['data']['value'], 1)
+                with self.assertRaises(psycopg.errors.ReadOnlySqlTransaction):
+                    db.save('fixture', 'read-only', {'value': 2}, now)
+            self.assertEqual(connect.call_count, 1)
+        db.check_ready()
 
     def test_missing_or_publicly_granted_schema_refuses_initialization(self):
         import psycopg
