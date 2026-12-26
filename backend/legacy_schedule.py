@@ -17,6 +17,9 @@ def _digest(v):
     return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 def _records(db):
+    return db.cached_read(("legacy-schedule-records",), lambda: _read_records(db))
+
+def _read_records(db):
     with db.connect() as conn:
         rows=conn.execute(db._sql('SELECT body FROM snapshots WHERE provider=? AND target LIKE ?'),
                           (ARCHIVE,'readmodel:%')).fetchall()
