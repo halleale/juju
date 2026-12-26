@@ -238,10 +238,10 @@ def research_game(db, game, now, transport=None, force=False):
                     result['researchConfidence'] = 'source_linked_ai_report_not_model_forecast'
         except ResearchHeld as exc:
             # No snapshot update on a held budget; saved evidence stays immutable.
-            return unavailable(str(exc))
+            return {**unavailable(str(exc)), 'league': league, 'eventId': event_id}
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError, KeyError):
             # execute() leaves a pending reservation on transport ambiguity.
-            return unavailable('research_unverified_or_unavailable')
+            return {**unavailable('research_unverified_or_unavailable'), 'league': league, 'eventId': event_id}
     if transport is None:
         now = datetime.now(timezone.utc)
     result = {**result, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
@@ -256,6 +256,11 @@ def refresh_slate_research(db, games, now, transport=None):
     for game in games or []:
         tip = timestamp(game.get('kickoff'))
         if game.get('sample') or not tip or tip <= now or tip - now > WINDOW:
+            continue
+        # The production ledger only permits paid research 10–110 minutes
+        # before kickoff. Rank eligible games first rather than allowing
+        # out-of-window movers to occupy the entire six-game attempt budget.
+        if transport is None and not timedelta(minutes=10) <= tip - now <= timedelta(minutes=110):
             continue
         saved = cached_research(db, game.get('league'), game.get('eventId'))
         if matches_game(saved, game):
