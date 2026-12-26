@@ -35,7 +35,8 @@ jobs:
         run: python -m unittest discover -s backend/tests -v
 
   web:
-    runs-on: ubuntu-latest
+    # Browser version is pinned; use its supported Ubuntu release.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: web
