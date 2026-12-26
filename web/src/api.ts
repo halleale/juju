@@ -13,7 +13,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     });
     const detail = await response.text();
-    if (!response.ok) throw new Error(readableError(detail, response.status));
+    if (!response.ok) throw Object.assign(new Error(readableError(detail, response.status)), {status:response.status});
     try {
       return JSON.parse(detail) as T;
     } catch {
@@ -30,6 +30,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export function loadSlate(league?: League): Promise<SlateResponse> {
   const query = league ? `?league=${league}` : '';
   return request<SlateResponse>(`/api/slate${query}`);
+}
+
+export function loadSlateSummary(): Promise<SlateResponse> {
+  return request<SlateResponse>('/api/slate?summary=1');
 }
 
 export function loadGame(league: League, eventId: string): Promise<Game> {
@@ -143,3 +147,4 @@ export function syncPush(endpoint:string, watched:string[]): Promise<{ok:boolean
 export function unsubscribePush(endpoint:string): Promise<{ok:boolean}> {
   return request('/api/push/unsubscribe',{method:'POST',body:JSON.stringify({endpoint})});
 }
+
