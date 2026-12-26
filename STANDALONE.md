@@ -100,3 +100,25 @@ staging environment; complete native official schedule/source adapters and
 historical odds/result training mappings; connect real pregame evidence to
 sport-specific prospectively graded models; verify the cumulative AI budget
 guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.
+
+### Owner-only hosted email sign-in
+
+For an owner-only staging site, enable email sign-in in Supabase Auth, create
+one confirmed user, disable public signups and anonymous sign-ins, and set
+the site's exact HTTPS origin as the Auth Site URL. Keep the default
+magic-link email (the free SMTP service limits recipients and frequency).
+For public production, configure supported SMTP and review session revocation
+and rate limits before adding other users.
+
+Set `JUJU_AUTH_MODE=supabase_otp`, `JUJU_SUPABASE_URL`,
+`JUJU_SUPABASE_PUBLISHABLE_KEY`, `JUJU_SUPABASE_OWNER_EMAIL`, and
+`JUJU_SUPABASE_OWNER_ID` on the **web** service only. Use a publishable key,
+never a service role or secret. Keep `JUJU_AUTH_SECRET` independently generated
+and server-side. The UUID and email must both match the authenticated Auth
+record. In this mode old password sessions and other bearer/gateway/loopback
+identities cannot authorize data access. The UI clears link fragments and
+exchanges Supabase's short-lived authenticated access token for a secure,
+HttpOnly Juju session cookie; no provider token is stored by the UI.
+Opening Juju does not trigger odds or AI calls. Sign-in email delivery is a
+separate authenticated flow. Test the actual hosted link from an owner device
+before promoting the staging deployment.
