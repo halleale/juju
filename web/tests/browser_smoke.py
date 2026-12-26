@@ -30,7 +30,7 @@ def mock(route):
  data={'auth/status':{'loginEnabled':False,'loopbackDev':True},'slate':slate,'push/config':{'enabled':False,'publicKey':None},'games/nfl/x':game,'feed':{'generatedAt':ts,'events':[event],'ops':ops},'ask':{'answer':'Saved research response. No validated recommendation.','citations':[],'recommendationsEnabled':False,'demoFixtures':False},'performance':perf,'learning':lab,'bankroll':bank}.get(path,{})
  route.fulfill(status=200,content_type='application/json',body=json.dumps(data))
 with sync_playwright() as p:
- browser=p.chromium.launch(args=['--no-sandbox'])
+ browser=p.chromium.launch(args=['--no-sandbox'],executable_path=os.getenv('JUJU_BROWSER_EXECUTABLE') or None)
  shots=Path(os.environ.get('JUJU_SCREENSHOTS','/tmp/juju-screenshots'));shots.mkdir(parents=True,exist_ok=True)
  for w,h in [(390,844),(1280,900),(320,720)]:
   page=browser.new_page(viewport={'width':w,'height':h})
@@ -70,7 +70,7 @@ with sync_playwright() as p:
   assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), f'results overflow {w}'
   page.goto('http://127.0.0.1:5173/settings')
   expect(page.get_by_role('heading',name='Data and research')).to_be_visible()
-  expect(page.get_by_role('button',name='Collect odds')).to_be_visible()
+  expect(page.get_by_role('button',name='Reload saved coverage')).to_be_visible()
   expect(page.get_by_role('button',name='Enable notifications')).to_be_disabled()
   page.goto('http://127.0.0.1:5173/feed')
   page.get_by_role('button',name='Watchlist only').click()

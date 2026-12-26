@@ -1,7 +1,7 @@
 import { createContext, FormEvent, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
+  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
   promoteChallenger, rollbackChampion, saveBankroll, loadChat, clearChat,
 } from './api';
 import {
@@ -108,6 +108,7 @@ function LoginBox() {
     event.preventDefault();
     try {
       await login(username, password);
+      setPassword('');
       window.location.reload();
     } catch {
       setMessage('Sign-in failed');
@@ -123,8 +124,9 @@ function LoginBox() {
   );
 }
 
-function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample'>) {
+function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly'>) {
   if (game.sample) return 'Sample';
+  if (game.scheduleOnly) return 'Scheduled';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
   return 'Market only';
@@ -147,7 +149,9 @@ function Team({ name, league }: { name: string; league?: League }) {
 }
 
 function dateKey(value: string) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
+  const get = (key: string) => parts.find(part => part.type === key)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
 function SlatePage() {
@@ -166,6 +170,7 @@ function SlatePage() {
     if(value) next.set(key,value); else next.delete(key);
     setParams(next);
   }
+  const selectedDate = params.get('date');
   const [updates, setUpdates] = useState<FeedResponse | null>(null);
   const requestId = useRef(0);
   async function reload() {
@@ -187,17 +192,33 @@ function SlatePage() {
     loadSlate().then(slate => { if (id === requestId.current) setData(slate); })
       .catch(err => { if (id === requestId.current) setError(err.message); });
     loadFeed().then(feed => { if (id === requestId.current) setUpdates(feed); }).catch(() => {});
-    return () => { requestId.current += 1; };
+    // Poll saved data only; the exclusive worker owns paid collection.
+    const timer = window.setInterval(reload, 60_000);
+    return () => { requestId.current += 1; window.clearInterval(timer); };
   }, []);
+  const dateCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of Object.values(data?.leagues || {})) {
+      if (league && group.league !== league) continue;
+      const games = [...group.games, ...(group.upcoming || []).filter(g => !group.games.some(b => b.eventId === g.eventId))];
+      for (const game of games) {
+        const date = dateKey(game.kickoff);
+        counts.set(date, (counts.get(date) || 0) + 1);
+      }
+    }
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [data, league]);
+  const activeDate = selectedDate && dateCounts.some(([date]) => date === selectedDate)
+    ? selectedDate : (showUpcoming || watchOnly ? undefined : dateCounts.find(([date])=>date===dateKey(data?.generatedAt || new Date().toISOString()))?.[0] || dateCounts[0]?.[0]);
   const groups = useMemo(() => {
     if (!data) return [];
     return Object.values(data.leagues).filter(group => !league || league === group.league).map(group => {
-      const today = dateKey(data.generatedAt);
-      const games = group.games.filter(g => (showUpcoming || watchOnly || data.demoFixtures || dateKey(g.kickoff) === today) && (!watchOnly || ids.includes(watchId(g.league,g.eventId)))).sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
-      const pending = (group.upcoming || []).filter(g => (showUpcoming || watchOnly || data.demoFixtures || dateKey(g.kickoff) === today) && !group.games.some(b => b.eventId === g.eventId) && (!watchOnly || ids.includes(watchId(group.league,g.eventId))));
+      const visible = (g: {kickoff: string; eventId: string}) => (!activeDate || dateKey(g.kickoff)===activeDate) && (!watchOnly || ids.includes(watchId(group.league,g.eventId)));
+      const games = group.games.filter(g => visible(g) && (!onlyResearch || !g.scheduleOnly)).sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
+      const pending = (group.upcoming || []).filter(g => visible(g) && !group.games.some(b => b.eventId === g.eventId));
       return { ...group, games, pending };
     });
-  }, [data, league, showUpcoming, watchOnly, ids]);
+  }, [data, league, activeDate, onlyResearch, watchOnly, ids]);
   const notable = data ? relevantGames(groups.flatMap(group=>group.games), data.generatedAt).slice(0,3) : [];
   const totalGames = groups.reduce((sum,group)=>sum+group.games.length+(onlyResearch?0:group.pending.length),0);
   const recent = (updates?.events || []).filter(event => event.kind !== 'sample' && (!league || event.league === league)).slice(0, 2);
@@ -209,10 +230,15 @@ function SlatePage() {
       </div>
       <div className="filters" aria-label="Filter by sport">
         {LEAGUES.map(item => <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`} aria-pressed={(!league && item === 'all') || league === item} onClick={() => setFilter('league',item === 'all' ? undefined : item)}>{item === 'all' ? 'All sports' : leagueShort(item)}</button>)}
-        <button className={`chip ${showUpcoming ? 'active' : ''}`} aria-pressed={showUpcoming} onClick={() => setFilter('when',showUpcoming?undefined:'upcoming')}>Upcoming</button>
+        <button className={`chip ${showUpcoming ? 'active' : ''}`} aria-pressed={showUpcoming} onClick={() => { const next=new URLSearchParams(params); next.delete('date'); if(showUpcoming) next.delete('when'); else next.set('when','upcoming'); setParams(next); }}>Upcoming</button>
         <button className={`chip ${onlyResearch ? 'active' : ''}`} aria-pressed={onlyResearch} onClick={() => setFilter('research',onlyResearch?undefined:'1')}>Research available</button>
         <button className={`chip ${watchOnly ? 'active' : ''}`} aria-pressed={watchOnly} onClick={()=>setFilter('watch',watchOnly?undefined:'1')}><Icon name="bookmark"/> Watchlist ({ids.length})</button>
       </div>
+      {dateCounts.length > 0 && <div className="filters" aria-label="Game dates">
+        {dateCounts.map(([date, count]) => <button key={date} className={`chip ${date === activeDate ? 'active' : ''}`} aria-pressed={date === activeDate} onClick={() => setFilter('date', date)}>
+          {new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))} · {count}
+        </button>)}
+      </div>}
       {error && <p className="bad" role="alert">{error}</p>}
       {!data && !error && <Skeleton/>}
       {data && <>
@@ -226,7 +252,8 @@ function SlatePage() {
         {watchOnly && !totalGames && <p className="empty">No followed matchups in this view. Clear the sport or research filter, or bookmark games from the slate. Followed games are stored on this device.</p>}
         {groups.filter(group=>!watchOnly || group.games.length || (!onlyResearch&&group.pending.length)).map(group => <section className="league-block" key={group.league}>
           <div className="league-head"><h2>{group.title}</h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p></div>
-          {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} {showUpcoming ? 'upcoming' : 'today'}. Coverage may be incomplete.</p>}
+          {group.scheduleCoverage && <p className="meta schedule-coverage">{group.scheduleCoverage.state === 'fresh' ? `Provider lists ${group.scheduleCoverage.listedUpcoming} upcoming games · official coverage unconfirmed` : 'Provider schedule ' + group.scheduleCoverage.state.replaceAll('_', ' ') + ' · coverage may be incomplete'}</p>}
+          {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} for this date. Coverage may be incomplete.</p>}
           <div className="cards">{group.games.map(game => <GameCard key={game.decisionKey} game={game}/>)}
             {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span><WatchButton league={group.league} eventId={game.eventId}/></div><Team name={game.away} league={group.league}/><Team name={game.home} league={group.league}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
           </div>
@@ -249,8 +276,8 @@ function GameCard({ game }: { game: Game }) {
     <Link className="game-card-link" to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search}}>
     <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
     {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/><span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span></div>; })}
-    <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{bookLabel(book)} · Original quote · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
-    <p className="thesis-line">{summary}</p>
+    <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
+    <p className="thesis-line">{game.scheduleOnly ? 'Odds and analysis not yet available.' : summary}</p>
     <span className="card-cta">View research <span>→</span></span>
   </Link></article>;
 }
@@ -301,8 +328,19 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     if (league && eventId) loadGame(league as League, eventId).then(data => { if (active) setGame(data); }).catch(err => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [league, eventId]);
-  if (error) return <><Link className="back" to={backTo}>← Slate</Link><p className="bad" role="alert">{error}</p></>;
+  if (error) return <><Link className="back" to={backTo}>← Today’s slate</Link><p className="bad" role="alert">{error}</p></>;
   if (!game) return <Skeleton count={2}/>;
+  if (game.scheduleOnly) return <article>
+    <Link className="back" to={backTo}>← Upcoming games</Link>
+    <section className="hero">
+      <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
+      <h1>{game.away} <span className="at">at</span> {game.home}</h1>
+      <VerdictBadge game={game}/>
+      <p>{game.scheduleSource ? 'Fixture listed by the market data provider.' : 'Schedule verified.'} Current odds and analysis are not available yet.</p>
+      <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
+      {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
+    </section>
+  </article>;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
   const research = game.webResearch;
@@ -400,7 +438,7 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   const [asking, setAsking] = useState(false);
   const [turns, setTurns] = useState<Array<{question:string; reply:AskResponse}>>([]);
   const [memory,setMemory] = useState(false);
-  const [historyLoading,setHistoryLoading] = useState(true);
+  const [loadedScope,setLoadedScope] = useState<string|null>(null);
   const [error, setError] = useState('');
   const navigate = useNavigate();
   const replyRef = useRef<HTMLDivElement | null>(null);
@@ -411,13 +449,16 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   const selected = games.find(g=>watchId(g.league,g.eventId)===context);
   const scopeLeague = league || selected?.league;
   const scopeEvent = eventId || selected?.eventId;
+  const scopeKey = (scopeLeague||'all')+':'+(scopeEvent||'');
+  const historyLoading = loadedScope !== scopeKey;
+  const visibleTurns = historyLoading ? [] : turns;
   useEffect(()=>{
-    let active=true;setHistoryLoading(true);setTurns([]);setMemory(false);setError('');
-    loadChat(scopeLeague,scopeEvent).then(data=>{if(active){setTurns(data.turns);setMemory(data.memoryEnabled);}})
-      .catch(()=>{if(active)setError('Saved conversation unavailable. You can still ask a new question.');})
-      .finally(()=>{if(active)setHistoryLoading(false);});
+    let active=true;
+    loadChat(scopeLeague,scopeEvent).then(data=>{if(active){setTurns(data.turns);setMemory(data.memoryEnabled);setError('');}})
+      .catch(()=>{if(active){setTurns([]);setMemory(false);setError('Saved conversation unavailable. You can still ask a new question.');}})
+      .finally(()=>{if(active)setLoadedScope(scopeKey);});
     return()=>{active=false;};
-  },[scopeLeague,scopeEvent]);
+  },[scopeLeague,scopeEvent,scopeKey]);
   const prompts = eventId || selected ? ['Explain the research case','Show saved line history','What if player availability changes?','What are the bear case and invalidators?'] : ['What is on the slate?','How has Juju performed in the NFL?','What is the NBA research record?'];
   async function submit(text:string) {
     if(asking||historyLoading||!text.trim()) return;
@@ -440,13 +481,13 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   }
   return <section className="panel chat-panel">
     {!eventId && <label className="context-select">Research context<select value={context} disabled={asking} onChange={e=>{setContext(e.target.value);setTurns([]);setError('');}}><option value="">All saved research</option>{games.map(g=><option key={watchId(g.league,g.eventId)} value={watchId(g.league,g.eventId)}>{g.away} at {g.home}</option>)}</select></label>}
-    <p className="meta">{memory?'Conversation saved to your account. Follow-up questions reuse matchup context, but answers rely on saved research.':'Each answer uses saved research. Conversation memory is unavailable for this session.'}</p>
+    <p className="meta">{memory&&!historyLoading?'Conversation saved to your account. Follow-up questions reuse matchup context, but answers rely on saved research.':'Each answer uses saved research. Conversation memory is unavailable for this session.'}</p>
     {historyLoading && <p role="status" className="muted">Loading conversation…</p>}
-    {!historyLoading&&!turns.length && <div className="chat-intro"><h3>What would you like to explore?</h3><div className="prompt-grid">{prompts.map(q=><button key={q} className="prompt" disabled={asking} onClick={()=>submit(q)}>{q}<span aria-hidden="true">→</span></button>)}</div></div>}
-    <div className="chat-turns" aria-live="polite">{turns.map((turn,i)=><div key={i} className="chat-turn"><p className="chat-question">{turn.question}</p><div className="chat-answer"><strong>Juju</strong><p>{turn.reply.answer}</p>{turn.reply.citations.length>0&&<div className="citation-list">{turn.reply.citations.map((c,j)=><div key={j}><span>{c.claim}</span><Sources urls={[c.sourceUrl]}/></div>)}</div>}</div></div>)}{asking&&<p role="status" className="muted">Checking saved research…</p>}<div ref={replyRef}/></div>
+    {!historyLoading&&!visibleTurns.length && <div className="chat-intro"><h3>What would you like to explore?</h3><div className="prompt-grid">{prompts.map(q=><button key={q} className="prompt" disabled={asking} onClick={()=>submit(q)}>{q}<span aria-hidden="true">→</span></button>)}</div></div>}
+    <div className="chat-turns" aria-live="polite">{visibleTurns.map((turn,i)=><div key={i} className="chat-turn"><p className="chat-question">{turn.question}</p><div className="chat-answer"><strong>Juju</strong><p>{turn.reply.answer}</p>{turn.reply.citations.length>0&&<div className="citation-list">{turn.reply.citations.map((c,j)=><div key={j}><span>{c.claim}</span><Sources urls={[c.sourceUrl]}/></div>)}</div>}</div></div>)}{asking&&<p role="status" className="muted">Checking saved research…</p>}<div ref={replyRef}/></div>
     <form onSubmit={e=>{e.preventDefault();submit(question);}} className="chat-form">
       <label><span className="sr-only">Question</span><textarea placeholder="Ask about saved research…" value={question} onChange={e=>setQuestion(e.target.value)} maxLength={2000}/></label>
-      <div className="actions"><button type="submit" disabled={asking||historyLoading||!question.trim()}>{asking?'Researching…':'Send'}</button>{turns.length>0&&<button className="chip" type="button" disabled={asking||historyLoading} onClick={clear}>Clear conversation</button>}{eventId&&<button className="chip" type="button" onClick={()=>navigate('/ask')}>Open full Ask Juju</button>}</div>
+      <div className="actions"><button type="submit" disabled={asking||historyLoading||!question.trim()}>{asking?'Researching…':'Send'}</button>{visibleTurns.length>0&&<button className="chip" type="button" disabled={asking||historyLoading} onClick={clear}>Clear conversation</button>}{eventId&&<button className="chip" type="button" onClick={()=>navigate('/ask')}>Open full Ask Juju</button>}</div>
       {error&&<p role="alert" className="bad">{error}</p>}
     </form>
   </section>;
@@ -470,14 +511,14 @@ function DataSettings() {
   const [working,setWorking] = useState(false);
   const [note,setNote] = useState('');
   useEffect(()=>{loadSlate().then(setData).catch(e=>setNote(e.message));},[]);
-  async function collect(stage:'odds'|'research') {
-    setWorking(true);setNote(stage==='odds'?'Collecting market data…':'Checking web sources…');
-    try {const r=await refreshLiveOdds(stage);setData(r.slate);setNote(r.ok?'Collection finished. Check saved coverage on the slate.':r.detail||r.reason||'Collection did not complete.');}
-    catch(e){setNote(e instanceof Error?e.message:'Collection failed.');}
+  async function refresh() {
+    setWorking(true);setNote('Reloading saved data…');
+    try {setData(await loadSlate());setNote('Saved coverage reloaded. Collection runs in the background worker.');}
+    catch(e){setNote(e instanceof Error?e.message:'Refresh failed.');}
     finally{setWorking(false);}
   }
   return <section className="panel"><h3>Data and research</h3>
-    {data ? <><p className="meta">{data.webResearch?.detail || 'Web research status unavailable.'}</p><p className="meta">{data.oddsQuota?.creditsRemaining != null ? data.oddsQuota.creditsRemaining+' provider credits remaining' : 'Provider balance unavailable.'}{data.oddsQuota ? ' · '+data.oddsQuota.dailyReservedCredits+'/'+data.oddsQuota.dailyLimit+' reserved today' : ''}</p><div className="actions"><button type="button" onClick={()=>collect('odds')} disabled={working||!data.oddsConfigured}>Collect odds</button><button type="button" className="chip" onClick={()=>collect('research')} disabled={working||!data.webResearch?.configured}>Run web research</button></div></> : !note && <p role="status">Loading data status…</p>}
+    {data ? <><p className="meta">{data.webResearch?.detail || 'Web research status unavailable.'}</p><p className="meta">{data.oddsQuota?.creditsRemaining != null ? data.oddsQuota.creditsRemaining+' provider credits remaining' : 'Provider balance unavailable.'}{data.oddsQuota ? ' · '+data.oddsQuota.dailyReservedCredits+'/'+data.oddsQuota.dailyLimit+' reserved today' : ''}</p><div className="actions"><button type="button" onClick={refresh} disabled={working}>Reload saved coverage</button></div></> : !note && <p role="status">Loading data status…</p>}
     {note&&<p className="muted" role="status">{note}</p>}
     </section>;
 }
@@ -502,7 +543,7 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
   if (!data || !learning || (diagnostics && !bankroll)) return <Skeleton/>;
   const graded = Object.values(learning.segments).reduce((sum, league) => sum + league.gradedOffers, 0);
   const games = Object.values(data.leagues).reduce((sum, league) => sum + league.gradedDecisions, 0);
-  const samples = Object.values(learning.segments).reduce((sum, league) => sum + (league.prospective?.forecastedGames || 0), 0);
+  const samples = Object.values(learning.segments).reduce((sum, league) => sum + (league.prospective?.models.reduce((n, model) => n + model.samples, 0) || 0), 0);
   async function onPromote() {
     setMessage('');
     try {
@@ -546,7 +587,7 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
       <div className="slate-stats">
         <div><span>Graded matchups</span><strong>{games}</strong></div>
         <div><span>Saved offers graded</span><strong>{graded}</strong></div>
-        <div><span>Games with forecasts</span><strong>{samples}</strong></div>
+        <div><span>Prospective games scored</span><strong>{samples}</strong></div>
       </div>
       {Object.values(learning.segments).map(league => <section className="panel" key={league.league}>
         <div className="league-head"><h2>{leagueTitle(league.league)}</h2><LeaguePill league={league.league}/></div>
@@ -556,18 +597,53 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
         <h3>Validation against the market</h3>
         <p className="meta">First cutoff observation per registered matchup. Only real games that have started in the last 28 days.</p>
         {league.prospective ? <>
+          {league.prospective.fixtureCoverage && <div className="coverage-audit">
+            <h4>Fixture coverage</h4>
+            <div className="stat-row"><span>Known before cutoff</span><strong>{league.prospective.fixtureCoverage.knownBeforeCutoffEnd}</strong></div>
+            <div className="stat-row"><span>Registered before start</span><strong>{league.prospective.fixtureCoverage.registeredBeforeStart}</strong></div>
+            <div className="stat-row"><span>Missed registration</span><strong>{league.prospective.fixtureCoverage.missingRegistration}</strong></div>
+            <div className="stat-row"><span>Late discovery / ambiguous identity</span><strong>{league.prospective.fixtureCoverage.lateDiscovery} / {league.prospective.fixtureCoverage.ambiguousIdentity}</strong></div>
+            <p className="meta">Observed fixtures only, not complete league schedule coverage.{league.prospective.fixtureCoverage.historyLimitReached ? ' History limit reached.' : ''}</p>
+          </div>}
           <div className="stat-row"><span>Registered games</span><strong>{league.prospective.registeredGames}</strong></div>
           <div className="stat-row"><span>Valid forecasts</span><strong>{league.prospective.forecastedGames}</strong></div>
           <div className="stat-row"><span>No forecast</span><strong>{league.prospective.abstainedGames}</strong></div>
           <div className="stat-row"><span>Awaiting grade / pushes</span><strong>{league.prospective.pendingGrades} / {league.prospective.pushes}</strong></div>
           {league.prospective.models.length === 0 && <p className="muted">No scored forecasts in this prospective cohort yet.</p>}
-          {league.prospective.models.map(model => <div key={model.modelVersion} className="evidence-item">
-            <strong>{model.modelVersion} · {model.samples} scored games</strong>
-             <p className="validation-result">{model.brier < model.marketBrier ? "Lower forecast error than market in this sample" : model.brier > model.marketBrier ? "Higher forecast error than market in this sample" : "Same forecast error as market in this sample"}</p>
-             <details><summary>Advanced forecast metrics</summary>
+          {league.prospective.models.map(model => <div key={model.modelVersion + (model.modelFingerprint || "-legacy")} className="evidence-item">
+            <strong>{model.modelVersion} · {model.samples} games</strong>
+            <p className="meta">{model.modelFingerprint ? `Revision ${model.modelFingerprint.slice(0,8)}` : "Legacy model identity — not a frozen revision."}</p>
             <div className="stat-row"><span>Model / market Brier</span><strong>{fmt(model.brier)} / {fmt(model.marketBrier)}</strong></div>
-            <div className="stat-row"><span>Model / market log loss</span><strong>{fmt(model.logLoss)} / {fmt(model.marketLogLoss)}</strong></div></details>
+            <div className="stat-row"><span>Model / market log loss</span><strong>{fmt(model.logLoss)} / {fmt(model.marketLogLoss)}</strong></div>
+            {model.slateDays != null && <p className="meta">{model.slateDays} distinct slate days · {model.brierImprovement95 ? `Exploratory 95% Brier improvement interval: ${fmt(model.brierImprovement95[0])} to ${fmt(model.brierImprovement95[1])}` : 'Not enough slate days for an uncertainty interval.'}</p>}
+            {!!model.calibration?.some(b => b.n) && <details><summary>Probability calibration</summary>
+              {model.calibration.filter(b => b.n).map(b => <div className="stat-row" key={b.lower}><span>{fmtPct(b.meanProbability)} forecast · {b.n} games</span><strong>{fmtPct(b.observedRate)} observed</strong></div>)}
+            </details>}
           </div>)}
+          {((league.prospective.invalidGrades || 0) + (league.prospective.duplicateGrades || 0) + (league.prospective.ambiguousRegistrations || 0) > 0 || league.prospective.validationHistoryLimited) &&
+            <p className="notice warn">Data audit: {league.prospective.ambiguousRegistrations || 0} ambiguous registrations, {league.prospective.invalidGrades || 0} invalid grades, {league.prospective.duplicateGrades || 0} duplicate grade receipts excluded.{league.prospective.validationHistoryLimited ? ' History limit reached.' : ''}</p>}
+          {league.prospective.featureDataset && <details className="coverage-audit"><summary>Pregame data coverage</summary>
+            <div className="stat-row"><span>Frozen feature packets</span><strong>{league.prospective.featureDataset.frozenPackets}</strong></div>
+            <div className="stat-row"><span>Graded packets / market-only labels</span><strong>{league.prospective.featureDataset.gradedPackets} / {league.prospective.featureDataset.gradedMarketOnlyPackets}</strong></div>
+            {Object.entries(league.prospective.featureDataset.factorCoverage).map(([factor,counts])=><div className="stat-row" key={factor}><span>{factor}</span><strong>{counts.available||0} available · {counts.partial||0} partial · {(counts.unavailable||0)+(counts.not_frozen||0)} missing</strong></div>)}
+            <p className="meta">Coverage is evidence collection, not a readiness decision.</p>
+          </details>}
+          {league.prospective.experimentFrozenGames != null && <div className="coverage-audit">
+            <h4>Model input experiments</h4>
+            <div className="stat-row"><span>Games with frozen alternatives</span><strong>{league.prospective.experimentFrozenGames}</strong></div>
+            <p className="meta">Alternatives use identical pregame offers and graded games. Lower Brier is better. These are exploratory comparisons, not proven improvements.</p>
+            {!league.prospective.experiments?.length && <p className="muted">Waiting for verified graded alternatives.</p>}
+            {league.prospective.experiments?.map(experiment => <div key={experiment.modelFingerprint + experiment.alternative} className="evidence-item">
+              <strong>{({team_only: "Team ratings only", market_margin_only: "Market margin only", without_passing: "Without passing input", without_pressure: "Without pressure input"} as Record<string,string>)[experiment.alternative] || experiment.alternative.replaceAll("_", " ")}</strong>
+              <p className="meta">{experiment.modelVersion} · {experiment.modelFingerprint.slice(0,8)} · {experiment.games} matched games</p>
+              <div className="stat-row"><span>Alternative / main Brier</span><strong>{fmt(experiment.alternativeBrier)} / {fmt(experiment.primaryBrier)}</strong></div>
+              <div className="stat-row"><span>Sportsbook Brier</span><strong>{fmt(experiment.sportsbookBrier)}</strong></div>
+              <p className="meta">{experiment.slateDays} slate days · {experiment.alternativeImprovement95 ? `Exploratory 95% improvement interval: ${fmt(experiment.alternativeImprovement95[0])} to ${fmt(experiment.alternativeImprovement95[1])}` : 'Not enough slate days for an interval.'}</p>
+            </div>)}
+          </div>}
+          {!!league.prospective.pushDiagnostics?.length && <details><summary>Push probability diagnostics</summary>
+            {league.prospective.pushDiagnostics.map(model => <div key={model.modelVersion + (model.modelFingerprint || "-legacy")} className="evidence-item"><p>{model.modelVersion} · {model.samples} grades</p><div className="stat-row"><span>Expected / observed pushes</span><strong>{fmtPct(model.expectedRate)} / {fmtPct(model.observedRate)}</strong></div></div>)}
+          </details>}
           {!!Object.keys(league.prospective.abstentionReasons).length && <details><summary>Why forecasts were unavailable</summary><ul>{Object.entries(league.prospective.abstentionReasons).map(([reason, count]) => <li key={reason}>{reason.replaceAll('_', ' ')} · {count}</li>)}</ul></details>}
           <p className="meta">Lower scores are better on matched offers; pushes are reported separately. This is data collection, not a launch decision.</p>
         </> : <p className="muted">Prospective validation data is not available from this server.</p>}
@@ -582,6 +658,15 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
       {diagnostics && <details className="panel admin-panel" open>
         <summary>Model experiments and agent health</summary>
         <p className={data.ops.healthy ? 'muted' : 'warn'}>{data.ops.healthy ? 'Feed and grading receipts are current.' : 'Coverage gaps remain.'} · Worker {data.ops.worker?.status || 'not run'}</p>
+        {data.ops.workerHealth && <div className="stat-row"><span>Last completed cycle</span><strong>{data.ops.workerHealth.ageSeconds==null?'Unknown':Math.floor(data.ops.workerHealth.ageSeconds/60)+' minutes ago'}{data.ops.workerHealth.collectionHeld?' · saved-data mode':''}</strong></div>}
+        {data.ops.budgetHealth && <section className="coverage-audit">
+          <h4>Provider budget</h4>
+          <div className="stat-row"><span>Daily Odds API reservations</span><strong>{data.ops.budgetHealth.odds.dailyReservedCredits} / {data.ops.budgetHealth.odds.dailyLimit}</strong></div>
+          <div className="stat-row"><span>Reconciled provider-period usage</span><strong>{data.ops.budgetHealth.odds.reconciledUsed==null?'Unverified':data.ops.budgetHealth.odds.reconciledUsed+' / '+data.ops.budgetHealth.odds.reconciledLimit}</strong></div>
+          <div className="stat-row"><span>Accounted AI spend</span><strong>{data.ops.budgetHealth.ai.accountedMicros==null?'Unverified':'$'+(data.ops.budgetHealth.ai.accountedMicros/1e6).toFixed(2)+' / $'+((data.ops.budgetHealth.ai.capMicros||0)/1e6).toFixed(2)}</strong></div>
+          <div className="stat-row"><span>Unreconciled requests</span><strong>{data.ops.budgetHealth.odds.pendingClaims+data.ops.budgetHealth.ai.pendingClaims}</strong></div>
+          <p className="meta">Railway and Supabase invoices are not connected. Reservations are not invoices.</p>
+        </section>}
         <ul>{data.ops.alerts.map((alert,index) => <li key={index}>{alert.detail}</li>)}</ul>
         <h3>Current research rules and challenger</h3>
         <p className="muted">Retrospective filter comparisons are not independent model validation.</p>

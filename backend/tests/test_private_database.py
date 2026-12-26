@@ -1,0 +1,117 @@
+from datetime import datetime, timezone
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+import os
+import uuid
+
+from backend.private_database import scoped_url
+from backend.runtime_preflight import validate_environment
+from backend.store import Store, open_store, ResearchBusy
+
+URL = 'postgresql://server:fixture@db.example.invalid:5432/postgres?sslmode=verify-full'
+BASE = {
+    'JUJU_RUNTIME_ROLE': 'web', 'JUJU_AUTH_MODE': 'local', 'JUJU_COOKIE_SECURE': '1',
+    'JUJU_DB_SCHEMA': 'juju_staging_v1', 'DATABASE_URL': URL,
+    'JUJU_OWNER_PASSWORD': 'fixture-only', 'JUJU_AUTH_SECRET': 'x' * 32,
+}
+
+
+class PrivateTargetTests(TestCase):
+    def test_required_verified_tls_and_schema(self):
+        with patch.dict(os.environ, {}, clear=True):
+            safe = scoped_url(URL, 'juju_staging_v1')
+            self.assertEqual(dict(parse_qsl(urlsplit(safe).query)), {
+                'sslmode': 'verify-full', 'gssencmode': 'disable', 'connect_timeout': '5'})
+            for schema in ('public', '', 'juju_staging_foo;drop', 'juju_staging_'):
+                with self.subTest(schema=schema), self.assertRaises(ValueError):
+                    scoped_url(URL, schema)
+            for unsafe in (URL.replace('verify-full', 'require'), URL.replace(':5432', ':6543'),
+                           URL + '&options=-csearch_path%3Dpublic', URL + '&sslmode=disable',
+                           URL + '&hostaddr=127.0.0.1', URL + '&service=other'):
+                with self.assertRaises(ValueError):
+                    scoped_url(unsafe, 'juju_staging_v1')
+        with patch.dict(os.environ, {'PGOPTIONS': '-csearch_path=public'}, clear=True):
+            with self.assertRaises(ValueError):
+                scoped_url(URL, 'juju_staging_v1')
+
+    def test_runtime_does_not_create_public_tables_or_enable_staging(self):
+        for env in ({**BASE, 'JUJU_DB_SCHEMA': 'public'},
+                    {**BASE, 'JUJU_DB_SCHEMA': ''},
+                    {**BASE, 'JUJU_LIVE_COLLECTION': '1'},
+                    {**BASE, 'JUJU_LIVE_AI_RESEARCH': '1'}):
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+                open_store()
+        with patch.dict(os.environ, BASE, clear=True), patch('backend.store.Store') as factory:
+            open_store()
+            factory.assert_called_once_with(url=URL, private_schema='juju_staging_v1')
+
+    def test_web_worker_role_and_secret_isolation(self):
+        with patch.dict(os.environ, BASE, clear=True):
+            self.assertEqual(validate_environment(), 'web')
+        for extra in ({'ODDS_API_KEY': 'fixture-only'}, {'OPENAI_API_KEY': 'fixture-only'},
+                      {'JUJU_SAMPLE_DATA': '1'}, {'JUJU_AUTH_MODE': 'cursor'},
+                      {'JUJU_COOKIE_SECURE': '0'}, {'JUJU_RUNTIME_ROLE': 'typo'},
+                      {'JUJU_RUNTIME_ROLE': 'worker'}):
+            with patch.dict(os.environ, {**BASE, **extra}, clear=True), self.assertRaises(ValueError):
+                validate_environment()
+        worker = {k: v for k, v in BASE.items() if k not in ('JUJU_OWNER_PASSWORD', 'JUJU_AUTH_SECRET')}
+        worker.update(JUJU_RUNTIME_ROLE='worker', ODDS_API_KEY='fixture-only')
+        with patch.dict(os.environ, worker, clear=True):
+            self.assertEqual(validate_environment(), 'worker')
+        with patch.dict(os.environ, {**worker, 'JUJU_WORKER_INTERVAL': '0'}, clear=True), self.assertRaises(ValueError):
+            validate_environment()
+
+
+@skipUnless(os.getenv('JUJU_TEST_DATABASE_URL'), 'Dedicated PostgreSQL CI URL not configured')
+class PrivateSchemaPostgresTests(TestCase):
+    def setUp(self):
+        import psycopg
+        from psycopg import sql
+        self.base = os.environ['JUJU_TEST_DATABASE_URL']
+        parts = urlsplit(self.base)
+        query = dict(parse_qsl(parts.query))
+        if parts.hostname in ('localhost', '127.0.0.1', '::1'):
+            query.setdefault('sslmode', 'disable')
+        self.url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ''))
+        self.schema = 'juju_staging_' + uuid.uuid4().hex
+        with psycopg.connect(self.base, autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(self.schema)))
+
+        def cleanup():
+            with psycopg.connect(self.base, autocommit=True) as conn:
+                conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(self.schema)))
+        self.addCleanup(cleanup)
+
+    def store(self):
+        return Store(url=self.url, private_schema=self.schema, isolated_test=True)
+
+    def test_private_tables_rls_and_shared_worker_lock(self):
+        first, second = self.store(), self.store()
+        first.save('fixture', 'test', {'fixture': True}, datetime.now(timezone.utc))
+        self.assertEqual(second.latest('fixture', 'test')['data'], {'fixture': True})
+        with first.connect() as conn:
+            self.assertEqual(conn.execute('SELECT current_schema()').fetchone()[0], self.schema)
+            rows = conn.execute("""
+                SELECT relname,relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=%s AND c.relkind='r'
+            """, (self.schema,)).fetchall()
+            self.assertEqual(len(rows), 12)
+            self.assertTrue(all(row[1] for row in rows))
+        first.check_ready()
+        with first.exclusive('private-test'):
+            with self.assertRaises(ResearchBusy):
+                with second.exclusive('private-test'):
+                    self.fail('second session acquired lock')
+
+    def test_missing_or_publicly_granted_schema_refuses_initialization(self):
+        import psycopg
+        from psycopg import sql
+        with self.assertRaisesRegex(ValueError, 'missing or inaccessible'):
+            Store(url=self.url, private_schema=self.schema + 'x', isolated_test=True)
+        with psycopg.connect(self.base, autocommit=True) as conn:
+            conn.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO PUBLIC').format(sql.Identifier(self.schema)))
+        with self.assertRaisesRegex(ValueError, 'public/API role'):
+            self.store()
+        with psycopg.connect(self.base) as conn:
+            self.assertIsNone(conn.execute('SELECT to_regclass(%s)', (self.schema + '.snapshots',)).fetchone()[0])

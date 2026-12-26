@@ -1,0 +1,64 @@
+"""Standalone startup checks; never call a data provider or print secrets."""
+import os
+import sys
+
+from .store import open_store
+
+PROVIDER_KEYS = ('ODDS_API_KEY', 'OPENAI_API_KEY', 'JUJU_LLM_API_KEY', 'CFBD_API_KEY', 'JUJU_ALERT_WEBHOOK')
+OWNER_KEYS = ('JUJU_OWNER_PASSWORD', 'JUJU_AUTH_SECRET', 'JUJU_RESEARCH_SERVICE_TOKEN', 'JUJU_GATEWAY_SECRET', 'CRON_SECRET')
+
+
+def validate_environment():
+    role = os.getenv('JUJU_RUNTIME_ROLE')
+    if role not in ('web', 'worker'):
+        raise ValueError('Set JUJU_RUNTIME_ROLE to web or worker explicitly.')
+    if os.getenv('JUJU_AUTH_MODE') != 'local' or os.getenv('JUJU_COOKIE_SECURE') != '1':
+        raise ValueError('Standalone requires local authentication and secure cookies.')
+    for key in ('JUJU_SAMPLE_DATA', 'JUJU_HOSTED_WORKER', 'RESEARCH_ALLOW_LOOPBACK_DEV', 'JUJU_TRUSTED_GATEWAY'):
+        if os.getenv(key, '0') != '0':
+            raise ValueError(f'{key} must be disabled in standalone.')
+    schema = os.getenv('JUJU_DB_SCHEMA', '')
+    if not schema:
+        raise ValueError('Set JUJU_DB_SCHEMA to an existing private schema.')
+    for flag in ('JUJU_LIVE_COLLECTION', 'JUJU_LIVE_AI_RESEARCH'):
+        if os.getenv(flag, '0') not in ('0', '1'):
+            raise ValueError(f'{flag} must be exactly 0 or 1.')
+        if (role == 'web' or schema.startswith('juju_staging_')) and os.getenv(flag, '0') != '0':
+            raise ValueError(f'{flag} must be disabled for web and staging.')
+    if role == 'web':
+        if any(os.getenv(key) for key in PROVIDER_KEYS):
+            raise ValueError('Provider credentials must not be present in the web service.')
+        if not os.getenv('JUJU_OWNER_PASSWORD') or len(os.getenv('JUJU_AUTH_SECRET', '').strip()) < 32:
+            raise ValueError('Web requires owner credentials and a sufficiently long session secret.')
+    elif any(os.getenv(key) for key in OWNER_KEYS):
+        raise ValueError('Owner authentication credentials must not be present in the worker.')
+    if role == 'worker':
+        try:
+            interval = int(os.getenv('JUJU_WORKER_INTERVAL', '300'))
+        except ValueError:
+            interval = 0
+        if not 30 <= interval <= 3600:
+            raise ValueError('Worker interval must be between 30 and 3600 seconds.')
+    return role
+
+
+def preflight():
+    role = validate_environment()
+    store = open_store()
+    store.check_ready()
+    return role
+
+
+def main():
+    try:
+        role = preflight()
+    except Exception:
+        # Errors may contain connection details. Keep credentials out of host logs.
+        print('Standalone startup refused. Check role, private schema, TLS, credential separation and holds.', file=sys.stderr)
+        return 1
+    print(f'Standalone {role} preflight passed; private database available.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

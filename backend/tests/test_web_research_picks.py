@@ -60,6 +60,26 @@ class ResearchAndPickTests(TestCase):
         self.assertEqual(again['summary'], saved['summary'])
         self.assertEqual(len(calls), 1)
 
+    def test_identity_mismatch_and_live_hold_preserve_saved_evidence(self):
+        import os
+        from unittest.mock import patch
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(str(Path(temp.name) / 'held.sqlite'))
+        game = {'league': 'nfl', 'eventId': 'game1', 'home': 'Home', 'away': 'Away',
+                'kickoff': (NOW + timedelta(hours=1)).isoformat(), 'line': -3.5}
+        saved = {**game, 'state': 'live', 'verification': 'ai_summary_not_independently_verified',
+                 'researchedAt': NOW.isoformat(), 'summary': 'Saved candidate evidence.'}
+        store.save('web-research', 'nfl:game1', saved, NOW)
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fixture-key', 'JUJU_LIVE_AI_RESEARCH': '0'}, clear=False), \
+                patch('backend.ai_budget._post', side_effect=AssertionError('network called')) as paid:
+            self.assertEqual(research_game(store, game, NOW), saved)
+            for revised in ({**game, 'away': 'Changed'}, {**game, 'line': -4.5}):
+                self.assertEqual(research_game(store, revised, NOW)['state'], 'unavailable')
+            self.assertEqual(research_game(store, game, NOW, force=True)['state'], 'unavailable')
+            paid.assert_not_called()
+        self.assertEqual(store.latest('web-research', 'nfl:game1')['data'], saved)
+
     def test_missing_key_and_bad_payload_stay_unavailable(self):
         import os
         from unittest.mock import patch
@@ -80,15 +100,16 @@ class ResearchAndPickTests(TestCase):
                     'sources': ['https://example.com/note'], 'marketCheck': {'pricedIn': False, 'detail': 'Not priced in.'}}
         pick = build_pick(row, sharp(), research, {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,
                                                    'maxDailyUnits': 5, 'maxLeagueUnits': 3, 'maxBetUnits': 1.5})
-        self.assertEqual(pick['tier'], 'PASS')
+        self.assertEqual(pick['tier'], 'NOT_EVALUATED')
         self.assertEqual(pick['units'], 0)
         self.assertIsNone(pick['fairProbability'])
+        self.assertIsNone(pick['edge'])
         self.assertFalse(pick['recommendationsEnabled'])
         self.assertIn('https://example.com/note', pick['sources'])
         passed = build_pick(row, sharp(), {**research, 'marketCheck': {'pricedIn': True, 'detail': 'Already moved.'}},
                             {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,
                              'maxDailyUnits': 5, 'maxLeagueUnits': 3, 'maxBetUnits': 1.5})
-        self.assertEqual(passed['tier'], 'PASS')
+        self.assertEqual(passed['tier'], 'NOT_EVALUATED')
         self.assertEqual(passed['units'], 0)
 
     def test_research_refresh_skips_games_outside_the_window(self):

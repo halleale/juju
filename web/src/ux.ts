@@ -15,6 +15,7 @@ export function relativeAge(timestamp?: string | null, now = Date.now()): string
   return `${Math.floor(minutes / 1440)}d ago`;
 }
 export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info' | 'warning'; priority: number } {
+  if (game.scheduleOnly && !game.sample) return {label:'Scheduled',tone:'neutral',priority:0};
   if (game.sample) return { label: 'Sample', tone: 'neutral', priority: 0 };
   if (game.nextCheck && game.nextCheck.status !== 'resolved' && game.nextCheck.status !== 'closed') return { label: 'Follow-up pending', tone: 'warning', priority: 3 };
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };

@@ -1,0 +1,218 @@
+# Juju standalone rollout
+
+The repository is the source of truth. Juju's production processes are not
+coding agents. Both development tools may submit code changes through pull
+requests; neither owns the scheduler, credentials, database, or live research.
+
+## Runtime
+
+One Docker image, two process roles, one PostgreSQL database:
+- **web**: FastAPI serves the mobile-first React bundle, owner login, stored
+  schedules, and saved research. The web process has no provider credentials.
+  Refresh reloads stored data; it never initiates acquisition.
+- **worker**: headless background worker, no public port, one active cycle
+  protected by a PostgreSQL advisory lock; a separate shared cycle lock also
+  serializes saved-data research and prospective grading. It owns provider keys, scheduling
+  and import/settlement. Historical research remains append-only.
+- **database**: persistent, backed-up PostgreSQL. Production roles fail closed
+  if PostgreSQL is unavailable. SQLite is for local offline tests only.
+
+`compose.standalone.yml` is a portable two-process reference deployment,
+not a provisioned environment. Supply an existing or newly approved managed
+PostgreSQL connection with TLS verification, and put a TLS reverse proxy in
+front of the private loopback-bound web port. Do not expose the database or
+worker publicly. Session-pinned PostgreSQL connections are required; do not
+use a transaction pooler for the session advisory lock.
+
+Copy `.env.standalone.example` to a private mode-0600 file; use the hosting
+provider's secrets manager for every production credential. GitHub Actions
+secrets do not automatically appear in the host runtime. The web container
+receives owner authentication secrets but not provider keys. The worker
+receives provider keys but not owner password/session secret. Explicit
+`JUJU_AUTH_MODE=local` rejects Cursor identity, gateway, and development
+loopback bypass; legacy deployment adapters are retained only for compatibility.
+
+## Cutover gates
+
+1. Keep all old collectors and paid research disabled. Remove existing hosted
+   worker, scheduled cron, and user-triggered refresh paths before activation.
+2. Provision staging and production PostgreSQL, back up the old store, and
+   verify actual restores. Use `LEGACY_IMPORT.md` for the offline archival
+   import. The isolated PostgreSQL migration is verified in CI using synthetic fixtures;
+   test actual restore on hosted staging before permitting a production migration. Keep raw historical
+   odds out of the current market namespace until exact source/identity
+   normalization has been reviewed. Never commit the data, secrets, or DB.
+3. Verify `/health` for process liveness, `/ready` for configured DB
+   connectivity, and authenticated reads of all three leagues. Simulate
+   multiple workers, restart during a request, stale quote, and quota drift.
+   Verify logout/session handling and TLS on the actual host.
+4. Reconcile the provider billing-period usage against actual current receipts
+   and ensure every other consumer of the key is stopped. The shared
+   `provider_control` row is deliberately absent by default; setting keys
+   or `JUJU_LIVE_COLLECTION=1` alone cannot turn acquisition on. The worker
+   also requires a shared PostgreSQL lock and a durable pending request claim.
+   A failed or ambiguous request remains pending and blocks subsequent
+   acquisition until independently reconciled. Never reset usage counters
+   or a pending claim to get around this stop condition. Confirm the actual provider billing-cycle boundary; the operator control
+   period uses explicit authorized ISO timestamps `start/end` (end exclusive),
+   not a calendar month.
+5. Paid OpenAI research has a separate default-off activation flag and
+   lifetime micro-dollar ledger with a worst-case reservation per game.
+   Require independently verified prior accounted spend and prepaid remaining
+   balance, dated price proof, authorized expiry, and exact provider receipts.
+   No assumed opening balance or provider key expiry is embedded in source.
+   No retry or model fallback; ambiguous cost stops subsequent requests.
+   Validate this guard in staging before enabling it. Current historical
+   receipts and exact market data may be reviewed without paid research.
+6. Enable the one worker only after those checks pass, using the existing
+   included quota and a conservative daily cap. Observe a complete live
+   acquisition cycle, confirm provider debit and saved exact timestamped
+   rows, then verify the signed-in UI. Enable further capabilities separately.
+7. Retire legacy schedules and deploys only after successful reconciliation;
+   retain recoverable backups. Rollback is hold first, then restore the last
+   known good version and database.
+
+## What this branch verifies offline
+
+- Recovered source data can be migrated idempotently without a provider call.
+- Genuine fresh schedule-only fixtures can appear independently of quotes in
+  NFL, NBA and men's college basketball; upcoming dates are selectable.
+  Verified legacy proofs expire rather than masquerade as current. The
+  standalone worker stores actual provider event-list observations for
+  future schedule display; these do not establish complete official coverage.
+- Current native market quotes must match event, period, selection, exact
+  line, and capture time across a mirrored pair. DraftKings is the reference;
+  FanDuel is a check. Market no-vig values are not calibrated forecasts.
+- The UI never labels an unvalidated market comparison as a betting pick or
+  assigns it a stake; existing experimental model work is not auto-promoted.
+- The prospective cutoff registry and exact-offer grading run under the
+  shared cycle lock, retain explicit abstentions for existing saved decisions,
+  and do not activate a model. Schedule-only fixture alignment is still required
+  for full prospective denominator coverage.
+- CI includes a disposable local mobile Chromium smoke for authenticated
+  navigation, matchup tabs, schedule-only details, results and read-only refresh.
+  No real credentials, provider calls, or historical data are used there.
+
+## Remaining work
+
+Prove PostgreSQL concurrency, worker restart and hosted health in a real
+staging environment; complete native official schedule/source adapters and
+historical odds/result training mappings; connect real pregame evidence to
+sport-specific prospectively graded models; verify the cumulative AI budget
+guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.
+
+## Hosted private database and service startup
+
+Juju's web client uses its authenticated FastAPI, not the Supabase Data API.
+The standalone web and worker now require **the same explicitly selected,
+pre-existing private schema**, plus a direct or session-mode PostgreSQL TCP
+connection with `sslmode=verify-full`. Use the provider's CA certificate in
+`sslrootcert` (or its documented trusted root path); do not use
+`sslmode=require` or a transaction pooler. The standard transaction-pooler
+port 6543 and DSN search-path overrides are refused. Each actual connection
+sets and checks its private schema, rejects public/API role access, and avoids
+public-schema fallback. Juju enables RLS on its own application tables; it creates no
+client policies, since only the backend database owner should read them.
+Never add the schema to Supabase's exposed schemas. Confirm that the startup
+role owns the tables, and keep its password in the host secret manager.
+
+The existing Juju Staging project has an isolated `juju_staging_v1` schema.
+After selecting that target, initialize with the same Docker image for both
+services. The image's default command runs a redacted startup preflight and
+dispatches according to the explicit role; do not override the image command
+with an unguarded web/worker start.
+
+| Runtime configuration | Web | Worker |
+| --- | --- | --- |
+| `JUJU_RUNTIME_ROLE` | `web` | `worker` |
+| `DATABASE_URL` / `JUJU_DB_SCHEMA` | Same private database / `juju_staging_v1` | Same private database / `juju_staging_v1` |
+| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `local` / `1` | `local` / `1` |
+| `JUJU_LIVE_COLLECTION` / `JUJU_LIVE_AI_RESEARCH` | `0` / `0` | `0` / `0` |
+| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Set private values | Absent |
+| `ODDS_API_KEY` / `OPENAI_API_KEY` | Absent | Leave absent for initial staging |
+| `JUJU_SAMPLE_DATA` / `JUJU_HOSTED_WORKER` / `JUJU_TRUSTED_GATEWAY` / `RESEARCH_ALLOW_LOOPBACK_DEV` | All `0` | All `0` |
+| `JUJU_WORKER_INTERVAL` | Not needed | `300` |
+
+The hosted web service should route only its HTTPS frontend to the container's
+`PORT` (default 8000), use `/ready` for a database-aware health check, and set
+`RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
+domain or inbound port. Use the same code revision on both services. A
+staging schema cannot enable paid collection or paid AI research even if
+environment flags are set. Production uses a separately provisioned
+`juju_prod_*` schema and all the cutover gates above; no automatic table
+move, copy, or credential rotation is performed.
+
+First startup creates tables only after the target and grants are verified.
+The standalone image is intentionally built without local environment files,
+dependencies, generated builds, database files or test fixtures in its
+build context. Running the preflight never contacts a sports/AI provider;
+`/health` is liveness, while `/ready` confirms the database. After deploying
+to a real staging host also verify the actual TLS chain, worker receipts,
+auth and no-provider-call behavior with a restored archive. A healthy
+Supabase project alone does not establish that the Railway app is running.
+
+## Deployment reliability and staging recovery
+
+Release the same reviewed Git revision to both Railway services. Startup is the
+only place that creates/migrates application tables in standalone mode; /ready
+checks the exact schema version and all twelve owner-owned RLS tables without
+repairing them. Startup refuses unexpected table ownership, forced RLS and
+public/API grants. Existing staging tables are owned by the application role;
+the Supabase control-plane migration account may not have permission to
+alter them. Run the image's guarded owner-role startup (not a privileged
+password reset) and confirm the checks. Existing tables and source archive
+are retained. No API-role policies are needed for the private owner-only
+backend, and the archive staging table is left alone.
+
+Keep the owner-auth and paid-provider credentials split between services.
+Prospective least-privilege database login roles are a separate change: web
+must still write user/login/chat/watch settings; worker must write receipts,
+settlement, validation and notification deliveries. Do not switch either
+service to a non-owner login until an explicit per-operation grant/policy
+matrix and migration-role bootstrap have passed real PostgreSQL integration
+tests. Never use an admin/service-role key in the client.
+
+**Railway configuration (operator):** web: set deployment healthcheck to
+`/ready` and use restart-on-failure; worker: no public port, one replica and
+continuous mode. When collection is held, the worker runs saved-data replay
+on the configured interval rather than initiating paid acquisition. Check
+`/health/worker` separately from web readiness using an independent uptime
+monitor every 5 minutes. A missing, failed, future or stale receipt returns
+503; successful saved replay/explicit verified hold is healthy as a process,
+not evidence of live feed freshness. Default heartbeat deadline is 15 minutes
+(or three configured intervals if longer). Do not wire the worker probe to the
+web rollout healthcheck: disabling an unhealthy worker must not take web down.
+Point alerts to the owner's chosen verified destination; verify alert delivery
+and recovery. The independent read-only command is:
+
+```sh
+python -m backend.check_operations --inventory
+```
+
+It returns 0 on a recent healthy cycle, 2 on an unhealthy worker, 1 for database
+or schema failure. The authenticated ops view also reports budget ledgers,
+missing pregame quotes and injury receipts, and missed registrations for
+observed fixtures. Local credit reservations are not provider invoices.
+Missing ledgers and unconnected Railway/Supabase billing remain unknown,
+not zero. Review platform spend caps and invoices separately before activation.
+
+The PostgreSQL connection path now bounds connections per process (eight),
+connection setup, queries and lock acquisition, and adds indexes for
+provider-wide receipt ordering and provider usage. No transaction-mode pooler
+or connection pool replaces session-pinned advisory locks. Benchmark actual
+latency and connection pressure before configuring a reusable session pool.
+
+**Backup policy:** verify the Supabase project's actual backup/PITR availability;
+set a daily backup and retention target (initial proposal: 7 daily copies and a
+weekly restore exercise) in a private backup destination with encryption and
+restricted access. For a manual backup use the verified session/direct DSN
+from the secret manager; never put it in command arguments or logs. Run
+`pg_dump --format=custom --schema=juju_staging_v1 --file=PRIVATE_FILE` with
+libpq connection environment variables, then restore with `pg_restore
+--exit-on-error --no-owner --no-acl --dbname=ISOLATED_RESTORE_DB PRIVATE_FILE`
+into an approved, isolated staging restore database. Check the owner-role
+preflight, exact counts and representative source digests, zero new paid
+claims, RLS, login and saved reads. CI now tests a disposable database's
+private-schema backup and restore, not a managed-host recovery. Never restore
+over the live database. Do not publish a backup, database URL or archive.
+Verify costs, storage, retention and actual recovery with the hosting agent.
