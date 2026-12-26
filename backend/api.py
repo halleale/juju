@@ -6,12 +6,15 @@ from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password, local_auth_mode
+from backend import email_auth
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -43,12 +46,25 @@ async def lifespan(_app):
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
 PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/health/worker', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
-                ('/api/cron/cycle', 'GET')}
+                ('/api/cron/cycle', 'GET'), ('/api/auth/email/request', 'POST'),
+                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST')}
 
 
 class LoginBody(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)
+
+
+class EmailBody(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class EmailCodeBody(EmailBody):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class EmailLinkBody(BaseModel):
+    accessToken: str = Field(min_length=10, max_length=8192)
 
 
 class AskBody(BaseModel):
@@ -159,6 +175,13 @@ def _ensure_owner(db):
     return username
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith('/api/auth/'):
+        return JSONResponse({'detail': 'Invalid sign-in request.'}, 422, headers={'Cache-Control':'no-store'})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(RuntimeError)
 async def runtime_error(_request: Request, exc: RuntimeError):
     if str(exc) == 'Research store is unavailable.':
@@ -208,8 +231,10 @@ def auth_status(request: Request):
     mode, subject = identify(request)
     identity = getattr(request.state, 'cursor_identity', None) or {}
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
-    return {'loginEnabled': password_login and not hosted,
-            'loopbackDev': os.getenv('JUJU_AUTH_MODE') != 'local' and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
+    return {'loginEnabled': password_login and not hosted and not email_auth.mode(),
+            'emailLoginEnabled': bool(email_auth.mode() and email_auth.configuration()),
+            'emailLoginRequired': email_auth.mode(),
+            'loopbackDev': not local_auth_mode() and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
             'gatewayEnabled': gateway_enabled(),
             'hostedSignIn': hosted,
             'viewerName': subject if mode == 'user' else identity.get('name') if identity.get('verified') else None,
@@ -219,7 +244,7 @@ def auth_status(request: Request):
 @app.post('/api/auth/login')
 def login(body: LoginBody):
     from .cursor_identity import published_app
-    if published_app():
+    if published_app() or email_auth.mode():
         return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
     db = store()
     username = _ensure_owner(db)
@@ -232,6 +257,59 @@ def login(body: LoginBody):
     secure_cookie = os.getenv('JUJU_COOKIE_SECURE') == '1' or published_app()
     response.set_cookie(COOKIE, token, httponly=True, samesite='lax', secure=secure_cookie)
     response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _email_auth_config():
+    return email_auth.configuration() if email_auth.mode() else None
+
+
+@app.post('/api/auth/email/request')
+def email_request(body: EmailBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    # Never send to anyone except the pre-provisioned owner. Return the same
+    # answer for non-owner addresses to avoid revealing which account exists.
+    if body.email.strip().lower() != config[2]:
+        return {'ok': True}
+    if not email_auth.send_code(body.email, config):
+        return JSONResponse({'detail': 'Could not send a code. Please wait and try again.'}, 429)
+    return {'ok': True}
+
+
+@app.post('/api/auth/email/verify')
+def email_verify(body: EmailCodeBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    if not email_auth.verify_code(body.email, body.code, config):
+        return JSONResponse({'detail': 'Invalid or expired sign-in code.'}, 401)
+    return _email_session(config)
+
+
+@app.post('/api/auth/email/link')
+def email_link(body: EmailLinkBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    if not email_auth.verify_link(body.accessToken, config):
+        return JSONResponse({'detail': 'Invalid or expired sign-in link.'}, 401)
+    return _email_session(config)
+
+
+def _email_session(config):
+    token = issue_token(config[3], hours=12, method='supabase_otp')
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex')})
+    response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
+    return response
+
+
+@app.post('/api/auth/logout')
+def logout():
+    response = JSONResponse({'ok': True})
+    response.delete_cookie(COOKIE, secure=email_auth.mode() or os.getenv('JUJU_COOKIE_SECURE') == '1',
+                           httponly=True, samesite='lax')
     return response
 
 
@@ -326,14 +404,28 @@ def game_analysis(event: str, league: Literal['nfl', 'nba', 'ncaab'] = 'nfl',
     return {'league': league, 'market':market, 'eventId':event, 'recommendationsEnabled':False, **result}
 
 
+def read_saved_view(callback):
+    # Hosted database is provisioned by startup; do not rerun DDL for a view.
+    from .sample_data import sample_data_enabled
+    from .store import open_store
+    if sample_data_enabled():
+        return callback(store())
+    try:
+        db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') == 'web' and os.getenv('DATABASE_URL') else store()
+        with db.read_scope():
+            return callback(db)
+    except Exception as exc:
+        raise RuntimeError('Research store is unavailable.') from exc
+
+
 @app.get('/api/slate')
 def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
-    return research_slate(store(), league)
+    return read_saved_view(lambda db: research_slate(db, league))
 
 
 @app.get('/api/games/{league}/{event_id}')
 def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
-    row = research_game(store(), league, event_id)
+    row = read_saved_view(lambda db: research_game(db, league, event_id))
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
     return row
@@ -437,7 +529,7 @@ def api_ops():
 
 @app.get('/api/feed')
 def api_feed():
-    return feed_payload(store())
+    return read_saved_view(feed_payload)
 
 
 @app.get('/api/learning')
