@@ -126,9 +126,9 @@ with an unguarded web/worker start.
 | --- | --- | --- |
 | `JUJU_RUNTIME_ROLE` | `web` | `worker` |
 | `DATABASE_URL` / `JUJU_DB_SCHEMA` | Same private database / `juju_staging_v1` | Same private database / `juju_staging_v1` |
-| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `local` / `1` | `local` / `1` |
+| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `supabase_otp` / `1` (or local for isolated testing) | `local` / `1` |
 | `JUJU_LIVE_COLLECTION` / `JUJU_LIVE_AI_RESEARCH` | `0` / `0` | `0` / `0` |
-| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Set private values | Absent |
+| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Password only for local mode; session secret required | Absent |
 | `ODDS_API_KEY` / `OPENAI_API_KEY` | Absent | Leave absent for initial staging |
 | `JUJU_SAMPLE_DATA` / `JUJU_HOSTED_WORKER` / `JUJU_TRUSTED_GATEWAY` / `RESEARCH_ALLOW_LOOPBACK_DEV` | All `0` | All `0` |
 | `JUJU_WORKER_INTERVAL` | Not needed | `300` |
@@ -216,3 +216,25 @@ claims, RLS, login and saved reads. CI now tests a disposable database's
 private-schema backup and restore, not a managed-host recovery. Never restore
 over the live database. Do not publish a backup, database URL or archive.
 Verify costs, storage, retention and actual recovery with the hosting agent.
+
+### Owner-only hosted email sign-in
+
+For an owner-only staging site, enable email sign-in in Supabase Auth, create
+one confirmed user, disable public signups and anonymous sign-ins, and set
+the site's exact HTTPS origin as the Auth Site URL. Keep the default
+magic-link email (the free SMTP service limits recipients and frequency).
+For public production, configure supported SMTP and review session revocation
+and rate limits before adding other users.
+
+Set `JUJU_AUTH_MODE=supabase_otp`, `JUJU_SUPABASE_URL`,
+`JUJU_SUPABASE_PUBLISHABLE_KEY`, `JUJU_SUPABASE_OWNER_EMAIL`, and
+`JUJU_SUPABASE_OWNER_ID` on the **web** service only. Use a publishable key,
+never a service role or secret. Keep `JUJU_AUTH_SECRET` independently generated
+and server-side. The UUID and email must both match the authenticated Auth
+record. In this mode old password sessions and other bearer/gateway/loopback
+identities cannot authorize data access. The UI clears link fragments and
+exchanges Supabase's short-lived authenticated access token for a secure,
+HttpOnly Juju session cookie; no provider token is stored by the UI.
+Opening Juju does not trigger odds or AI calls. Sign-in email delivery is a
+separate authenticated flow. Test the actual hosted link from an owner device
+before promoting the staging deployment.
