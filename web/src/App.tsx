@@ -349,7 +349,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
       <h1>{game.away} <span className="at">at</span> {game.home}</h1>
       <VerdictBadge game={game}/>
-      <p>{game.scheduleSource ? 'Fixture listed by the market data provider.' : 'Schedule verified.'} Current odds and analysis are not available yet.</p>
+      <p>{game.scheduleSource ? `Fixture listed by ${game.scheduleSource}.` : 'Schedule verified.'} Current odds and analysis are not available yet.</p>
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
     </section>
