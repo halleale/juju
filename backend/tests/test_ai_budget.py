@@ -144,6 +144,31 @@ class BudgetTests(TestCase):
         with self.assertRaises(ResearchHeld):
             self.run_fake(eid='other')
 
+    def test_rejected_tool_receipt_retained_without_releasing_budget(self):
+        self.provision()
+        bad = receipt()
+        bad['output'] = [{'type': 'message'}]
+        with self.assertRaisesRegex(ResearchHeld, 'research_unverified_tool_count'):
+            self.run_fake(transport=lambda *_: bad)
+        with self.db.connect() as db:
+            row = db.execute('SELECT state,accounted_micros,receipt_sha,receipt_body,completed_at FROM ai_research_claims').fetchone()
+        self.assertEqual(row[:2], ('pending', RESERVATION))
+        self.assertEqual(len(row[2]), 64)
+        self.assertEqual(json.loads(row[3]), bad)
+        self.assertIsNone(row[4])
+        with self.assertRaisesRegex(ResearchHeld, 'research_pending_reconciliation'):
+            self.run_fake(eid='other')
+        self.assertEqual(self.calls, [])
+
+    def test_live_refresh_prioritizes_eligible_games_and_labels_holds(self):
+        from backend.web_research import refresh_slate_research
+        far = [{**game(f'far-{i}'), 'kickoff': (NOW+timedelta(hours=8)).isoformat(), 'materialMove': True} for i in range(6)]
+        eligible = game('eligible')
+        with patch('backend.web_research.research_configured', return_value=True), patch('backend.web_research.llm_api_key', return_value='fixture'), patch('backend.ai_budget.execute', side_effect=ResearchHeld('fixture_hold')) as execute_mock:
+            results = refresh_slate_research(self.db, far+[eligible], NOW)
+        self.assertEqual(execute_mock.call_count, 1)
+        self.assertEqual([(r['league'],r['eventId'],r['reason']) for r in results], [('nba','eligible','fixture_hold')])
+
     def test_concurrent_workers_cannot_double_claim_shared_game(self):
         self.provision()
         def attempt(_):

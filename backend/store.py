@@ -446,10 +446,8 @@ def open_store(path=None, *, initialize=True):
         schema = os.getenv('JUJU_DB_SCHEMA', '').strip()
         if not schema:
             raise ValueError('Standalone production requires an explicit private JUJU_DB_SCHEMA.')
-        if schema.startswith('juju_staging_') and any(
-            os.getenv(flag, '0') != '0' for flag in ('JUJU_LIVE_COLLECTION', 'JUJU_LIVE_AI_RESEARCH')
-        ):
-            raise ValueError('Staging must remain in saved-data mode.')
+        from .runtime_policy import validate_acquisition_policy
+        validate_acquisition_policy(os.getenv('JUJU_RUNTIME_ROLE'), schema)
         return Store(url=url, private_schema=schema, **options)
     if url and is_postgres_url(url) and path is None:
         return Store(url=url, **options)

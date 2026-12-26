@@ -137,8 +137,9 @@ The hosted web service should route only its HTTPS frontend to the container's
 `PORT` (default 8000), use `/ready` for a database-aware health check, and set
 `RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
 domain or inbound port. Use the same code revision on both services. A
-staging schema cannot enable paid collection or paid AI research even if
-environment flags are set. Production uses a separately provisioned
+staging schema defaults to held collection and never enables paid AI research.
+The explicitly authorized existing odds-only cron pilot described below is the only
+exception; it retains its existing cadence and credit ceilings. Production uses a separately provisioned
 `juju_prod_*` schema and all the cutover gates above; no automatic table
 move, copy, or credential rotation is performed.
 
@@ -174,7 +175,7 @@ tests. Never use an admin/service-role key in the client.
 
 **Railway configuration (operator):** web: set deployment healthcheck to
 `/ready` and use restart-on-failure; worker: no public port, one replica and
-continuous mode. When collection is held, the worker runs saved-data replay
+continuous mode by default, or the explicitly configured external cron mode below. When collection is held, the worker runs saved-data replay
 on the configured interval rather than initiating paid acquisition. Check
 `/health/worker` separately from web readiness using an independent uptime
 monitor every 5 minutes. A missing, failed, future or stale receipt returns
@@ -313,3 +314,46 @@ real login/slate on a phone, check actual provider invoices and quotas, and
 verify backups independently. Existing provider claims are retained and
 only new claims at or after the cutoff block the rollout, while pending
 claims from any period block acceptance.
+
+### Existing bounded odds-only cron pilot
+
+The current Railway staging worker is externally scheduled every 30 minutes,
+not a continuous five-minute collector. Preserve its schedule and existing
+credit ceiling rather than starting a second collector. The owner explicitly
+approved preserving this live odds pilot; default staging remains held.
+
+Worker environment (retain existing private DATABASE_URL and Odds API secret):
+
+```sh
+JUJU_RUNTIME_ROLE=worker
+JUJU_DB_SCHEMA=juju_staging_v1
+JUJU_WORKER_EXECUTION=cron
+JUJU_WORKER_INTERVAL=1800
+JUJU_STAGING_ODDS_PILOT=1
+JUJU_LIVE_COLLECTION=1
+JUJU_LIVE_AI_RESEARCH=0
+ODDS_DAILY_CREDIT_LIMIT=240
+ODDS_MONTHLY_CREDIT_LIMIT=19000
+```
+
+Keep the existing Railway cron schedule `*/30 * * * *` and one replica.
+The image's guarded entry point runs one cycle; the older Railway custom
+start command may still run `backend.worker --collect --once` because the
+worker validates the explicit role/mode and private schema before opening it.
+Web never receives provider credentials and never enables the pilot. If required
+by the existing database URL, retain the verified TLS CA bootstrap before either
+entry point. The web startup script now runs the owner migration even when
+directly invoked by that custom command. All migrations are additive; verify
+actual owner access and RLS after startup, not just CI.
+
+To verify this specific existing pilot (not the held staging mode), run the
+same read-only release verifier with `--odds-pilot`. Wait for two ordinary
+scheduled runs; do not trigger extra paid runs just to pass the test. The
+check requires matching revisions and two successful validated cron receipts
+with the bounded credits, no new AI claims and no pending odds claims.
+An already-pending AI claim remains held and visible; this does not certify AI
+research, release its reservation, or authorize more spending. The provider
+quota reconciliation and worker locks still apply to every real request.
+The operator must separately verify the Railway schedule and actual external
+provider usage. Do not enable a second worker, change the billing ceilings or
+enable paid AI on this staging schema.

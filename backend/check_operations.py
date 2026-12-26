@@ -19,6 +19,7 @@ def main(argv=None):
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
+    parser.add_argument('--odds-pilot', action='store_true', help='Verify the explicitly approved existing odds-only cron pilot instead of held staging')
     parser.add_argument('--since', help='Timezone-aware cutoff taken before starting the rollout')
     args = parser.parse_args(argv)
     now = utcnow()
@@ -26,13 +27,13 @@ def main(argv=None):
     if args.release:
         if args.db or not valid_revision(args.release) or not since or since >= now:
             parser.error('--release requires a full lowercase commit SHA, past timezone-aware --since, and hosted PostgreSQL')
-    elif args.since is not None:
-        parser.error('--since requires --release')
+    elif args.since is not None or args.odds_pilot:
+        parser.error('--since and --odds-pilot require --release')
     try:
         db = open_store(args.db, initialize=False)
         with db.read_scope():
             if args.release:
-                result = verify_staging_release(db, args.release, since, now)
+                result = verify_staging_release(db, args.release, since, now, odds_pilot=args.odds_pilot)
                 healthy = result['passed']
             else:
                 db.check_ready()

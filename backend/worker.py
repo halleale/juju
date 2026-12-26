@@ -17,14 +17,16 @@ from .odds_config import daily_credit_limit, monthly_credit_limit
 from .store import BudgetExceeded, ResearchBusy, open_store, utcnow
 from .release_verification import record_worker_receipt
 from .operational_status import recurring_interval
+from .runtime_policy import worker_execution
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
-def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True, interval_seconds=0):
+def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True, interval_seconds=0, execution_mode=None):
     from .providers import request
     from .collection_control import worker_cycle
     started = client.clock()
+    execution_mode = execution_mode or ('continuous' if recurring_interval(interval_seconds) else 'manual')
     try:
         # Always serialize prospective registration, research and saved-data writes.
         # Live transport additionally needs the dedicated provider/migration lock.
@@ -33,17 +35,17 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
                 if collect and client.transport is request:
                     try:
                         with worker_cycle(client.store):
-                            return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds)
+                            return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds, execution_mode)
                     except BudgetExceeded as exc:
                         # A provider hold must not stop the free, saved-data cohort ledger.
                         receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
-                                   'startedAt':started.isoformat(), 'intervalHintSeconds':interval_seconds,
+                                   'startedAt':started.isoformat(), 'intervalHintSeconds':interval_seconds, 'executionMode':execution_mode,
                                    'recommendationsEnabled': False, 'alerts': []}
                         _record_validation(client, receipt)
                         receipt['finishedAt'] = client.clock().isoformat()
                         _alert(client.store,receipt,client.clock())
                         return record_worker_receipt(client.store, receipt, client.clock())
-                return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds)
+                return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds, execution_mode)
             except (ResearchBusy, BudgetExceeded):
                 raise
             except Exception:
@@ -56,7 +58,7 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
                         'status': 'failed', 'mode': 'live' if collect else 'saved_replay',
                         'startedAt': started.isoformat(), 'finishedAt': now.isoformat(),
                         'validationStatus': 'failed', 'recommendationsEnabled': False,
-                        'intervalHintSeconds': interval_seconds,
+                        'intervalHintSeconds': interval_seconds, 'executionMode': execution_mode,
                         'alerts': [{'kind': 'worker_failure', 'detail': 'Unexpected cycle failure; check worker logs.'}],
                     }, now)
                 except Exception:
@@ -71,11 +73,11 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
                 'recommendationsEnabled': False}
 
 
-def _cycle(client, collect, college_official_notes, research, include_context, interval_seconds):
+def _cycle(client, collect, college_official_notes, research, include_context, interval_seconds, execution_mode):
     started = client.clock()
     receipt = {
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
-        'intervalHintSeconds': interval_seconds,
+        'intervalHintSeconds': interval_seconds, 'executionMode': execution_mode,
         'budget': {
             'dailyLimit': daily_credit_limit(),
             'monthlyLimit': monthly_credit_limit(),
@@ -234,12 +236,19 @@ def main(argv=None):
                         help='Seconds between cycles. 0 runs once.')
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args(argv)
-    interval = 0 if args.once else max(0, args.interval)
+    execution = worker_execution() if role == 'worker' else 'manual' if args.once or args.interval <= 0 else 'continuous'
+    cadence = max(0, args.interval) if execution != 'manual' else 0
+    interval = cadence if execution == 'continuous' else 0
     if role == 'web':
         parser.error('The standalone web service cannot run the worker.')
     if role == 'worker':
-        if not recurring_interval(interval):
-            parser.error('The standalone worker must run continuously at a 30–3600 second interval.')
+        if execution == 'continuous' and (args.once or not recurring_interval(cadence)):
+            parser.error('The continuous worker must run at a 30–3600 second interval.')
+        if execution == 'cron' and (not args.once or not 300 <= cadence <= 3600
+                                    or cadence != int(os.getenv('JUJU_WORKER_INTERVAL','300'))):
+            parser.error('The externally scheduled worker requires --once and its explicitly configured cadence.')
+        if execution not in ('continuous', 'cron'):
+            parser.error('Invalid standalone worker execution mode.')
         from .runtime_preflight import validate_environment
         try:
             validate_environment()
@@ -251,13 +260,16 @@ def main(argv=None):
     while True:
         try:
             receipt = cycle(client, collect=args.collect, college_official_notes=args.college_official_notes,
-                            interval_seconds=interval)
+                            interval_seconds=cadence, execution_mode=execution)
             print(json.dumps(receipt, allow_nan=False))
         except Exception as exc:
             # Do not emit connection strings, keys or raw provider responses.
             print(json.dumps({"status":"failed","category":type(exc).__name__}),flush=True)
             if interval <= 0:
                 raise SystemExit(1)
+        if execution == 'cron' and receipt.get('status') not in ('ok','held'):
+            # A one-shot cron run must tell the scheduler when it failed.
+            raise SystemExit(1)
         if interval <= 0:
             break
         time.sleep(interval)

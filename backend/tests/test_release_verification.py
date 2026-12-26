@@ -123,3 +123,21 @@ class ReleaseGateTests(TestCase):
              redirect_stdout(output):
             self.assertEqual(main(['--probe']), 1)
         self.assertNotIn('internal value', output.getvalue())
+
+    def test_odds_pilot_requires_two_scheduled_cycles_and_no_new_ai(self):
+        since = NOW - timedelta(hours=1)
+        row = dict(status='ok',mode='live',intervalHintSeconds=1800,validationStatus='ok',
+                   executionMode='cron',releaseSha=SHA,liveCollection=True,liveAIResearch=False,
+                   stagingOddsPilot=True,budget={'dailyLimit':240,'monthlyLimit':19000})
+        for offset in (31,1):
+            started = NOW-timedelta(minutes=offset)
+            finished = started+timedelta(seconds=5)
+            self.db.save('scheduler-receipt','worker',dict(row,startedAt=started.isoformat(),
+                         finishedAt=finished.isoformat()),finished)
+        with patch.dict(os.environ,self.environment,clear=True), \
+                patch('backend.release_verification.validate_environment',return_value='web'), \
+                patch('backend.release_verification._paid_activity',return_value={**NO_ACTIVITY,'oddsClaimsSince':2,'pendingAIClaims':1}) as activity:
+            self.assertTrue(verify_staging_release(self.hosted,SHA,since,NOW,odds_pilot=True)['passed'])
+            self.assertFalse(verify_staging_release(self.hosted,SHA,since,NOW)['passed'])
+            activity.return_value = {**NO_ACTIVITY,'aiClaimsSince':1}
+            self.assertFalse(verify_staging_release(self.hosted,SHA,since,NOW,odds_pilot=True)['passed'])

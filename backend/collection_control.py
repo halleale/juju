@@ -20,7 +20,16 @@ def runtime_role():
 
 
 def live_worker():
-    return runtime_role() == 'worker' and os.getenv('JUJU_LIVE_COLLECTION', '0') == '1'
+    if runtime_role() != 'worker' or os.getenv('JUJU_LIVE_COLLECTION', '0') != '1':
+        return False
+    schema = os.getenv('JUJU_DB_SCHEMA', '')
+    if schema:
+        from .runtime_policy import validate_acquisition_policy
+        try:
+            validate_acquisition_policy(runtime_role(), schema)
+        except ValueError:
+            return False
+    return True
 
 
 @contextmanager

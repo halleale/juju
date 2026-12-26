@@ -46,3 +46,18 @@ class WorkerCadenceTests(TestCase):
             main(['--once'])
             self.assertEqual(cycle.call_args.kwargs['interval_seconds'],0)
             sleep.assert_not_called()
+
+    def test_explicit_cron_reports_actual_schedule_and_exits(self):
+        env = {'JUJU_RUNTIME_ROLE':'worker','JUJU_WORKER_EXECUTION':'cron','JUJU_WORKER_INTERVAL':'1800'}
+        with patch.dict(os.environ,env,clear=True), patch('backend.runtime_preflight.validate_environment'), \
+                patch('backend.worker.open_store'),patch('backend.worker.Providers'), \
+                patch('backend.worker.cycle',return_value={'status':'ok'}) as cycle, \
+                patch('backend.worker.time.sleep') as sleep, redirect_stdout(StringIO()):
+            main(['--once'])
+            self.assertEqual(cycle.call_args.kwargs['interval_seconds'],1800)
+            self.assertEqual(cycle.call_args.kwargs['execution_mode'],'cron')
+            sleep.assert_not_called()
+        with patch.dict(os.environ,env,clear=True), patch('backend.worker.open_store') as factory, redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit):
+                main([])
+            factory.assert_not_called()
