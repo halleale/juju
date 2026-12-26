@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import timedelta
 from math import isfinite, log
+import json
 
 from .providers import timestamp
 from .shadow_cycle import WINDOW, _basketball, _nfl
@@ -111,56 +112,130 @@ def grade_due(db, now):
                 break
 
 
-def report(db, league, now, days=28):
+def _final_receipts(db, league, ids):
+    """Load referenced receipts by ID (not latest), in bounded DB batches."""
+    ids = sorted({i for i in ids if type(i) is int and i > 0})
+    results = {}
+    if not ids:
+        return results
+    with db.connect() as conn:
+        for offset in range(0,len(ids),300):
+            chunk = ids[offset:offset+300]
+            statement = ('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? '
+                         'AND id IN (' + ','.join('?' for _ in chunk) + ')')
+            for key, at, body in conn.execute(db._sql(statement), ('odds-finals',league,*chunk)).fetchall():
+                data = json.loads(body)
+                if data.get('sample'):
+                    continue
+                rows = {}
+                counts = Counter()
+                for row in data.get('results') or []:
+                    if isinstance(row,dict) and isinstance(row.get('eventId'),str):
+                        counts[row['eventId']] += 1
+                        rows[row['eventId']] = row
+                results[key] = (timestamp(at), {k:v for k,v in rows.items() if counts[k] == 1})
+    return results
+
+
+def report(db, league, now, days=28, *, pilot_effect=None):
     """Coverage and paired scores on prospective games, including abstentions."""
-    rows = {}
-    for item in reversed(db.recent(f'agent-validation-{league}', limit=10000)):
+    from .fixture_coverage import conflicting, identity
+    registrations = db.recent(f'agent-validation-{league}', limit=10000)
+    candidates = []
+    for item in reversed(registrations):
         row = item['data']
         tip, registered = timestamp(row.get('kickoff')), timestamp(item['ingestedAt'])
-        if (row.get('protocol') == PROTOCOL and tip and registered and
-                now - timedelta(days=days) <= tip <= now and registered < tip and
-                timestamp(row.get('registeredAt')) == registered):
-            rows.setdefault(row['eventId'], item)
-    from .fixture_coverage import conflicting
-    conflicting_identities = conflicting([item['data'] for item in rows.values()])
-    from .fixture_coverage import identity
-    ambiguous_registrations = sum(identity(item['data']) in conflicting_identities for item in rows.values())
-    rows = {event: item for event, item in rows.items() if identity(item['data']) not in conflicting_identities}
-    grades = {}
-    for item in reversed(db.recent(f'agent-validation-grade-{league}', limit=10000)):
+        if (row.get('protocol') == PROTOCOL and row.get('league') == league and not row.get('sample')
+                and isinstance(row.get('eventId'), str) and row['eventId'] and identity(row)
+                and tip and registered and now - timedelta(days=days) <= tip <= now
+                and registered < tip and timestamp(row.get('registeredAt')) == registered):
+            candidates.append(item)
+    conflicting_identities = conflicting([item['data'] for item in candidates])
+    counts = Counter(item['data']['eventId'] for item in candidates)
+    ambiguous_registrations = sum(counts[item['data']['eventId']] != 1 or identity(item['data']) in conflicting_identities
+                                  for item in candidates)
+    rows = {item['data']['eventId']: item for item in candidates
+            if counts[item['data']['eventId']] == 1 and identity(item['data']) not in conflicting_identities}
+    grades, grade_counts = {}, Counter()
+    grade_receipts = db.recent(f'agent-validation-grade-{league}', limit=10000)
+    for item in reversed(grade_receipts):
         row = item['data']
         registered = rows.get(row.get('eventId'))
         at = timestamp(item['ingestedAt'])
         if (registered and row.get('protocol') == PROTOCOL
                 and row.get('registrationId') == registered['snapshotId']
-                and at and timestamp(registered['data']['kickoff']) < at <= now):
-            grades.setdefault(row['eventId'], row['offer'])
+                and at and timestamp(registered['data']['kickoff']) < at <= now
+                and isinstance(row.get('offer'), dict)):
+            grade_counts[row['eventId']] += 1
+            grades.setdefault(row['eventId'], (row['offer'], at, row.get('finalSnapshotId')))
+    grades = {event: grade for event, grade in grades.items() if grade_counts[event] == 1}
+    final_receipts = _final_receipts(db,league,(g[2] for g in grades.values()))
     abstentions = Counter()
     rows_by_version = {}
     push_by_version = {}
-    forecasted = pending = pushes = 0
+    forecasted = pending = pushes = invalid_grades = 0
+    experiment_pairs = []
+    experiment_frozen = 0
+    from .model_experiments import verified_comparison
     for event, item in rows.items():
         row = item['data']
         if row.get('status') not in EVALUATED:
             abstentions[row.get('reason') or 'unknown'] += 1
             continue
         forecasted += 1
-        offer = grades.get(event)
-        if not offer:
+        frozen_at = timestamp(item['ingestedAt'])
+        if verified_comparison(row, frozen_at) and WINDOW[0] <= timestamp(row['kickoff'])-frozen_at <= WINDOW[1]:
+            experiment_frozen += 1
+        grade = grades.get(event)
+        if not grade:
             pending += 1
             continue
+        offer, graded_at, final_id = grade
         evaluated = (row.get('evaluation') or {}).get('evaluatedOffer') or {}
         p, baseline = [evaluated.get(key) for key in ('modelCoverGivenNoPush', 'marketCoverGivenNoPush')]
-        if (offer.get('settlement') not in {'cover', 'loss', 'push'}
+        # Verify the recorded offer, actual cutoff, identity and outcome arithmetic.
+        from .agent_cycle import event_identity, settle
+        frozen = timestamp(item['ingestedAt'])
+        tip, captured = timestamp(row['kickoff']), timestamp(offer.get('capturedAt'))
+        matches = [q for q in row.get('offers', []) if all(q.get(k) == offer.get(k) for k in OFFER_KEYS)
+                   and event_identity(q) == event_identity(row)]
+        updated = timestamp(offer.get('resultUpdatedAt'))
+        valid_scores = all(type(offer.get(k)) is int and 0 <= offer[k] <= 250 for k in ('homeScore','awayScore'))
+        receipt_at, finals = final_receipts.get(final_id,(None,{})) if type(final_id) is int else (None,{})
+        source = finals.get(event,{})
+        source_matches = (
+            receipt_at and updated and updated <= receipt_at <= graded_at
+            and event_identity(source) == event_identity(row)
+            and source.get('league',league) == league
+            and source.get('providerUpdatedAt') == offer.get('resultUpdatedAt')
+            and all(source.get(k) == offer.get(k) for k in ('homeScore','awayScore'))
+        )
+        if (not (frozen and tip and captured and WINDOW[0] <= tip-frozen <= tip-captured <= WINDOW[1]
+                 and captured <= frozen < tip and updated and tip < updated <= graded_at)
+                or not source_matches or len(matches) != 1 or event_identity(offer) != event_identity(row) or not valid_scores
+                or type(offer.get('line')) not in (float,int) or not isfinite(offer['line'])
+                or offer['line'] % .5 or type(offer.get('odds')) is not int):
+            pending += 1
+            invalid_grades += 1
+            continue
+        final = {**{k: offer[k] for k in ('eventId','home','away','kickoff','homeScore','awayScore')},
+                 'providerUpdatedAt': offer['resultUpdatedAt']}
+        derived = settle(matches, final)
+        if (len(derived) != 1 or derived[0]['settlement'] != offer.get('settlement')
+                or offer.get('settlement') not in {'cover', 'loss', 'push'}
                 or not all(evaluated.get(k) is not None and offer.get(k) == evaluated[k] for k in OFFER_KEYS)
                 or not all(type(v) in (float, int) and isfinite(v) and 0 <= v <= 1 for v in (p, baseline))):
             pending += 1
+            invalid_grades += 1
             continue
         version = row.get('modelVersion') or 'unknown'
+        fingerprint = row.get('modelFingerprint')
+        model_key = (version, fingerprint if isinstance(fingerprint,str) and len(fingerprint) == 64 else '')
+        experiment_pairs.append((row, frozen, offer))
         push_p = (row.get('evaluation') or {}).get('modelPush')
         if type(push_p) in (float, int) and isfinite(push_p) and 0 <= push_p <= 1:
             actual_push = int(offer['settlement'] == 'push')
-            push_by_version.setdefault(version, []).append((push_p, actual_push))
+            push_by_version.setdefault(model_key, []).append((push_p, actual_push))
         if offer['settlement'] == 'push':
             pushes += 1
             continue
@@ -168,23 +243,34 @@ def report(db, league, now, days=28):
         def loss(prob):
             prob = min(1 - 1e-12, max(1e-12, prob))
             return -log(prob if y else 1-prob)
-        rows_by_version.setdefault(version, []).append({
+        rows_by_version.setdefault(model_key, []).append({
             'tip': timestamp(row['kickoff']), 'probability': p, 'outcome': y,
             'brier': (p-y)**2, 'marketBrier': (baseline-y)**2,
             'logLoss': loss(p), 'marketLogLoss': loss(baseline),
         })
     from .validation_metrics import score_summary
     metrics = []
-    for version, terms in sorted(rows_by_version.items()):
-        metrics.append(dict(modelVersion=version, **score_summary(terms)))
-    push_metrics = [dict(modelVersion=version, samples=len(terms),
+    for (version, fingerprint), terms in sorted(rows_by_version.items()):
+        metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
+    push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),
                          expectedRate=sum(p for p, _ in terms)/len(terms),
                          observedRate=sum(y for _, y in terms)/len(terms),
                          brier=sum((p-y)**2 for p, y in terms)/len(terms))
-                    for version, terms in sorted(push_by_version.items())]
+                    for (version, fingerprint), terms in sorted(push_by_version.items())]
+    from .model_experiments import summarize
+    experiments = summarize(experiment_pairs)
+    if pilot_effect is not None:
+        from .validation_metrics import pilot_size
+        planning = [dict(modelVersion=version, modelFingerprint=fingerprint or None, **pilot_size(terms, pilot_effect))
+                    for (version, fingerprint), terms in sorted(rows_by_version.items()) if fingerprint]
+    else:
+        planning = None
     from .fixture_coverage import report as coverage_report
     return dict(protocol=PROTOCOL, registeredGames=len(rows), forecastedGames=forecasted,
                 abstainedGames=sum(abstentions.values()), pendingGrades=pending, pushes=pushes,
                 abstentionReasons=dict(abstentions), models=metrics, pushDiagnostics=push_metrics,
                 fixtureCoverage=coverage_report(db, league, now, days), ambiguousRegistrations=ambiguous_registrations,
+                invalidGrades=invalid_grades, duplicateGrades=sum(n for n in grade_counts.values() if n > 1),
+                validationHistoryLimited=max(len(registrations),len(grade_receipts)) == 10000,
+                experiments=experiments, experimentFrozenGames=experiment_frozen, pilotSizing=planning,
                 validationStatus='collecting', recommendationsEnabled=False)

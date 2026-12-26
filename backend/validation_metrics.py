@@ -50,3 +50,39 @@ def score_summary(terms):
         return [values[int(.025 * (len(values) - 1))], values[int(.975 * (len(values) - 1))]]
     return {**result, 'brierImprovement95': interval(draws[0]),
             'logLossImprovement95': interval(draws[1]), 'uncertaintyStatus': 'exploratory_slate_bootstrap'}
+
+
+def pilot_size(terms, effect):
+    """Exploratory sample-size estimate for paired Brier difference.
+
+    The ratio variance treats an entire slate date as one cluster. It is a
+    planning approximation rather than a guarantee of power or a final plan.
+    """
+    from math import ceil, isfinite
+    from statistics import NormalDist, stdev
+    if type(effect) not in (int, float) or not isfinite(effect) or not 0 < effect < 1:
+        raise ValueError('Specify a positive practically meaningful Brier improvement below 1.')
+    groups = defaultdict(list)
+    for t in terms:
+        groups[t['tip'].astimezone(ET).date()].append(t['marketBrier']-t['brier'])
+    n = len(terms)
+    days = len(groups)
+    result = {'pilotGames': n, 'pilotSlateDays': days, 'minimumImprovement': effect,
+              'targetPower': .8, 'twoSidedAlpha': .05, 'estimatedSlateDays': None,
+              'estimatedGradedGames': None, 'planningOnly': True}
+    if days < MIN_DAYS:
+        return {**result, 'status': 'insufficient_pilot_slate_days'}
+    mean = sum(sum(v) for v in groups.values())/n
+    mean_count = n/days
+    residuals = [sum(v)-len(v)*mean for v in groups.values()]
+    sigma = stdev(residuals)/mean_count
+    if not isfinite(sigma) or sigma <= 1e-12:
+        return {**result, 'status': 'pilot_variation_not_estimable'}
+    ratio = (NormalDist().inv_cdf(.975)+NormalDist().inv_cdf(.8))*sigma/effect
+    # Guard against a numerically unreasonable effect that would overflow.
+    if not isfinite(ratio) or ratio > 1e6:
+        return {**result, 'status': 'effect_too_small_for_planning_estimate'}
+    estimated = max(MIN_DAYS, ceil(ratio**2))
+    return {**result, 'status': 'exploratory_cluster_approximation',
+            'estimatedSlateDays': estimated, 'estimatedGradedGames': ceil(estimated*mean_count),
+            'pilotMeanGamesPerSlateDay': mean_count}

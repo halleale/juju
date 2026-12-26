@@ -513,8 +513,9 @@ function LearningPage() {
           <div className="stat-row"><span>No forecast</span><strong>{league.prospective.abstainedGames}</strong></div>
           <div className="stat-row"><span>Awaiting grade / pushes</span><strong>{league.prospective.pendingGrades} / {league.prospective.pushes}</strong></div>
           {league.prospective.models.length === 0 && <p className="muted">No scored forecasts in this prospective cohort yet.</p>}
-          {league.prospective.models.map(model => <div key={model.modelVersion} className="evidence-item">
+          {league.prospective.models.map(model => <div key={model.modelVersion + (model.modelFingerprint || "-legacy")} className="evidence-item">
             <strong>{model.modelVersion} · {model.samples} games</strong>
+            <p className="meta">{model.modelFingerprint ? `Revision ${model.modelFingerprint.slice(0,8)}` : "Legacy model identity — not a frozen revision."}</p>
             <div className="stat-row"><span>Model / market Brier</span><strong>{fmt(model.brier)} / {fmt(model.marketBrier)}</strong></div>
             <div className="stat-row"><span>Model / market log loss</span><strong>{fmt(model.logLoss)} / {fmt(model.marketLogLoss)}</strong></div>
             {model.slateDays != null && <p className="meta">{model.slateDays} distinct slate days · {model.brierImprovement95 ? `Exploratory 95% Brier improvement interval: ${fmt(model.brierImprovement95[0])} to ${fmt(model.brierImprovement95[1])}` : 'Not enough slate days for an uncertainty interval.'}</p>}
@@ -522,8 +523,23 @@ function LearningPage() {
               {model.calibration.filter(b => b.n).map(b => <div className="stat-row" key={b.lower}><span>{fmtPct(b.meanProbability)} forecast · {b.n} games</span><strong>{fmtPct(b.observedRate)} observed</strong></div>)}
             </details>}
           </div>)}
+          {((league.prospective.invalidGrades || 0) + (league.prospective.duplicateGrades || 0) + (league.prospective.ambiguousRegistrations || 0) > 0 || league.prospective.validationHistoryLimited) &&
+            <p className="notice warn">Data audit: {league.prospective.ambiguousRegistrations || 0} ambiguous registrations, {league.prospective.invalidGrades || 0} invalid grades, {league.prospective.duplicateGrades || 0} duplicate grade receipts excluded.{league.prospective.validationHistoryLimited ? ' History limit reached.' : ''}</p>}
+          {league.prospective.experimentFrozenGames != null && <div className="coverage-audit">
+            <h4>Model input experiments</h4>
+            <div className="stat-row"><span>Games with frozen alternatives</span><strong>{league.prospective.experimentFrozenGames}</strong></div>
+            <p className="meta">Alternatives use identical pregame offers and graded games. Lower Brier is better. These are exploratory comparisons, not proven improvements.</p>
+            {!league.prospective.experiments?.length && <p className="muted">Waiting for verified graded alternatives.</p>}
+            {league.prospective.experiments?.map(experiment => <div key={experiment.modelFingerprint + experiment.alternative} className="evidence-item">
+              <strong>{({team_only: "Team ratings only", market_margin_only: "Market margin only", without_passing: "Without passing input", without_pressure: "Without pressure input"} as Record<string,string>)[experiment.alternative] || experiment.alternative.replaceAll("_", " ")}</strong>
+              <p className="meta">{experiment.modelVersion} · {experiment.modelFingerprint.slice(0,8)} · {experiment.games} matched games</p>
+              <div className="stat-row"><span>Alternative / main Brier</span><strong>{fmt(experiment.alternativeBrier)} / {fmt(experiment.primaryBrier)}</strong></div>
+              <div className="stat-row"><span>Sportsbook Brier</span><strong>{fmt(experiment.sportsbookBrier)}</strong></div>
+              <p className="meta">{experiment.slateDays} slate days · {experiment.alternativeImprovement95 ? `Exploratory 95% improvement interval: ${fmt(experiment.alternativeImprovement95[0])} to ${fmt(experiment.alternativeImprovement95[1])}` : 'Not enough slate days for an interval.'}</p>
+            </div>)}
+          </div>}
           {!!league.prospective.pushDiagnostics?.length && <details><summary>Push probability diagnostics</summary>
-            {league.prospective.pushDiagnostics.map(model => <div key={model.modelVersion} className="evidence-item"><p>{model.modelVersion} · {model.samples} grades</p><div className="stat-row"><span>Expected / observed pushes</span><strong>{fmtPct(model.expectedRate)} / {fmtPct(model.observedRate)}</strong></div></div>)}
+            {league.prospective.pushDiagnostics.map(model => <div key={model.modelVersion + (model.modelFingerprint || "-legacy")} className="evidence-item"><p>{model.modelVersion} · {model.samples} grades</p><div className="stat-row"><span>Expected / observed pushes</span><strong>{fmtPct(model.expectedRate)} / {fmtPct(model.observedRate)}</strong></div></div>)}
           </details>}
           {!!Object.keys(league.prospective.abstentionReasons).length && <details><summary>Why forecasts were unavailable</summary><ul>{Object.entries(league.prospective.abstentionReasons).map(([reason, count]) => <li key={reason}>{reason.replaceAll('_', ' ')} · {count}</li>)}</ul></details>}
           <p className="meta">Lower scores are better on matched offers; pushes are reported separately. This is data collection, not a launch decision.</p>

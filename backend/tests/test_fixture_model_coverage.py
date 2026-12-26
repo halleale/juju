@@ -140,5 +140,15 @@ class CoverageModelTests(TestCase):
         response = _nfl(self.db,row,self.now)
         self.assertIn(response['status'],{'test_lean','test_pass'})
         self.assertEqual(response['historyEvidence']['sourceCaptureId'],capture)
+        self.assertIsNone(response['modelComparison'])  # legacy artifact, not labeled as frozen new revision
+        from backend.model_experiments import fingerprint
+        artifact['modelFingerprint'] = fingerprint('nfl','nfl-margin-v1','a'*64)
+        artifact['forecasts'][0]['modelVariants'] = {
+            'without_passing':{'cover':.50,'push':0.,'loss':.50},
+            'without_pressure':{'cover':.53,'push':0.,'loss':.47}}
+        self.db.save('nfl-margin-forecast',day,artifact,self.now)
+        frozen = _nfl(self.db,row,self.now)
+        self.assertEqual(frozen['modelFingerprint'],artifact['modelFingerprint'])
+        self.assertEqual(set(frozen['modelComparison']['alternativeProbabilities']),{'without_passing','without_pressure'})
         self.db.save('nfl-margin-forecast',day,{**artifact,'trainingLastSeason':2026},self.now)
         self.assertEqual(_nfl(self.db,row,self.now)['reason'],'forecast_training_provenance_unverified')
