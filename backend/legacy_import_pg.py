@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .legacy_import import run
-from .store import Store
+from .store import Store, advisory_lock_key
 
 SCHEMA = re.compile(r'juju_staging_[a-z0-9_]{1,45}\Z')
 LOOPBACK = {'localhost', '127.0.0.1', '::1'}
@@ -48,14 +48,18 @@ def run_staging(source_root, schema, *, confirmed=False):
     url=scoped_staging_url(raw,schema)
     import psycopg
     from psycopg import sql
-    # Fail closed if a collector already owns this DB. Hold the same session
-    # lock until the import transaction and native projections have completed.
+    # Fail closed if a live or saved-data cycle already owns this DB. Retain
+    # the identical lock order used by the worker through the import.
     with psycopg.connect(url,autocommit=True) as guard:
         if urlsplit(raw).hostname.lower() not in LOOPBACK and not guard.execute('SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()').fetchone()[0]:
             raise ValueError('External staging connection is not using TLS.')
         if guard.execute('SELECT current_schema()').fetchone()[0]!=schema:
             raise ValueError('Explicit staging schema must already exist.')
+        agent_lock=advisory_lock_key('agent')
+        if not guard.execute('SELECT pg_try_advisory_lock(%s)',(agent_lock,)).fetchone()[0]:
+            raise ValueError('Another research cycle currently owns the database.')
         if not guard.execute('SELECT pg_try_advisory_lock(%s)',(WORKER_LOCK,)).fetchone()[0]:
+            guard.execute('SELECT pg_advisory_unlock(%s)',(agent_lock,))
             raise ValueError('Another collector currently owns the database.')
         try:
             # Refuse to initialize/write if an enabled or unresolved provider
@@ -66,9 +70,16 @@ def run_staging(source_root, schema, *, confirmed=False):
                 raise ValueError('Provider control is enabled; staging migration blocked.')
             if claims and guard.execute(sql.SQL("SELECT 1 FROM {}.provider_claims WHERE state='pending' LIMIT 1").format(sql.Identifier(schema))).fetchone():
                 raise ValueError('Unresolved provider claim; staging migration blocked.')
+            ai_control=guard.execute('SELECT to_regclass(%s)',(schema+'.ai_budget_control',)).fetchone()[0]
+            ai_claims=guard.execute('SELECT to_regclass(%s)',(schema+'.ai_research_claims',)).fetchone()[0]
+            if ai_control and guard.execute(sql.SQL("SELECT 1 FROM {}.ai_budget_control WHERE state='enabled' LIMIT 1").format(sql.Identifier(schema))).fetchone():
+                raise ValueError('AI research control is enabled; staging migration blocked.')
+            if ai_claims and guard.execute(sql.SQL("SELECT 1 FROM {}.ai_research_claims WHERE state IN ('pending','reserved') LIMIT 1").format(sql.Identifier(schema))).fetchone():
+                raise ValueError('Unresolved AI research claim; staging migration blocked.')
             return run(Store(url=url),source_root)
         finally:
             guard.execute('SELECT pg_advisory_unlock(%s)',(WORKER_LOCK,))
+            guard.execute('SELECT pg_advisory_unlock(%s)',(agent_lock,))
 
 
 def main():

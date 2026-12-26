@@ -2,7 +2,7 @@
 import argparse
 from collections import defaultdict
 from datetime import timedelta
-import fcntl
+from contextlib import nullcontext
 from html import escape
 import json
 import os
@@ -358,14 +358,13 @@ def coverage_receipt(snapshot, rows, now, refresh_failed=False):
             'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
 
 
-def run(client, collect=False, venues=None, college_official_notes=False, include_context=True):
+def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
             'recommendationsEnabled':False,'leagues':{}}
     notes=OfficialNotes(client.clock,client.transport) if college_official_notes else None
     before=db.usage('odds',at)['monthlyReservedCredits']
-    with open(db.path+'.agent.lock','a',encoding='utf-8') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (nullcontext() if locked else db.exclusive('agent')):
         pending={league:open_decisions(db,league,at) for league in LEAGUES}
         from .odds_config import daily_credit_limit, monthly_credit_limit, odds_credit_cost
         budget=odds_credit_cost('all')*len(LEAGUES)+2*sum(bool(v) for v in pending.values())
@@ -429,7 +428,7 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                     nba=item['data'] if item else None
             same={x['data']['decisionKey'] for x in db.recent('agent-decision',league,1024)}
             # Never backdate or duplicate a saved scan. Replay is only for still-upcoming matchups.
-            if snap and not any(k.startswith(f"{snap['snapshotId']}:") for k in same):
+            if snap and eligible_spreads(snap, client.clock()).keys() - {k.split(':', 1)[1] for k in same if k.startswith(f"{snap['snapshotId']}:")}:
                 decisions(client,league,snap,prior,nba,
                     InjuryReader(client.clock,client.transport) if collect and include_context and league=='nfl' else None,
                     venues if collect and include_context else None,nba_schedule=schedule,college_notes=notes if include_context else None)

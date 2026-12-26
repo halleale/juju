@@ -64,10 +64,11 @@ def _game_answer(row, question, now):
     if match := LINE_ASK.search(question):
         hypothetical = float(match.group(1))
         stress = scenario_stress(row, thesis, hypothetical)
-        text = (f"{stress['detail']} Stance remains a research label, not a public pick. "
-                f"Current stance: {stance.get('label') or 'PASS'}.")
+        text = (f"{stress['detail']} Current forecast status: {row.get('verdictLabel') or 'NOT_EVALUATED'}. "
+                'The internal research stance is not a public pick.')
     elif re.search(r'why did you pass|why pass|why.*pass', lowered):
-        text = (f"Research stance is {stance.get('label') or 'PASS'} because {_reason(stance.get('reason'))}. "
+        text = (f"Forecast status: {row.get('verdictLabel') or 'NOT_EVALUATED'}. "
+                f"Research limitation: {_reason(stance.get('reason'))}. "
                 f"{thesis.get('bear') or reasoning.get('countercase')} Public picks stay gated.")
     elif re.search(r'line history|line move|steam|book comparison|books?', lowered):
         text = _market_text(row, market)

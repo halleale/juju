@@ -11,7 +11,8 @@ One Docker image, two process roles, one PostgreSQL database:
   schedules, and saved research. The web process has no provider credentials.
   Refresh reloads stored data; it never initiates acquisition.
 - **worker**: headless background worker, no public port, one active cycle
-  protected by a PostgreSQL advisory lock. It owns provider keys, scheduling
+  protected by a PostgreSQL advisory lock; a separate shared cycle lock also
+  serializes saved-data research and prospective grading. It owns provider keys, scheduling
   and import/settlement. Historical research remains append-only.
 - **database**: persistent, backed-up PostgreSQL. Production roles fail closed
   if PostgreSQL is unavailable. SQLite is for local offline tests only.
@@ -37,8 +38,8 @@ loopback bypass; legacy deployment adapters are retained only for compatibility.
    worker, scheduled cron, and user-triggered refresh paths before activation.
 2. Provision staging and production PostgreSQL, back up the old store, and
    verify actual restores. Use `LEGACY_IMPORT.md` for the offline archival
-   import. The native PostgreSQL migration is not yet validated: test it on
-   staging before permitting a production migration. Keep raw historical
+   import. The isolated PostgreSQL migration is verified in CI using synthetic fixtures;
+   test actual restore on hosted staging before permitting a production migration. Keep raw historical
    odds out of the current market namespace until exact source/identity
    normalization has been reviewed. Never commit the data, secrets, or DB.
 3. Verify `/health` for process liveness, `/ready` for configured DB
@@ -84,6 +85,13 @@ loopback bypass; legacy deployment adapters are retained only for compatibility.
   FanDuel is a check. Market no-vig values are not calibrated forecasts.
 - The UI never labels an unvalidated market comparison as a betting pick or
   assigns it a stake; existing experimental model work is not auto-promoted.
+- The prospective cutoff registry and exact-offer grading run under the
+  shared cycle lock, retain explicit abstentions for existing saved decisions,
+  and do not activate a model. Schedule-only fixture alignment is still required
+  for full prospective denominator coverage.
+- CI includes a disposable local mobile Chromium smoke for authenticated
+  navigation, matchup tabs, schedule-only details, results and read-only refresh.
+  No real credentials, provider calls, or historical data are used there.
 
 ## Remaining work
 

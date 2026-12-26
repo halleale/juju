@@ -1,0 +1,101 @@
+"""CI-only mobile Chromium test. Uses disposable synthetic data, never real keys."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone, timedelta
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+from backend.store import Store
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def main():
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'fixture.sqlite'
+        store = Store(path)
+        now = datetime.now(timezone.utc)
+        for league in ('nfl', 'nba', 'ncaab'):
+            store.save('provider-events', league, {
+                'providerCoverageOnly': True, 'source': 'The Odds API events',
+                'events': [{'eventId': 'fixture-'+league, 'home': 'Fixture Home',
+                            'away': 'Fixture Away', 'kickoff': (now+timedelta(days=2)).isoformat()}],
+            }, now)
+        env = {
+            'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', tmp),
+            'PYTHONPATH': str(ROOT), 'RESEARCH_DB_PATH': str(path),
+            'JUJU_AUTH_MODE': 'local', 'JUJU_OWNER_USER': 'fixture',
+            'JUJU_OWNER_PASSWORD': 'test-only-password', 'JUJU_AUTH_SECRET': 't'*32,
+            'JUJU_COOKIE_SECURE':'0', 'JUJU_SAMPLE_DATA':'1',
+            'JUJU_LIVE_COLLECTION':'0', 'JUJU_LIVE_AI_RESEARCH':'0',
+            'JUJU_HOSTED_WORKER':'0', 'JUJU_WEB_DIST': str(ROOT/'web'/'dist'),
+        }
+        origin = 'http://127.0.0.1:8765'
+        proc = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'backend.api:app',
+                                 '--host', '127.0.0.1', '--port', '8765'], cwd=ROOT, env=env)
+        try:
+            for _ in range(60):
+                try:
+                    with urllib.request.urlopen(origin+'/health',timeout=1) as result:
+                        if result.status == 200:
+                            break
+                except OSError:
+                    time.sleep(.5)
+            else:
+                raise AssertionError('Local smoke API unavailable')
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                context = browser.new_context(**playwright.devices['iPhone 13'])
+                page = context.new_page()
+                external, mutating, errors = [], [], []
+                def guard(route):
+                    req=route.request
+                    if not req.url.startswith(origin+'/'):
+                        external.append(req.url)
+                        route.abort()
+                    elif req.method not in ('GET','HEAD') and not (
+                        req.method=='POST' and req.url==origin+'/api/auth/login'):
+                        mutating.append(req.method+' '+req.url)
+                        route.abort()
+                    else:
+                        route.continue_()
+                page.route('**/*',guard)
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                page.goto(origin)
+                page.get_by_label('Username').fill('fixture')
+                page.get_by_label('Password').fill('test-only-password')
+                page.get_by_role('button',name='Sign in').click()
+                page.get_by_text('Offline sample data',exact=False).wait_for()
+                page.get_by_role('button',name='NBA',exact=True).click()
+                page.get_by_text('Sample Lakes',exact=True).wait_for()
+                page.locator('a.game-card').first.click()
+                page.get_by_role('tab',name='Market',exact=True).click()
+                page.get_by_role('heading',name='Saved line movement').wait_for()
+                page.get_by_role('tab',name='Evidence',exact=True).click()
+                page.get_by_role('heading',name='Research coverage').wait_for()
+                page.locator('.bottom-nav').get_by_role('link',name='Today',exact=True).click()
+                page.get_by_role('button',name='NBA',exact=True).click()
+                page.locator('[aria-label="Game dates"] button').last.click()
+                page.get_by_text('Fixture Away',exact=True).wait_for()
+                page.locator('a.game-card').first.click()
+                page.get_by_text('Current odds and analysis are not available yet.',exact=False).wait_for()
+                page.get_by_role('link',name='Upcoming games',exact=False).click()
+                page.get_by_role('button',name='Refresh view',exact=False).click()
+                page.get_by_role('button',name='Refresh view',exact=False).wait_for()
+                page.locator('.bottom-nav').get_by_role('link',name='Results',exact=True).click()
+                page.get_by_role('heading',name='Track record').wait_for()
+                assert not external and not mutating and not errors,(external,mutating,errors)
+                browser.close()
+            with Store(path).connect() as db:
+                for table in ('usage','provider_claims','ai_research_claims'):
+                    assert db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0,table
+            print('Mobile smoke: login, games, date, matchup tabs, read-only refresh, results; zero provider claims')
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+if __name__=='__main__':
+    main()

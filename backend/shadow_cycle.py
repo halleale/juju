@@ -12,7 +12,7 @@ WINDOW = (timedelta(minutes=60), timedelta(minutes=75))
 
 def in_cutoff(row, now):
     tip, saved = timestamp(row.get('kickoff')), timestamp(row.get('savedAt'))
-    return bool(tip and saved and WINDOW[0] <= tip - saved <= WINDOW[1] and saved <= now < tip)
+    return bool(tip and saved and WINDOW[0] <= tip - now <= tip - saved <= WINDOW[1] and saved <= now)
 
 
 def freeze_shadow(db, row, now):
@@ -22,6 +22,10 @@ def freeze_shadow(db, row, now):
         return existing
     record = {'decisionKey': row['decisionKey'], 'eventId': row['eventId'], 'league': row['league'],
               'frozenAt': now.isoformat(), 'publishPicks': False, 'recommendationsEnabled': False}
+    if row.get('sample'):
+        record.update(status='not_evaluated', reason='sample_game')
+        db.save(SHADOW, row['league'], record, now)
+        return record
     if not in_cutoff(row, now):
         record.update(status='not_evaluated', reason='outside_60_75_cutoff')
         db.save(SHADOW, row['league'], record, now)
@@ -66,9 +70,18 @@ def _nfl(db, row, now):
         return {'status': 'not_evaluated', 'reason': 'nfl_shadow_forecast_unavailable',
                 'detail': 'No frozen NFL margin forecast is stored for this decision. Weights are not invented at cycle time.'}
     forecast = artifact['data']
-    payload = {**forecast, 'frozenAt': forecast.get('frozenAt') or now.isoformat(),
-               'quote': forecast.get('quote') or home, 'oppositeQuote': forecast.get('oppositeQuote') or away}
-    verdict = evaluate('nfl', payload)
+    written = timestamp(artifact['ingestedAt'])
+    frozen = timestamp(forecast.get('frozenAt'))
+    tip = timestamp(row['kickoff'])
+    # Never supply a missing quote/date or relabel a later model as a frozen forecast.
+    quote_keys = ('eventId', 'home', 'away', 'kickoff', 'bookKey', 'selection', 'line', 'odds', 'capturedAt', 'providerUpdatedAt')
+    if (not written or not frozen or not (captured <= frozen <= written <= now <= tip - WINDOW[0])
+            or forecast.get('eventId') != row['eventId']
+            or (forecast.get('modelContext') or {}).get('modelVersion') != VERSION
+            or any(not all((forecast.get(key) or {}).get(k) == q.get(k) for k in quote_keys)
+                   for key, q in (('quote', home), ('oppositeQuote', away)))):
+        return {'status': 'not_evaluated', 'reason': 'forecast_not_point_in_time'}
+    verdict = evaluate('nfl', forecast)
     return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
             'evaluation': verdict, 'modelVersion': VERSION, 'publishPicks': False}
 
@@ -82,11 +95,14 @@ def _basketball(db, row, now):
     if not home_offer:
         return {'status': 'not_evaluated', 'reason': 'home_offer_missing'}
     finals = []
-    saved = db.latest('odds-finals', row['league'])
+    cutoff = timestamp(row['savedAt'])
+    # Provider timestamps alone cannot prove a historical result was known then.
+    saved = next((item for item in db.recent('odds-finals', row['league'], 512)
+                  if timestamp(item['ingestedAt']) and timestamp(item['ingestedAt']) <= cutoff
+                  and not item['data'].get('sample')), None)
     if saved:
         for item in saved['data'].get('results', []):
             finals.append({**item, 'league': row['league'], 'neutral': item.get('neutral')})
-    cutoff = timestamp(row['savedAt'])
     forecast = basketball_forecast(row['league'], row['home'], row['away'], cutoff, home_offer['line'],
                                    finals, neutral=site['site'] == 'neutral')
     if not forecast:
@@ -94,7 +110,7 @@ def _basketball(db, row, now):
     away_offer = next((q for q in row.get('offers', []) if q.get('selection') == row['away']
                        and q.get('bookKey') == home_offer.get('bookKey')), None)
     payload = {
-        'eventId': row['eventId'], 'kickoff': row['kickoff'], 'frozenAt': row['savedAt'],
+        'eventId': row['eventId'], 'kickoff': row['kickoff'], 'frozenAt': now.isoformat(),
         'quote': home_offer, 'oppositeQuote': away_offer or {},
         'model': forecast['model'],
         'modelContext': {'league': row['league'], 'eventId': row['eventId'], 'homeLine': home_offer['line'],
@@ -104,4 +120,4 @@ def _basketball(db, row, now):
     }
     verdict = evaluate(row['league'], payload)
     return {'status': verdict['status'], 'reason': verdict.get('reason'), 'forecast': forecast,
-            'evaluation': verdict, 'publishPicks': False}
+            'evaluation': verdict, 'modelVersion': payload['modelContext']['modelVersion'], 'publishPicks': False}

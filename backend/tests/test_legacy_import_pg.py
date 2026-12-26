@@ -13,7 +13,7 @@ import uuid
 
 from backend.legacy_import import ARCHIVE, TABLES
 from backend.legacy_import_pg import scoped_staging_url, run_staging
-from backend.store import Store
+from backend.store import Store, advisory_lock_key
 
 AT='2026-12-25T12:00:00+00:00'
 SOURCES={
@@ -135,5 +135,18 @@ class StagingPostgresTests(TestCase):
             finally:
                 c.execute('SELECT pg_advisory_unlock(87236403)')
         # Failed guard did not initialize tables.
+        with psycopg.connect(self.scoped,autocommit=True) as c:
+            self.assertIsNone(c.execute("SELECT to_regclass('snapshots')").fetchone()[0])
+
+    def test_saved_research_cycle_refuses_migration(self):
+        import psycopg
+        lock=advisory_lock_key('agent')
+        with psycopg.connect(self.scoped,autocommit=True) as c:
+            c.execute('SELECT pg_advisory_lock(%s)',(lock,))
+            try:
+                with self.assertRaisesRegex(ValueError,'research cycle currently owns'):
+                    self.import_run()
+            finally:
+                c.execute('SELECT pg_advisory_unlock(%s)',(lock,))
         with psycopg.connect(self.scoped,autocommit=True) as c:
             self.assertIsNone(c.execute("SELECT to_regclass('snapshots')").fetchone()[0])

@@ -26,9 +26,9 @@ validated historical adapter. Legacy NFL/CBB schedules and situational
 evidence remain losslessly archived; native app views still require a
 reviewed source adapter, no synthetic odds or agent decisions are inserted.
 
-The CLI supports isolated explicit SQLite staging only. The underlying
-transaction is backend-dialect aware; PostgreSQL has not been tested and
-production migration requires real database access, backups and collection hold.
+The original CLI supports isolated explicit SQLite staging. The separate
+PostgreSQL staging entrypoint below is tested in CI with synthetic fixtures;
+production migration still requires actual database access, backups and holds.
 
 ### Schedule-only API read adapter
 
@@ -72,8 +72,8 @@ credentials in scripts or shell command arguments. Nothing uses ambient
       --schema juju_staging_import1 --confirm-staging
 
 The schema must preexist; the command will not create a database/schema or
-change the selected public schema. It acquires the same database advisory
-lock as the live worker, refuses active or unresolved provider control, and
+change the selected public schema. It acquires the shared research-cycle and live-worker advisory locks in
+worker order, refuses active or unresolved provider and AI controls, and
 does not mutate quotas, claims, or keys. Source rows are validated before
 one atomic data transaction. Schema initialization is separate and may
 create empty staging tables even if a later source validation fails. Only

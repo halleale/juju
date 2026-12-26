@@ -101,7 +101,11 @@ function LeagueBriefing({league,market,selected,watches,toggleWatch,nav,filters,
   const matches=state.data?groupMatchups(state.data,selectedKeys,now,includeOther):[];
   const brief=todayBrief(matches,selected.length,state.data?.status==='available');
   const hasOpenMatch=matches.some(m=>m.id===open);
-  useEffect(()=>{if(state.kind==='ready'&&open&&!hasOpenMatch)setOpen(null);},[open,state.kind,hasOpenMatch]);
+  useEffect(()=>{
+    if(state.kind!=='ready'||!open||hasOpenMatch)return;
+    const reset=setTimeout(()=>setOpen(current=>current===open?null:current),0);
+    return ()=>clearTimeout(reset);
+  },[open,state.kind,hasOpenMatch]);
   const openResearch=(id:string,featured:boolean)=>{setFocusMove(featured);setOpen(id);setLinkError(false);setBookError(null);setShowEvidence(false);};
   const gameRow=(game:(typeof matches)[number],featured=false)=>{
     const {id,groups,move,holdout,offer}=game;

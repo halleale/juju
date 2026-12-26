@@ -96,6 +96,6 @@ class CollectionControlTests(TestCase):
         store.backend = 'postgres'
         store.connect = fake_connect
         store._init_schema()
-        self.assertEqual(statements[0], 'SELECT pg_advisory_xact_lock(87236404)')
-        self.assertIn('CREATE TABLE IF NOT EXISTS', statements[1])
+        self.assertEqual(statements[:2], ['SELECT pg_advisory_xact_lock(87236402)', 'SELECT pg_advisory_xact_lock(87236404)'])
+        self.assertIn('CREATE TABLE IF NOT EXISTS', statements[2])
         self.assertIn('INSERT INTO schema_migrations', statements[-1])

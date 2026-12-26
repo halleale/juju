@@ -377,9 +377,6 @@ def _cron_authorized(request: Request):
 def api_cron_cycle(request: Request):
     if not _cron_authorized(request):
         return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
-    from .providers import Providers
-    from .worker import cycle
-    db = boot_store()
     # Cron endpoint retained for compatibility, never starts collection.
     receipt = {'status': 'held', 'reason': 'standalone_worker_owns_collection'}
     return {'ok': receipt.get('status') == 'ok', 'receipt': receipt, 'recommendationsEnabled': False}
@@ -387,9 +384,6 @@ def api_cron_cycle(request: Request):
 
 @app.post('/api/refresh')
 def api_refresh(request: Request, stage: str | None = None):
-    from .providers import ProviderError, Providers
-    from .store import BudgetExceeded
-    from .worker import cycle
     db = boot_store()
     stage = stage or request.query_params.get('stage') or 'all'
     if stage not in {'all', 'odds', 'research'}:

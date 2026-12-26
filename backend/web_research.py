@@ -106,24 +106,31 @@ def _parse_research(text, citations):
     data = json.loads(raw[start:end + 1])
     if not isinstance(data, dict):
         raise ValueError('Research response was not an object.')
-    sources = []
-    for url in list(data.get('sources') or []) + citations:
-        clean = https_url(url)
-        if clean:
-            sources.append(clean)
+    # Only accept URLs actually returned by the web-search tool, not URLs
+    # written by the language model. This checks provenance, not entailment.
+    sources = list(dict.fromkeys(url for url in citations if https_url(url)))
+    if not sources:
+        return unavailable('no_retrieved_sources')
+    allowed = set(sources)
+    def cited_rows(key):
+        rows = data.get(key)
+        return [r for r in rows if isinstance(r, dict)
+                and isinstance(r.get('detail'), str) and r.get('detail').strip()
+                and r.get('sourceUrl') in allowed] if isinstance(rows, list) else []
     market = data.get('marketCheck') if isinstance(data.get('marketCheck'), dict) else {}
     return {
         'state': 'live',
         'reason': 'openai_web_search',
-        'injuries': data.get('injuries') if isinstance(data.get('injuries'), list) else [],
-        'situational': data.get('situational') if isinstance(data.get('situational'), list) else [],
-        'matchup': data.get('matchup') if isinstance(data.get('matchup'), list) else [],
+        'injuries': cited_rows('injuries'),
+        'situational': cited_rows('situational'),
+        'matchup': cited_rows('matchup'),
         'marketCheck': {
             'pricedIn': market.get('pricedIn') if isinstance(market.get('pricedIn'), bool) else None,
             'detail': str(market.get('detail') or 'No market-pricing note was returned.'),
         },
         'sources': list(dict.fromkeys(sources))[:12],
         'summary': str(data.get('summary') or 'Live web research returned no summary.'),
+        'verification': 'ai_summary_not_independently_verified',
         'supportsSide': data.get('supportsSide') if data.get('supportsSide') in {'home', 'away', 'over', 'under', 'none'} else 'none',
     }
 
@@ -173,11 +180,18 @@ def cached_research(db, league, event_id):
     return latest['data'] if latest else None
 
 
+def matches_game(saved, game):
+    return bool(saved and all(saved.get(k) == game.get(k) and game.get(k)
+                              for k in ('league', 'eventId', 'home', 'away'))
+                and timestamp(saved.get('kickoff')) is not None
+                and timestamp(saved.get('kickoff')) == timestamp(game.get('kickoff')))
+
+
 def needs_refresh(saved, now, line=None):
     if not saved or saved.get('state') != 'live':
         return True
     captured = timestamp(saved.get('researchedAt'))
-    if not captured or now - captured > CACHE_TTL:
+    if not captured or not timedelta(0) <= now - captured <= CACHE_TTL:
         return True
     previous = saved.get('line')
     if isinstance(line, (int, float)) and isinstance(previous, (int, float)) and abs(line - previous) >= LINE_MOVE:
@@ -188,7 +202,7 @@ def needs_refresh(saved, now, line=None):
 def research_game(db, game, now, transport=None, force=False):
     league, event_id = game.get('league'), game.get('eventId')
     saved = cached_research(db, league, event_id)
-    if saved and not force and not needs_refresh(saved, now, game.get('line')):
+    if matches_game(saved, game) and saved.get('verification') and not force and not needs_refresh(saved, now, game.get('line')):
         return saved
     if not research_configured():
         result = unavailable('openai_key_unset')
@@ -230,7 +244,7 @@ def research_game(db, game, now, transport=None, force=False):
             return unavailable('research_unverified_or_unavailable')
     if transport is None:
         now = datetime.now(timezone.utc)
-    result = {**result, 'league': league, 'eventId': event_id, 'line': game.get('line'),
+    result = {**result, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
               'researchedAt': now.isoformat()}
     db.save(RESEARCH_PROVIDER, f'{league}:{event_id}', result, now)
     return result
@@ -241,8 +255,15 @@ def refresh_slate_research(db, games, now, transport=None):
     ranked = []
     for game in games or []:
         tip = timestamp(game.get('kickoff'))
-        if not tip or tip <= now or tip - now > WINDOW:
+        if game.get('sample') or not tip or tip <= now or tip - now > WINDOW:
             continue
+        saved = cached_research(db, game.get('league'), game.get('eventId'))
+        if matches_game(saved, game):
+            observed = timestamp(saved.get('researchedAt'))
+            if saved.get('verification') and not needs_refresh(saved, now, game.get('line')):
+                continue
+            if saved.get('state') == 'unavailable' and observed and timedelta(0) <= now - observed < timedelta(minutes=15):
+                continue
         ranked.append(game)
     ranked.sort(key=lambda row: (
         0 if row.get('materialMove') else 1,
@@ -266,7 +287,7 @@ def refresh_slate_research(db, games, now, transport=None):
             except Exception:
                 failed = unavailable('research_failed')
                 game = futures[future]
-                failed = {**failed, 'league': game.get('league'), 'eventId': game.get('eventId'),
+                failed = {**failed, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
                           'researchedAt': now.isoformat()}
                 try:
                     db.save(RESEARCH_PROVIDER, f"{game.get('league')}:{game.get('eventId')}", failed, now)

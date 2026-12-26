@@ -50,6 +50,17 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated mobile smoke dependencies
+        working-directory: .
+        run: |
+          python -m pip install -r backend/requirements-dev.txt playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Mobile Chromium saved-data smoke
+        working-directory: .
+        run: python -m scripts.standalone_web_smoke
 
   legacy-frontends:
     runs-on: ubuntu-latest

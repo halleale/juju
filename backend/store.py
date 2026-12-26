@@ -1,5 +1,7 @@
 """Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+import hashlib
+import fcntl
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -69,6 +71,15 @@ class BudgetExceeded(Exception):
     pass
 
 
+class ResearchBusy(Exception):
+    """Another process is already running the research cycle."""
+    pass
+
+
+def advisory_lock_key(name):
+    return int.from_bytes(hashlib.sha256(f'juju:{name}'.encode()).digest()[:8], 'big', signed=True)
+
+
 def utcnow():
     return datetime.now(timezone.utc)
 
@@ -113,7 +124,9 @@ class Store:
         with self.connect() as db:
             script = POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA
             if self.backend == 'postgres':
-                # Web and worker may start together; serialize schema DDL + version registration.
+                # Retain the main branch startup lock, then the standalone DDL lock.
+                # Provider controls use the former briefly; startup never initiates I/O.
+                db.execute('SELECT pg_advisory_xact_lock(87236402)')
                 db.execute('SELECT pg_advisory_xact_lock(87236404)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:
                     db.execute(statement)
@@ -142,6 +155,34 @@ class Store:
                 yield db
         finally:
             db.close()
+
+    @contextmanager
+    def exclusive(self, name):
+        """A nonblocking lock spanning the whole cycle, including external calls.
+
+        A PostgreSQL session lock coordinates separate hosts. SQLite uses the
+        database-adjacent file lock. Both release on process/session exit.
+        """
+        if self.backend == 'postgres':
+            import psycopg
+            key = advisory_lock_key(name)
+            with psycopg.connect(self.url, autocommit=True) as db:
+                if not db.execute('SELECT pg_try_advisory_lock(%s)', (key,)).fetchone()[0]:
+                    raise ResearchBusy('Research is already running.')
+                try:
+                    yield
+                finally:
+                    db.execute('SELECT pg_advisory_unlock(%s)', (key,))
+            return
+        with open(str(Path(self.path).resolve()) + f'.{name}.lock', 'a', encoding='utf-8') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ResearchBusy('Research is already running.') from exc
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
     def reserve(self, provider, credits, daily_limit, monthly_limit, now):
         if credits <= 0 or daily_limit < 0 or monthly_limit < 0:
@@ -199,10 +240,14 @@ class Store:
             row = db.execute(self._sql('SELECT body FROM pregame_briefings WHERE snapshot_id=?'), (snapshot_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def recent(self, provider, target, limit=40):
+    def recent(self, provider, target=None, limit=40):
         with self.connect() as db:
-            rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?'),
-                              (provider, target, limit)).fetchall()
+            if target is None:
+                rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT ?'),
+                                  (provider, limit)).fetchall()
+            else:
+                rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? ORDER BY id DESC LIMIT ?'),
+                                  (provider, target, limit)).fetchall()
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):

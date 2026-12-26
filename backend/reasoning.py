@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 from .agent_writeup import narrative
 from .llm_key import llm_api_key
 
-PROMPT_VERSION = 'juju-reason-v1'
+PROMPT_VERSION = 'juju-reason-v2'
 LINE_RE = re.compile(r'(?<![\w.])([+-]?\d+(?:\.\d+)?)')
 ODDS_RE = re.compile(r'(?<![\w])([+-]\d{3,4})(?![\w])')
 
@@ -91,20 +91,31 @@ def validate(payload, packet):
         return None
     if not isinstance(citations, list) or not citations:
         return None
-    allowed_urls = {url for url in packet.get('sources') or [] if _https(url)}
-    allowed_urls.update(url for block in packet.get('writeup') or [] for url in block.get('sources') or [] if _https(url))
+    # The writer can select approved source-backed excerpts, not introduce new facts.
+    # A bare URL or a number appearing elsewhere is not evidence for a claim.
+    approved = {}
+    for entry in packet.get('evidence') or []:
+        url, detail = entry.get('sourceUrl'), entry.get('detail')
+        if _https(url) and isinstance(detail, str) and detail.strip():
+            approved.setdefault(url, set()).add(detail.strip())
+    for block in packet.get('writeup') or []:
+        detail = block.get('text')
+        if isinstance(detail, str) and detail.strip():
+            for url in block.get('sources') or []:
+                if _https(url):
+                    approved.setdefault(url, set()).add(detail.strip())
     cleaned = []
     for cite in citations:
-        if not isinstance(cite, dict) or not _https(cite.get('sourceUrl')):
+        if not isinstance(cite, dict):
             return None
-        if allowed_urls and cite['sourceUrl'] not in allowed_urls:
+        claim, url = cite.get('claim'), cite.get('sourceUrl')
+        if not isinstance(claim, str) or not isinstance(url, str) or claim.strip() not in approved.get(url, set()):
             return None
-        cleaned.append({'claim': str(cite.get('claim') or 'cited claim'), 'sourceUrl': cite['sourceUrl'],
-                        'observedAt': cite.get('observedAt') or packet.get('savedAt')})
-    blob = ' '.join([thesis, counter, *invalidators])
-    if not _numbers_grounded(blob, packet):
+        cleaned.append({'claim': claim.strip(), 'sourceUrl': url, 'observedAt': packet.get('savedAt')})
+    supported = {c['claim'] for c in cleaned}
+    if any(v.strip() not in supported for v in (thesis, counter, *invalidators)):
         return None
-    if re.search(r'\b(\d{1,2}(?:\.\d+)?)\s*%|\bcover probability\b|\block\b|\bmust bet\b', blob, re.I):
+    if re.search(r'\b(\d{1,2}(?:\.\d+)?)\s*%|\bcover probability\b|\block\b|\bmust bet\b', ' '.join([thesis, counter, *invalidators]), re.I):
         return None
     return {
         'mode': 'llm', 'promptVersion': PROMPT_VERSION, 'thesis': thesis.strip(),
@@ -156,8 +167,13 @@ def _sources(row):
 
 
 def _https(url):
-    parsed = urlsplit(url or '')
-    return parsed.scheme == 'https' and bool(parsed.hostname)
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return parsed.scheme == 'https' and bool(parsed.hostname) and not parsed.username and not parsed.password
+    except ValueError:
+        return False
 
 
 def _norm(value):

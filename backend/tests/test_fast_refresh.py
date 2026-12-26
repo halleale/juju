@@ -31,7 +31,7 @@ class FastRefreshTests(TestCase):
                 'summary': 'Checked.', 'injuries': [], 'situational': [], 'matchup': [],
                 'marketCheck': {'pricedIn': False, 'detail': 'Open.'},
                 'sources': ['https://example.com/game'], 'supportsSide': 'none',
-            })}
+            }), 'output': [{'content': [{'annotations': [{'url': 'https://example.com/game'}]}]}]}
 
         games = [{
             'league': 'nfl', 'eventId': f'game{i}', 'home': 'Home', 'away': 'Away',
