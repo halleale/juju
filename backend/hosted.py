@@ -17,12 +17,8 @@ def published_app():
 
 
 def hosted_worker_enabled():
-    flag = os.getenv('JUJU_HOSTED_WORKER', '').strip()
-    if flag == '0':
-        return False
-    if flag == '1':
-        return True
-    return published_app()
+    # The API process must never launch a collector. Run backend.worker separately.
+    return False
 
 
 def boot_store():

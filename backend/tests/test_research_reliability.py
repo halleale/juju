@@ -29,7 +29,7 @@ class ResearchReliabilityTests(TestCase):
         q = dict(eventId='game', league='nba', home=self.home, away=self.away,
                  kickoff=self.tip.isoformat(), market='Spread', bookKey='draftkings',
                  providerUpdatedAt=(at - timedelta(seconds=10)).isoformat(),
-                 capturedAt=at.isoformat(), timestampScope='market')
+                 capturedAt=at.isoformat(), ingestedAt=at.isoformat(), period='full_game', timestampScope='market')
         return [{**q, 'selection': self.home, 'line': line, 'odds': -110},
                 {**q, 'selection': self.away, 'line': -line, 'odds': -110}]
 
@@ -113,13 +113,41 @@ class ResearchReliabilityTests(TestCase):
     def test_market_comparison_uses_same_number_not_mismatched_quotes(self):
         q = self.quotes(self.now, -3.5)
         sharp = [{**o, 'bookKey': 'pinnacle'} for o in q]
-        mismatched = [{**q[0], 'line': -2.5, 'odds': 110}]
-        value = sharp_fair_value(sharp + mismatched, home=self.home, away=self.away)
+        mismatched = self.quotes(self.now, -2.5)
+        value = sharp_fair_value(sharp + mismatched, home=self.home, away=self.away, now=self.now, event_id='game')
+        self.assertEqual(value['state'], 'reference_unavailable')
+        self.assertEqual(value['comparisons'], [])
         self.assertIsNone(value['bestUsOffer'])
         self.assertIsNone(value['edgeVsSharp'])
         whole = self.quotes(self.now, -3)
-        value = sharp_fair_value(whole + [{**o, 'bookKey': 'pinnacle'} for o in whole], home=self.home, away=self.away)
+        value = sharp_fair_value(whole + [{**o, 'bookKey': 'pinnacle'} for o in whole], home=self.home, away=self.away, now=self.now, event_id='game')
+        self.assertEqual(value['state'], 'observed')
+        self.assertEqual(value['probabilityMeaning'], 'market_implied_conditional_on_no_push')
+        self.assertEqual(len(value['comparisons']), 2)
         self.assertIsNone(value['edgeVsSharp'])
+        self.assertIsNone(value['bestUsOffer'])
+        stale = sharp_fair_value(sharp + q, home=self.home, away=self.away, now=self.now + timedelta(minutes=6), event_id='game')
+        self.assertEqual(stale['state'], 'sharp_unavailable')
+        self.assertEqual(stale['comparisons'], [])
+
+    def test_compose_market_uses_present_clock_and_rejects_wrong_game_identity(self):
+        from backend.research_view import compose_decision
+        row = self.freeze()
+        later = self.now + timedelta(minutes=1)
+        quotes = self.quotes(later, -4)
+        complete = quotes + [{**q, 'bookKey': 'pinnacle'} for q in quotes]
+        self.db.save('odds', 'nba:spreads', {'quotes': complete}, later)
+        fresh = compose_decision(self.db, row, later)
+        self.assertEqual(fresh['sharpFair']['state'], 'observed')
+        self.assertEqual(fresh['pick']['tier'], 'NOT_EVALUATED')
+        stale = compose_decision(self.db, row, later + timedelta(minutes=6))
+        self.assertEqual(stale['sharpFair']['state'], 'sharp_unavailable')
+        self.assertIsNone(stale['pick']['fairProbability'])
+        newest = later + timedelta(minutes=7)
+        quotes = self.quotes(newest, -4)
+        wrong = {**quotes[0], 'kickoff': (self.tip + timedelta(minutes=10)).isoformat()}
+        self.db.save('odds', 'nba:spreads', {'quotes': quotes + [{**q, 'bookKey': 'pinnacle'} for q in quotes] + [wrong]}, newest)
+        self.assertEqual(compose_decision(self.db, row, newest)['sharpFair']['state'], 'sharp_unavailable')
 
     def test_calibration_grades_exact_side_and_quote_only_once(self):
         quote = self.quotes(self.now, -4.5)[1]

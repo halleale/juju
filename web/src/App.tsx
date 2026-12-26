@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
+  askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login,
   promoteChallenger, rollbackChampion, saveBankroll,
 } from './api';
 import {
@@ -76,6 +76,7 @@ function LoginBox() {
     event.preventDefault();
     try {
       await login(username, password);
+      setPassword('');
       window.location.reload();
     } catch {
       setMessage('Sign-in failed');
@@ -91,15 +92,16 @@ function LoginBox() {
   );
 }
 
-function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample'>) {
+function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly'>) {
   if (game.sample) return 'Sample';
+  if (game.scheduleOnly) return 'Scheduled';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
   return 'Market only';
 }
 
-function VerdictBadge({ game }: { game: Pick<Game, 'researchStatus' | 'sample'> }) {
-  return <span className={`badge ${game.researchStatus === 'sourced' && !game.sample ? 'play' : 'pass'}`}>{coverageLabel(game)}</span>;
+function VerdictBadge({ game }: { game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly'> }) {
+  return <span className={`badge ${game.researchStatus === 'sourced' && !game.sample && !game.scheduleOnly ? 'play' : 'pass'}`}>{coverageLabel(game)}</span>;
 }
 
 function LeaguePill({ league }: { league?: string }) {
@@ -112,7 +114,9 @@ function Team({ name }: { name: string }) {
 }
 
 function dateKey(value: string) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
+  const get = (key: string) => parts.find(part => part.type === key)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
 function SlatePage() {
@@ -122,9 +126,8 @@ function SlatePage() {
   const [data, setData] = useState<SlateResponse | null>(null);
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshNote, setRefreshNote] = useState('');
   const [onlyResearch, setOnlyResearch] = useState(false);
-  const [showUpcoming, setShowUpcoming] = useState(false);
+  const selectedDate = params.get('date');
   const [updates, setUpdates] = useState<FeedResponse | null>(null);
   const requestId = useRef(0);
   async function reload() {
@@ -146,43 +149,57 @@ function SlatePage() {
     loadSlate().then(slate => { if (id === requestId.current) setData(slate); })
       .catch(err => { if (id === requestId.current) setError(err.message); });
     loadFeed().then(feed => { if (id === requestId.current) setUpdates(feed); }).catch(() => {});
-    return () => { requestId.current += 1; };
+    // Poll saved data only; the exclusive worker owns paid collection.
+    const timer = window.setInterval(reload, 60_000);
+    return () => { requestId.current += 1; window.clearInterval(timer); };
   }, []);
-  async function collect(stage: 'odds' | 'research') {
-    setRefreshing(true);
-    setRefreshNote(stage === 'odds' ? 'Collecting market data…' : 'Checking web sources…');
-    try {
-      const result = await refreshLiveOdds(stage);
-      setData(result.slate);
-      setRefreshNote(result.ok ? (stage === 'odds' ? 'Market collection finished. Check timestamps below.' : 'Research job finished. Check individual game coverage.') : (result.detail || result.reason || 'Collection did not complete.'));
-      loadFeed().then(setUpdates).catch(() => {});
-    } catch (err) {
-      setRefreshNote(err instanceof Error ? err.message : 'Refresh failed.');
-    } finally { setRefreshing(false); }
+  const dateCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of Object.values(data?.leagues || {})) {
+      if (league && group.league !== league) continue;
+      const games = [...group.games, ...(group.upcoming || []).filter(g => !group.games.some(b => b.eventId === g.eventId))];
+      for (const game of games) {
+        const date = dateKey(game.kickoff);
+        counts.set(date, (counts.get(date) || 0) + 1);
+      }
+    }
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [data, league]);
+  const activeDate = selectedDate && dateCounts.some(([date]) => date === selectedDate)
+    ? selectedDate : dateCounts[0]?.[0];
+  function changeFilter(key: 'league' | 'date', value: string) {
+    const next = new URLSearchParams(params);
+    if (value === 'all') next.delete(key); else next.set(key, value);
+    setParams(next);
   }
   const groups = useMemo(() => {
     if (!data) return [];
     return Object.values(data.leagues).filter(group => !league || league === group.league).map(group => {
-      const today = dateKey(data.generatedAt);
-      const games = group.games.filter(g => showUpcoming || data.demoFixtures || dateKey(g.kickoff) === today);
-      const pending = (group.upcoming || []).filter(g => (showUpcoming || data.demoFixtures || dateKey(g.kickoff) === today) && !group.games.some(b => b.eventId === g.eventId));
-      return { ...group, games, pending };
+      const forDate = (g: {kickoff: string}) => !activeDate || dateKey(g.kickoff) === activeDate;
+      const games = group.games.filter(g => forDate(g) && (!onlyResearch || !g.scheduleOnly));
+      const pending = (group.upcoming || []).filter(g => forDate(g) && !group.games.some(b => b.eventId === g.eventId));
+      const scheduled = group.games.filter(g => forDate(g) && g.scheduleOnly).length;
+      return { ...group, games, pending, scheduled, researched: group.games.filter(g => forDate(g) && !g.scheduleOnly).length };
     });
-  }, [data, league, showUpcoming]);
-  const researched = groups.reduce((sum, group) => sum + group.games.length, 0);
-  const pending = groups.reduce((sum, group) => sum + group.pending.length, 0);
+  }, [data, league, activeDate, onlyResearch]);
+  const researched = groups.reduce((sum, group) => sum + group.researched, 0);
+  const pending = groups.reduce((sum, group) => sum + group.pending.length + group.scheduled, 0);
   const recent = (updates?.events || []).filter(event => event.kind !== 'sample' && (!league || event.league === league)).slice(0, 2);
   return (
     <section>
       <div className="page-heading">
-        <div><p className="eyebrow">{data ? formatKickoff(data.generatedAt).split(',').slice(0, 2).join(',') : 'Pregame research'}</p><h2 className="page-title">{showUpcoming ? 'Upcoming slate' : 'Today’s slate'}</h2></div>
+        <div><p className="eyebrow">{data ? formatKickoff(data.generatedAt).split(',').slice(0, 2).join(',') : 'Pregame research'}</p><h2 className="page-title">Upcoming slate</h2></div>
         <button type="button" className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing ? 'Refreshing…' : '↻ Refresh view'}</button>
       </div>
       <div className="filters" aria-label="Filter by sport">
-        {LEAGUES.map(item => <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`} aria-pressed={(!league && item === 'all') || league === item} onClick={() => setParams(item === 'all' ? {} : { league: item })}>{item === 'all' ? 'All sports' : leagueShort(item)}</button>)}
-        <button className={`chip ${showUpcoming ? 'active' : ''}`} aria-pressed={showUpcoming} onClick={() => setShowUpcoming(!showUpcoming)}>Upcoming</button>
+        {LEAGUES.map(item => <button key={item} className={`chip ${(!league && item === 'all') || league === item ? 'active' : ''}`} aria-pressed={(!league && item === 'all') || league === item} onClick={() => changeFilter('league', item)}>{item === 'all' ? 'All sports' : leagueShort(item)}</button>)}
         <button className={`chip ${onlyResearch ? 'active' : ''}`} aria-pressed={onlyResearch} onClick={() => setOnlyResearch(!onlyResearch)}>Research available</button>
       </div>
+      {dateCounts.length > 0 && <div className="filters" aria-label="Game dates">
+        {dateCounts.map(([date, count]) => <button key={date} className={`chip ${date === activeDate ? 'active' : ''}`} aria-pressed={date === activeDate} onClick={() => changeFilter('date', date)}>
+          {new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))} · {count}
+        </button>)}
+      </div>}
       {error && <p className="bad" role="alert">{error}</p>}
       {!data && !error && <p className="muted" role="status">Loading saved research…</p>}
       {data && <>
@@ -195,7 +212,7 @@ function SlatePage() {
         <div className="section-heading"><h3>Matchups</h3><span className="meta">Times shown in your local zone · slate date ET</span></div>
         {groups.map(group => <section className="league-block" key={group.league}>
           <div className="league-head"><h2>{group.title}</h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p></div>
-          {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} {showUpcoming ? 'upcoming' : 'today'}. Coverage may be incomplete.</p>}
+          {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} for this date. Coverage may be incomplete.</p>}
           <div className="cards">{group.games.map(game => <GameCard key={game.decisionKey} game={game}/>)}
             {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span></div><Team name={game.away}/><Team name={game.home}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
           </div>
@@ -205,8 +222,7 @@ function SlatePage() {
         <details className="panel admin-panel"><summary>Data and research settings</summary>
           <p className="meta">{data.webResearch?.detail || 'Web research status unavailable.'}</p>
           <p className="meta">{data.oddsQuota?.creditsRemaining != null ? `${data.oddsQuota.creditsRemaining} provider credits remaining` : 'Provider balance unavailable.'}{data.oddsQuota ? ` · ${data.oddsQuota.dailyReservedCredits}/${data.oddsQuota.dailyLimit} reserved today` : ''}</p>
-          <div className="actions"><button type="button" onClick={() => collect('odds')} disabled={refreshing || !data.oddsConfigured}>Collect odds</button><button type="button" className="chip" onClick={() => collect('research')} disabled={refreshing || !data.webResearch?.configured}>Run web research</button></div>
-          {refreshNote && <p className="muted" role="status">{refreshNote}</p>}
+          <p className="meta">Refresh view reads saved data only. Collection runs separately when enabled.</p>
         </details>
       </>}
     </section>
@@ -220,8 +236,8 @@ function GameCard({ game }: { game: Game }) {
   return <Link className="game-card" to={`/games/${game.league}/${game.eventId}`}>
     <div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><VerdictBadge game={game}/></div>
     {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team}/><span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span></div>; })}
-    <p className="meta saved-label">{book || 'No saved book'} · Saved {formatKickoff(game.savedAt)}</p>
-    <p className="thesis-line">{summary}</p>
+    <p className="meta saved-label">{game.scheduleOnly ? 'Schedule saved' : (book || 'No saved book')} · {formatKickoff(game.savedAt)}</p>
+    <p className="thesis-line">{game.scheduleOnly ? 'Odds and analysis not yet available.' : summary}</p>
     <span className="card-cta">View research <span>→</span></span>
   </Link>;
 }
@@ -272,6 +288,17 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   }, [league, eventId]);
   if (error) return <><Link className="back" to="/">← Today’s slate</Link><p className="bad" role="alert">{error}</p></>;
   if (!game) return <p className="muted" role="status">Loading matchup research…</p>;
+  if (game.scheduleOnly) return <article>
+    <Link className="back" to="/">← Upcoming games</Link>
+    <section className="hero">
+      <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
+      <h1>{game.away} <span className="at">at</span> {game.home}</h1>
+      <VerdictBadge game={game}/>
+      <p>{game.scheduleSource ? 'Fixture listed by the market data provider.' : 'Schedule verified.'} Current odds and analysis are not available yet.</p>
+      <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
+      {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
+    </section>
+  </article>;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
   const research = game.webResearch;

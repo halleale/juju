@@ -51,3 +51,6 @@ public/
 # generated native folders
 /ios
 /android
+
+# Local standalone deployment secrets
+.env.standalone

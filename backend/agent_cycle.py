@@ -82,9 +82,13 @@ def collect_finals(client, league):
         raise ProviderError('Scores credential is not configured.')
     now = client.clock()
     from .odds_config import daily_credit_limit, monthly_credit_limit
+    from .collection_control import controlled_odds, live_worker
+    from .providers import request
+    if client.transport is request and not live_worker():
+        raise BudgetExceeded('Live collection is held.')
     ticket = client.store.reserve('odds', 2, daily_credit_limit(), monthly_credit_limit(), now)
     params = urlencode({'apiKey':key,'daysFrom':2,'dateFormat':'iso'})
-    body, headers = client.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/scores?{params}')
+    body, headers = controlled_odds(client, f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/scores?{params}', f'{league}:scores', 2)
     try:
         cost = int({k.lower():v for k,v in headers.items()}.get('x-requests-last', '2'))
     except (ValueError, TypeError):
@@ -373,7 +377,6 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         prefetched={}
         if collect:
-            from concurrent.futures import ThreadPoolExecutor
             def pull(league):
                 older=db.recent('odds',f'{league}:spreads',1)
                 current=older[0] if older else None
@@ -381,9 +384,10 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                     return league, _refresh_league_odds(client, league, current), None
                 except ProviderError as exc:
                     return league, None, exc
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                for league, snap, error in pool.map(pull, LEAGUES):
-                    prefetched[league]=(snap, error)
+            # Shared quota reconciliation serializes paid provider traffic.
+            for league in LEAGUES:
+                league, snap, error = pull(league)
+                prefetched[league]=(snap, error)
         for league in LEAGUES:
             warnings=[]
             odds_refresh_failed=False

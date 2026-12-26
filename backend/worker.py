@@ -21,13 +21,23 @@ LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
 def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
+    from .providers import request
+    from .collection_control import worker_cycle
     try:
+        # Always serialize prospective registration, research and saved-data writes.
+        # Live transport additionally needs the dedicated provider/migration lock.
         with client.store.exclusive('agent'):
+            if collect and client.transport is request:
+                with worker_cycle(client.store):
+                    return _cycle(client, collect, college_official_notes, research, include_context)
             return _cycle(client, collect, college_official_notes, research, include_context)
     except ResearchBusy:
         # A skipped request must not replace the active worker's health receipt.
         return {'status': 'busy', 'finishedAt': client.clock().isoformat(),
                 'recommendationsEnabled': False, 'alerts': []}
+    except BudgetExceeded as exc:
+        return {'status': 'held', 'reason': str(exc), 'finishedAt': client.clock().isoformat(),
+                'recommendationsEnabled': False}
 
 
 def _cycle(client, collect, college_official_notes, research, include_context):

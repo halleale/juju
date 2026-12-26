@@ -1,11 +1,16 @@
-"""Pinnacle no-vig fair value and best available US offer. Diagnostic only."""
-from .briefing import break_even
+"""Exact-market, no-vig market price diagnostics, never model probabilities."""
 from math import isfinite
-from .odds_config import SHARP_BOOK, US_BOOKS
+
+from .odds_config import SHARP_BOOK
+from .providers import timestamp, quote_status
+from .store import utcnow
+
+REFERENCE_BOOK = 'draftkings'
+CROSS_CHECK_BOOK = 'fanduel'
 
 
 def american_implied(odds):
-    if not isinstance(odds, int) or abs(odds) < 100:
+    if type(odds) is not int or abs(odds) < 100:
         return None
     return 100 / (odds + 100) if odds > 0 else abs(odds) / (abs(odds) + 100)
 
@@ -15,64 +20,98 @@ def no_vig_pair(first_odds, second_odds):
     if first is None or second is None:
         return None
     total = first + second
-    if total <= 0:
-        return None
     return first / total, second / total
 
 
-def _pair(quotes, book, market, home, away):
-    rows = [q for q in quotes if q.get('bookKey') == book and q.get('market') == market]
-    def unique(side):
-        matches = [q for q in rows if q.get('selection') == side]
-        return matches[0] if len(matches) == 1 else None
-    return (unique('Over'), unique('Under')) if market == 'Total' else (unique(home), unique(away))
+def _identity(q):
+    return (q.get('eventId'), q.get('league'), q.get('home'), q.get('away'),
+            timestamp(q.get('kickoff')), q.get('period'), q.get('market'))
 
 
-def _comparable_us_offers(quotes, market, sharp_home, sharp_away):
-    lines = {q['selection']: q.get('line') for q in (sharp_home, sharp_away)}
-    return [q for q in quotes if q.get('bookKey') in US_BOOKS and q.get('market') == market
-            and q.get('selection') in lines and q.get('line') == lines[q['selection']]
-            and american_implied(q.get('odds')) is not None]
+def _valid_line(line):
+    return type(line) in (int, float) and isfinite(line)
 
 
-def sharp_fair_value(quotes, *, home, away, market='Spread'):
-    """Return Pinnacle no-vig fair prices and the best US book offer for the same market."""
-    sharp_home, sharp_away = _pair(quotes, SHARP_BOOK, market, home, away)
-    if not sharp_home or not sharp_away:
-        return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
-    first, second = sharp_home.get('line'), sharp_away.get('line')
-    if (type(first) not in (int, float) or type(second) not in (int, float)
-            or not isfinite(first) or not isfinite(second)
-            or (market == 'Spread' and first != -second) or (market == 'Total' and first != second)):
-        return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
-    fair = no_vig_pair(sharp_home['odds'], sharp_away['odds'])
-    if not fair:
-        return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
-    home_fair, away_fair = fair
-    # Whole-point quotes can push: a two-sided implied probability is conditional
-    # on a decided result, not an unconditional cover probability.
-    candidates = _comparable_us_offers(quotes, market, sharp_home, sharp_away)
-    def difference(q):
-        probability = home_fair if q['selection'] == sharp_home['selection'] else away_fair
-        return probability - break_even(q['odds'])
-    best = max(candidates, key=difference, default=None)
-    edge = difference(best) if best is not None and first % 1 else None
-    return {
-        'state': 'observed',
-        'bookKey': SHARP_BOOK,
-        'market': market,
-        'fairHomeProb': round(home_fair, 4),
-        'fairAwayProb': round(away_fair, 4),
-        'fairHomeLine': sharp_home.get('line'),
-        'fairAwayLine': sharp_away.get('line'),
-        'sharpHomeOdds': sharp_home['odds'],
-        'sharpAwayOdds': sharp_away['odds'],
-        'bestUsOffer': None if not best else {
-            'bookKey': best['bookKey'], 'selection': best['selection'],
-            'line': best.get('line'), 'odds': best['odds'],
-        },
-        'edgeVsSharp': None if edge is None else round(edge, 4),
-        'comparisonBasis': 'same_side_same_number',
-        'probabilityBasis': 'market_implied_not_model',
-        'recommendationsEnabled': False,
-    }
+def _fresh(q, now):
+    if not q.get('providerUpdatedAt'):
+        return False
+    ingested = timestamp(q.get('ingestedAt'))
+    updated = timestamp(q.get('providerUpdatedAt'))
+    return bool(ingested and updated and updated <= ingested <= now
+                and quote_status(q, now) == 'current')
+
+
+def _pair(quotes, book, market, sides, now):
+    rows = [q for q in quotes if q.get('bookKey') == book]
+    # Never choose arbitrarily among duplicated, alternate, or three-way outcomes.
+    if len(rows) != 2 or {q.get('selection') for q in rows} != set(sides):
+        return None
+    first, second = (next(q for q in rows if q['selection'] == side) for side in sides)
+    if not all(_fresh(q, now) and american_implied(q.get('odds')) is not None for q in (first, second)):
+        return None
+    for field in ('providerUpdatedAt', 'ingestedAt'):
+        if timestamp(first.get(field)) != timestamp(second.get(field)):
+            return None
+    a, b = first.get('line'), second.get('line')
+    if market == 'Spread':
+        matched = _valid_line(a) and _valid_line(b) and a == -b
+    elif market == 'Total':
+        matched = _valid_line(a) and _valid_line(b) and a == b
+    else:
+        matched = market == 'Moneyline' and a is None and b is None
+    return (first, second) if matched else None
+
+
+def _same_lines(a, b):
+    return all(x.get('selection') == y.get('selection') and x.get('line') == y.get('line')
+               and timestamp(x.get('ingestedAt')) == timestamp(y.get('ingestedAt'))
+               for x, y in zip(a, b))
+
+
+def _offer(quote):
+    return {key: quote.get(key) for key in ('eventId', 'league', 'home', 'away', 'kickoff', 'period', 'market',
+                                           'bookKey', 'selection', 'line', 'odds', 'providerUpdatedAt', 'ingestedAt')}
+
+
+def sharp_fair_value(quotes, *, home, away, market='Spread', now=None, event_id=None):
+    """Compare matched full-game two-way prices. DK is the reference, FD only cross-checks."""
+    now = now or utcnow()
+    result = {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market,
+              'diagnosticOnly': True, 'modelValidated': False, 'recommendationsEnabled': False,
+              'probabilityMeaning': 'market_implied_conditional_on_no_push',
+              'referenceBook': REFERENCE_BOOK, 'crossCheckBook': CROSS_CHECK_BOOK,
+              'bestUsOffer': None, 'edgeVsSharp': None, 'comparisons': []}
+    rows = [q for q in quotes if q.get('market') == market]
+    identities = {_identity(q) for q in rows}
+    if len(identities) != 1:
+        return result
+    identity, = identities
+    eid, league, h, a, kickoff, period, _ = identity
+    if not eid or not league or not home or not away or home == away or (h, a) != (home, away) or not kickoff or period != 'full_game' or (event_id is not None and eid != event_id):
+        return result
+    sides = ('Over', 'Under') if market == 'Total' else (home, away)
+    sharp = _pair(rows, SHARP_BOOK, market, sides, now)
+    if not sharp:
+        return result
+    fair = no_vig_pair(sharp[0]['odds'], sharp[1]['odds'])
+    result.update(state='reference_unavailable', eventId=eid, league=league,
+                  fairHomeProb=round(fair[0], 4), fairAwayProb=round(fair[1], 4),
+                  fairHomeLine=sharp[0].get('line'), fairAwayLine=sharp[1].get('line'),
+                  sharpHomeOdds=sharp[0]['odds'], sharpAwayOdds=sharp[1]['odds'])
+    dk = _pair(rows, REFERENCE_BOOK, market, sides, now)
+    if not dk or not _same_lines(sharp, dk):
+        return result
+    fd = _pair(rows, CROSS_CHECK_BOOK, market, sides, now)
+    result['state'] = 'observed'
+    result['referenceOffers'] = [_offer(q) for q in dk]
+    result['crossCheckOffers'] = [_offer(q) for q in fd] if fd and _same_lines(sharp, fd) else []
+    for index in range(2):
+        implied = american_implied(dk[index]['odds'])
+        result['comparisons'].append({
+            'selection': sides[index], 'line': dk[index].get('line'),
+            'referenceOffer': _offer(dk[index]), 'marketNoVigProbability': round(fair[index], 4),
+            'referenceImpliedProbability': round(implied, 4),
+            'marketPriceDifference': round(fair[index] - implied, 4),
+        })
+    # No "best" side is chosen; legacy edge/offer fields intentionally remain null.
+    return result

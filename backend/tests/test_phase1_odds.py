@@ -23,6 +23,7 @@ def quote(book, selection, line, odds, market='Spread'):
         'eventId': 'game1', 'league': 'nfl', 'home': 'Home', 'away': 'Away',
         'kickoff': (NOW + timedelta(hours=3)).isoformat(), 'market': market,
         'selection': selection, 'line': line, 'odds': odds, 'bookKey': book,
+        'period': 'full_game', 'providerUpdatedAt': AT, 'ingestedAt': AT, 'timestampScope': 'market',
     }
 
 
@@ -53,13 +54,17 @@ class Phase1OddsTests(TestCase):
         fair = no_vig_pair(-110, -110)
         self.assertAlmostEqual(fair[0], 0.5)
         quotes = [
-            quote('pinnacle', 'Home', -3.5, -115), quote('pinnacle', 'Away', 3.5, -105),
-            quote('draftkings', 'Home', -3.5, -110), quote('fanduel', 'Home', -2.5, -105),
+            quote('pinnacle', 'Home', -3, -115), quote('pinnacle', 'Away', 3, -105),
+            quote('draftkings', 'Home', -3, -110), quote('draftkings', 'Away', 3, -110),
+            quote('fanduel', 'Home', -2.5, -105), quote('fanduel', 'Away', 2.5, -115),
         ]
-        result = sharp_fair_value(quotes, home='Home', away='Away')
+        result = sharp_fair_value(quotes, home='Home', away='Away', now=NOW, event_id='game1')
         self.assertEqual(result['state'], 'observed')
-        self.assertEqual(result['bestUsOffer']['bookKey'], 'draftkings')
-        self.assertIsNotNone(result['edgeVsSharp'])
+        self.assertIsNone(result['bestUsOffer'])
+        self.assertIsNone(result['edgeVsSharp'])
+        self.assertEqual(len(result['comparisons']),2)
+        self.assertEqual(result['referenceOffers'][0]['bookKey'], 'draftkings')
+        self.assertEqual(result['crossCheckOffers'], [])
         self.assertLess(result['fairHomeProb'] + result['fairAwayProb'], 1.01)
 
     def test_paid_tier_credit_defaults_and_region_cost(self):
@@ -135,9 +140,10 @@ class Phase1OddsTests(TestCase):
             self.assertIn('receipt', ok.json())
             refresh = client.post('/api/refresh')
             self.assertEqual(refresh.status_code, 200)
-            self.assertEqual(refresh.json()['reason'], 'odds_key_unset')
+            self.assertEqual(refresh.json()['reason'], 'standalone_worker_owns_collection')
             again = client.post('/api/refresh')
-            self.assertEqual(again.status_code, 429)
+            self.assertEqual(again.status_code, 200)
+            self.assertFalse(again.json()['ok'])
         hosted = {
             'CURSOR_APP_ID': 'app_test',
             'RESEARCH_DB_PATH': str(Path(temp.name) / 'hosted-refresh.sqlite'),

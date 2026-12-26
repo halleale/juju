@@ -1,0 +1,102 @@
+# Juju standalone rollout
+
+The repository is the source of truth. Juju's production processes are not
+coding agents. Both development tools may submit code changes through pull
+requests; neither owns the scheduler, credentials, database, or live research.
+
+## Runtime
+
+One Docker image, two process roles, one PostgreSQL database:
+- **web**: FastAPI serves the mobile-first React bundle, owner login, stored
+  schedules, and saved research. The web process has no provider credentials.
+  Refresh reloads stored data; it never initiates acquisition.
+- **worker**: headless background worker, no public port, one active cycle
+  protected by a PostgreSQL advisory lock; a separate shared cycle lock also
+  serializes saved-data research and prospective grading. It owns provider keys, scheduling
+  and import/settlement. Historical research remains append-only.
+- **database**: persistent, backed-up PostgreSQL. Production roles fail closed
+  if PostgreSQL is unavailable. SQLite is for local offline tests only.
+
+`compose.standalone.yml` is a portable two-process reference deployment,
+not a provisioned environment. Supply an existing or newly approved managed
+PostgreSQL connection with TLS verification, and put a TLS reverse proxy in
+front of the private loopback-bound web port. Do not expose the database or
+worker publicly. Session-pinned PostgreSQL connections are required; do not
+use a transaction pooler for the session advisory lock.
+
+Copy `.env.standalone.example` to a private mode-0600 file; use the hosting
+provider's secrets manager for every production credential. GitHub Actions
+secrets do not automatically appear in the host runtime. The web container
+receives owner authentication secrets but not provider keys. The worker
+receives provider keys but not owner password/session secret. Explicit
+`JUJU_AUTH_MODE=local` rejects Cursor identity, gateway, and development
+loopback bypass; legacy deployment adapters are retained only for compatibility.
+
+## Cutover gates
+
+1. Keep all old collectors and paid research disabled. Remove existing hosted
+   worker, scheduled cron, and user-triggered refresh paths before activation.
+2. Provision staging and production PostgreSQL, back up the old store, and
+   verify actual restores. Use `LEGACY_IMPORT.md` for the offline archival
+   import. The isolated PostgreSQL migration is verified in CI using synthetic fixtures;
+   test actual restore on hosted staging before permitting a production migration. Keep raw historical
+   odds out of the current market namespace until exact source/identity
+   normalization has been reviewed. Never commit the data, secrets, or DB.
+3. Verify `/health` for process liveness, `/ready` for configured DB
+   connectivity, and authenticated reads of all three leagues. Simulate
+   multiple workers, restart during a request, stale quote, and quota drift.
+   Verify logout/session handling and TLS on the actual host.
+4. Reconcile the provider billing-period usage against actual current receipts
+   and ensure every other consumer of the key is stopped. The shared
+   `provider_control` row is deliberately absent by default; setting keys
+   or `JUJU_LIVE_COLLECTION=1` alone cannot turn acquisition on. The worker
+   also requires a shared PostgreSQL lock and a durable pending request claim.
+   A failed or ambiguous request remains pending and blocks subsequent
+   acquisition until independently reconciled. Never reset usage counters
+   or a pending claim to get around this stop condition. Confirm the actual provider billing-cycle boundary; the operator control
+   period uses explicit authorized ISO timestamps `start/end` (end exclusive),
+   not a calendar month.
+5. Paid OpenAI research has a separate default-off activation flag and
+   lifetime micro-dollar ledger with a worst-case reservation per game.
+   Require independently verified prior accounted spend and prepaid remaining
+   balance, dated price proof, authorized expiry, and exact provider receipts.
+   No assumed opening balance or provider key expiry is embedded in source.
+   No retry or model fallback; ambiguous cost stops subsequent requests.
+   Validate this guard in staging before enabling it. Current historical
+   receipts and exact market data may be reviewed without paid research.
+6. Enable the one worker only after those checks pass, using the existing
+   included quota and a conservative daily cap. Observe a complete live
+   acquisition cycle, confirm provider debit and saved exact timestamped
+   rows, then verify the signed-in UI. Enable further capabilities separately.
+7. Retire legacy schedules and deploys only after successful reconciliation;
+   retain recoverable backups. Rollback is hold first, then restore the last
+   known good version and database.
+
+## What this branch verifies offline
+
+- Recovered source data can be migrated idempotently without a provider call.
+- Genuine fresh schedule-only fixtures can appear independently of quotes in
+  NFL, NBA and men's college basketball; upcoming dates are selectable.
+  Verified legacy proofs expire rather than masquerade as current. The
+  standalone worker stores actual provider event-list observations for
+  future schedule display; these do not establish complete official coverage.
+- Current native market quotes must match event, period, selection, exact
+  line, and capture time across a mirrored pair. DraftKings is the reference;
+  FanDuel is a check. Market no-vig values are not calibrated forecasts.
+- The UI never labels an unvalidated market comparison as a betting pick or
+  assigns it a stake; existing experimental model work is not auto-promoted.
+- The prospective cutoff registry and exact-offer grading run under the
+  shared cycle lock, retain explicit abstentions for existing saved decisions,
+  and do not activate a model. Schedule-only fixture alignment is still required
+  for full prospective denominator coverage.
+- CI includes a disposable local mobile Chromium smoke for authenticated
+  navigation, matchup tabs, schedule-only details, results and read-only refresh.
+  No real credentials, provider calls, or historical data are used there.
+
+## Remaining work
+
+Prove PostgreSQL concurrency, worker restart and hosted health in a real
+staging environment; complete native official schedule/source adapters and
+historical odds/result training mappings; connect real pregame evidence to
+sport-specific prospectively graded models; verify the cumulative AI budget
+guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.

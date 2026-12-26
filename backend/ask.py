@@ -64,10 +64,11 @@ def _game_answer(row, question, now):
     if match := LINE_ASK.search(question):
         hypothetical = float(match.group(1))
         stress = scenario_stress(row, thesis, hypothetical)
-        text = (f"{stress['detail']} Stance remains a research label, not a public pick. "
-                f"Current stance: {stance.get('label') or 'PASS'}.")
+        text = (f"{stress['detail']} Current forecast status: {row.get('verdictLabel') or 'NOT_EVALUATED'}. "
+                'The internal research stance is not a public pick.')
     elif re.search(r'why did you pass|why pass|why.*pass', lowered):
-        text = (f"Research stance is {stance.get('label') or 'PASS'} because {_reason(stance.get('reason'))}. "
+        text = (f"Forecast status: {row.get('verdictLabel') or 'NOT_EVALUATED'}. "
+                f"Research limitation: {_reason(stance.get('reason'))}. "
                 f"{thesis.get('bear') or reasoning.get('countercase')} Public picks stay gated.")
     elif re.search(r'line history|line move|steam|book comparison|books?', lowered):
         text = _market_text(row, market)
@@ -159,26 +160,7 @@ def _maybe_llm(row, question, now, transport):
 
 
 def _complete(packet):
-    from .llm_key import llm_api_key
-    key = llm_api_key()
-    base = os.getenv('JUJU_LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
-    model = os.getenv('JUJU_LLM_MODEL', 'gpt-4o-mini')
-    body = json.dumps({
-        'model': model, 'temperature': 0,
-        'response_format': {'type': 'json_object'},
-        'messages': [
-            {'role': 'system', 'content': (
-                'You are Juju, a research copilot. Use ONLY the frozen JSON evidence. '
-                'Never invent lines, prices, injuries, probabilities, or picks. '
-                'Return JSON with answer and citations (array of {claim, sourceUrl, observedAt}).')},
-            {'role': 'user', 'content': json.dumps(packet, default=str)},
-        ],
-    }).encode()
-    req = Request(base + '/chat/completions', data=body, method='POST',
-                  headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
-    with urlopen(req, timeout=30) as response:
-        payload = json.loads(response.read().decode())
-    return payload['choices'][0]['message']['content']
+    raise ValueError('Paid LLM calls are held pending budget reconciliation.')
 
 
 def _performance_answer(db, lowered, now):

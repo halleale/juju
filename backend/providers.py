@@ -30,6 +30,8 @@ def timestamp(value):
 
 
 def request(url, headers=None):
+    from .collection_control import allow_external_transport
+    allow_external_transport(url)
     # Preserve TLS verification. Never surface an exception URL: odds keys are in query parameters.
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'juju-research/0.1', **(headers or {})})
@@ -103,11 +105,15 @@ class Providers:
     def events(self, league):
         if league not in SPORTS:
             raise ValueError('Unsupported league')
+        previous = self.cached('provider-events', league, 1800)
+        if previous:
+            return previous['data']['events']
         key = os.environ.get('ODDS_API_KEY')
         if not key:
             raise ProviderError('ODDS_API_KEY is not configured on the server.')
         params = urllib.parse.urlencode({'apiKey': key, 'dateFormat': 'iso'})
-        body, _ = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/events?{params}')
+        from .collection_control import controlled_odds
+        body, _ = controlled_odds(self, f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/events?{params}', f'{league}:events', 0)
         try:
             raw = json.loads(body)
         except (ValueError, TypeError):
@@ -118,9 +124,13 @@ class Providers:
         for event in raw:
             if not isinstance(event, dict) or event.get('sport_key') != SPORTS[league]:
                 continue
-            if timestamp(event.get('commence_time')) and event.get('id'):
+            if timestamp(event.get('commence_time')) and event.get('id') and event.get('home_team') and event.get('away_team') and event.get('home_team') != event.get('away_team'):
                 rows.append({'eventId': event['id'], 'kickoff': event['commence_time'],
                              'home': event.get('home_team'), 'away': event.get('away_team')})
+        if len(rows) != len(raw) or len({row['eventId'] for row in rows}) != len(rows):
+            raise ProviderError('Incomplete or duplicate provider event response.')
+        self.store.save('provider-events', league, {'events': rows, 'source': 'The Odds API events',
+                        'providerCoverageOnly': True}, self.clock())
         return rows
 
     def odds(self, league, market='all', ttl=None, closing=False):
@@ -145,9 +155,12 @@ class Providers:
                 remaining = None
             if remaining is not None and remaining < credits:
                 raise BudgetExceeded('Reported provider quota is insufficient; no request was sent. Recheck the allowance after a plan reset or change.')
+        from .collection_control import controlled_odds, live_worker
+        if self.transport is request and not live_worker():
+            raise BudgetExceeded('Live collection is held.')
         ticket = self.store.reserve('odds', credits, daily_credit_limit(), monthly_credit_limit(), self.clock())
         params = urllib.parse.urlencode({'apiKey': key, 'regions': ','.join(REGIONS), 'markets': markets, 'oddsFormat': 'american', 'dateFormat': 'iso', 'includeLinks': 'true'})
-        body, headers = self.transport(f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/odds?{params}')
+        body, headers = controlled_odds(self, f'https://api.the-odds-api.com/v4/sports/{SPORTS[league]}/odds?{params}', target, credits)
         headers = {k.lower(): v for k, v in headers.items()}
         try:
             actual = max(credits, int(headers.get('x-requests-last', str(credits))))

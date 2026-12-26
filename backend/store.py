@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 SQLITE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -20,6 +20,21 @@ CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -32,6 +47,21 @@ CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -44,6 +74,10 @@ class BudgetExceeded(Exception):
 class ResearchBusy(Exception):
     """Another process is already running the research cycle."""
     pass
+
+
+def advisory_lock_key(name):
+    return int.from_bytes(hashlib.sha256(f'juju:{name}'.encode()).digest()[:8], 'big', signed=True)
 
 
 def utcnow():
@@ -90,7 +124,10 @@ class Store:
         with self.connect() as db:
             script = POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA
             if self.backend == 'postgres':
+                # Retain the main branch startup lock, then the standalone DDL lock.
+                # Provider controls use the former briefly; startup never initiates I/O.
                 db.execute('SELECT pg_advisory_xact_lock(87236402)')
+                db.execute('SELECT pg_advisory_xact_lock(87236404)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:
                     db.execute(statement)
             else:
@@ -128,7 +165,7 @@ class Store:
         """
         if self.backend == 'postgres':
             import psycopg
-            key = int.from_bytes(hashlib.sha256(f'juju:{name}'.encode()).digest()[:8], 'big', signed=True)
+            key = advisory_lock_key(name)
             with psycopg.connect(self.url, autocommit=True) as db:
                 if not db.execute('SELECT pg_try_advisory_lock(%s)', (key,)).fetchone()[0]:
                     raise ResearchBusy('Research is already running.')
@@ -268,6 +305,8 @@ def open_store(path=None):
     url = database_url()
     if url and is_postgres_url(url) and path is None:
         return Store(url=url)
+    if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
+        raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
     if published_runtime() and path is None:
         # Keep the published process alive if the platform database URL is not
         # present yet. Prefer Postgres whenever DATABASE_URL is set.
