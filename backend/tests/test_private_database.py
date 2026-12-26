@@ -141,6 +141,38 @@ class PrivateSchemaPostgresTests(TestCase):
             self.assertEqual(connect.call_count, 1)
         db.check_ready()
 
+    def test_release_gate_counts_only_post_cutoff_activity_and_rejects_pending(self):
+        from datetime import timedelta
+        from backend.release_verification import record_worker_receipt, verify_staging_release
+        db = self.store()
+        now = datetime.now(timezone.utc)
+        since = now - timedelta(minutes=15)
+        sha = 'a' * 40
+        with patch.dict(os.environ, {'JUJU_RELEASE_SHA': sha}, clear=True):
+            receipt = {'status': 'ok', 'mode': 'saved_replay',
+                       'intervalHintSeconds': 300, 'validationStatus': 'ok'}
+            record_worker_receipt(db, dict(receipt,
+                startedAt=(now-timedelta(minutes=7)).isoformat(),
+                finishedAt=(now-timedelta(minutes=6)).isoformat()), now-timedelta(minutes=6))
+            record_worker_receipt(db, dict(receipt,
+                startedAt=(now-timedelta(minutes=1)).isoformat(),
+                finishedAt=now.isoformat()), now)
+        with db.connect() as conn:
+            conn.execute("INSERT INTO provider_claims VALUES (%s,'odds','fixture',%s,1,'complete',1)",
+                         ('prior', (since-timedelta(seconds=1)).isoformat()))
+        with patch.dict(os.environ, {'JUJU_RELEASE_SHA': sha}, clear=True), \
+                patch('backend.release_verification.validate_environment', return_value='web'):
+            with db.read_scope():
+                self.assertTrue(verify_staging_release(db, sha, since, now)['passed'])
+            with db.connect() as conn:
+                conn.execute("INSERT INTO provider_claims VALUES (%s,'odds','fixture',%s,1,'pending',NULL)",
+                             ('new', now.isoformat()))
+            with db.read_scope():
+                result = verify_staging_release(db, sha, since, now)
+                self.assertFalse(result['passed'])
+                self.assertEqual(result['paidActivity']['oddsClaimsSince'], 1)
+                self.assertEqual(result['paidActivity']['pendingOddsClaims'], 1)
+
     def test_missing_or_publicly_granted_schema_refuses_initialization(self):
         import psycopg
         from psycopg import sql

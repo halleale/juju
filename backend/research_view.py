@@ -264,8 +264,14 @@ def ops_health(db, now=None):
     from .operational_status import worker_health, budget_health
     health = worker_health(db,now)
     if not health['healthy']:
-        detail = (f"No successful research cycle in the last {health['maxAgeSeconds']//60} minutes."
-                  if health['state']=='stale' else 'Worker receipt is unavailable, invalid or failed.')
+        if health['state'] == 'stale':
+            detail = f"No successful research cycle in the last {health['maxAgeSeconds']//60} minutes."
+        elif health['state'] == 'one_shot':
+            detail = 'Last cycle was a one-time run; continuous worker operation is not verified.'
+        elif health['state'] == 'cadence_unverified':
+            detail = 'Worker receipt has no verified recurring interval.'
+        else:
+            detail = 'Worker receipt is unavailable, invalid or failed.'
         alerts.append({'kind':'worker','detail':detail})
     budget = budget_health(db,now)
     alerts.extend(budget['alerts'])

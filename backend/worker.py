@@ -15,11 +15,13 @@ from .reeval import monitor
 from .research_view import saved_upcoming_all
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .store import BudgetExceeded, ResearchBusy, open_store, utcnow
+from .release_verification import record_worker_receipt
+from .operational_status import recurring_interval
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
-def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
+def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True, interval_seconds=0):
     from .providers import request
     from .collection_control import worker_cycle
     started = client.clock()
@@ -27,21 +29,39 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
         # Always serialize prospective registration, research and saved-data writes.
         # Live transport additionally needs the dedicated provider/migration lock.
         with client.store.exclusive('agent'):
-            if collect and client.transport is request:
+            try:
+                if collect and client.transport is request:
+                    try:
+                        with worker_cycle(client.store):
+                            return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds)
+                    except BudgetExceeded as exc:
+                        # A provider hold must not stop the free, saved-data cohort ledger.
+                        receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
+                                   'startedAt':started.isoformat(), 'intervalHintSeconds':interval_seconds,
+                                   'recommendationsEnabled': False, 'alerts': []}
+                        _record_validation(client, receipt)
+                        receipt['finishedAt'] = client.clock().isoformat()
+                        _alert(client.store,receipt,client.clock())
+                        return record_worker_receipt(client.store, receipt, client.clock())
+                return _cycle(client, collect, college_official_notes, research, include_context, interval_seconds)
+            except (ResearchBusy, BudgetExceeded):
+                raise
+            except Exception:
+                # An unexpected error after acquiring the worker lock must not
+                # leave the previous successful cycle looking healthy. If the
+                # database itself is down the independent probe will fail.
+                now = client.clock()
                 try:
-                    with worker_cycle(client.store):
-                        return _cycle(client, collect, college_official_notes, research, include_context)
-                except BudgetExceeded as exc:
-                    # A provider hold must not stop the free, saved-data cohort ledger.
-                    receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
-                               'startedAt':started.isoformat(), 'intervalHintSeconds':int(os.getenv('JUJU_WORKER_INTERVAL','300')),
-                               'recommendationsEnabled': False, 'alerts': []}
-                    _record_validation(client, receipt)
-                    receipt['finishedAt'] = client.clock().isoformat()
-                    _alert(client.store,receipt,client.clock())
-                    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-                    return receipt
-            return _cycle(client, collect, college_official_notes, research, include_context)
+                    record_worker_receipt(client.store, {
+                        'status': 'failed', 'mode': 'live' if collect else 'saved_replay',
+                        'startedAt': started.isoformat(), 'finishedAt': now.isoformat(),
+                        'validationStatus': 'failed', 'recommendationsEnabled': False,
+                        'intervalHintSeconds': interval_seconds,
+                        'alerts': [{'kind': 'worker_failure', 'detail': 'Unexpected cycle failure; check worker logs.'}],
+                    }, now)
+                except Exception:
+                    pass
+                raise
     except ResearchBusy:
         # A skipped request must not replace the active worker's health receipt.
         return {'status': 'busy', 'finishedAt': client.clock().isoformat(),
@@ -51,11 +71,11 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
                 'recommendationsEnabled': False}
 
 
-def _cycle(client, collect, college_official_notes, research, include_context):
+def _cycle(client, collect, college_official_notes, research, include_context, interval_seconds):
     started = client.clock()
     receipt = {
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
-        'intervalHintSeconds': int(os.getenv('JUJU_WORKER_INTERVAL', '300')),
+        'intervalHintSeconds': interval_seconds,
         'budget': {
             'dailyLimit': daily_credit_limit(),
             'monthlyLimit': monthly_credit_limit(),
@@ -70,16 +90,14 @@ def _cycle(client, collect, college_official_notes, research, include_context):
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
-        client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-        return receipt
+        return record_worker_receipt(client.store, receipt, client.clock())
     except (ProviderError, OSError, ValueError) as exc:
         receipt.update(status='failed', error=str(exc), finishedAt=client.clock().isoformat())
         receipt['alerts'].append({'kind': 'worker_failure', 'detail': str(exc)})
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
-        client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-        return receipt
+        return record_worker_receipt(client.store, receipt, client.clock())
     now = client.clock()
     for league in LEAGUES:
         group = report['leagues'][league]
@@ -169,8 +187,7 @@ def _cycle(client, collect, college_official_notes, research, include_context):
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())
     _alert(client.store, receipt, now)
-    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-    return receipt
+    return record_worker_receipt(client.store, receipt, client.clock())
 
 
 def _record_validation(client, receipt):
@@ -207,22 +224,34 @@ def _alert(db, receipt, now):
         receipt.setdefault('alerts', []).append({'kind': 'alert_hook_failed', 'detail': 'Alert webhook could not be reached.'})
 
 
-def main():
+def main(argv=None):
+    role = os.getenv('JUJU_RUNTIME_ROLE')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, help='SQLite path; ignored when DATABASE_URL is set.')
     parser.add_argument('--collect', action='store_true')
     parser.add_argument('--college-official-notes', action='store_true')
-    parser.add_argument('--interval', type=int, default=int(os.getenv('JUJU_WORKER_INTERVAL', '0')),
+    parser.add_argument('--interval', type=int, default=os.getenv('JUJU_WORKER_INTERVAL', '300' if role == 'worker' else '0'),
                         help='Seconds between cycles. 0 runs once.')
     parser.add_argument('--once', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    interval = 0 if args.once else max(0, args.interval)
+    if role == 'web':
+        parser.error('The standalone web service cannot run the worker.')
+    if role == 'worker':
+        if not recurring_interval(interval):
+            parser.error('The standalone worker must run continuously at a 30–3600 second interval.')
+        from .runtime_preflight import validate_environment
+        try:
+            validate_environment()
+        except ValueError:
+            parser.error('Standalone worker configuration is invalid.')
     os.umask(0o077)
     store = open_store(args.db)
     client = Providers(store)
-    interval = 0 if args.once else max(0, args.interval)
     while True:
         try:
-            receipt = cycle(client, collect=args.collect, college_official_notes=args.college_official_notes)
+            receipt = cycle(client, collect=args.collect, college_official_notes=args.college_official_notes,
+                            interval_seconds=interval)
             print(json.dumps(receipt, allow_nan=False))
         except Exception as exc:
             # Do not emit connection strings, keys or raw provider responses.

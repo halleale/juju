@@ -33,6 +33,16 @@ class OperationsTests(TestCase):
         self.receipt(self.now,mode='saved_replay')
         self.assertTrue(worker_health(self.db,self.now)['collectionHeld'])
 
+    def test_one_shot_or_unknown_cadence_is_not_a_healthy_worker(self):
+        for interval, state in ((0,'one_shot'), (None,'cadence_unverified'), (10,'cadence_unverified'),
+                                ('300','cadence_unverified'), (True,'cadence_unverified')):
+            self.receipt(self.now, intervalHintSeconds=interval)
+            health = worker_health(self.db,self.now)
+            self.assertEqual(health['state'],state)
+            self.assertFalse(health['healthy'])
+        self.receipt(self.now, intervalHintSeconds=300)
+        self.assertTrue(worker_health(self.db,self.now)['healthy'])
+
     def test_independent_worker_probe_does_not_stop_healthy_web(self):
         from backend.api import app
         with patch('backend.store.open_store',return_value=self.db) as open_db, patch('backend.api.utcnow',return_value=self.now):
