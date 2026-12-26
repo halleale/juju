@@ -1,5 +1,6 @@
 """Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+from copy import deepcopy
 import hashlib
 import fcntl
 import os
@@ -136,6 +137,9 @@ class Store:
             self.url = None
             self.path = str(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._read_connection = None
+        self._read_cache = None
+        self._opening_read = False
         if initialize:
             self._init_schema()
 
@@ -165,13 +169,43 @@ class Store:
                            (SCHEMA_VERSION, utcnow().isoformat()))
 
     @contextmanager
+    def read_scope(self):
+        """One read-only, request-local database session; no shared global cache."""
+        if self._read_connection is not None:
+            raise RuntimeError('Read scope already active.')
+        self._opening_read = True
+        try:
+            with self.connect() as conn:
+                if self.backend == 'sqlite':
+                    conn.execute('PRAGMA query_only = ON')
+                self._read_connection, self._read_cache = conn, {}
+                try:
+                    yield self
+                finally:
+                    self._read_connection = self._read_cache = None
+        finally:
+            self._opening_read = False
+
+    def cached_read(self, key, fetch):
+        if self._read_cache is None:
+            return fetch()
+        if key not in self._read_cache:
+            self._read_cache[key] = fetch()
+        return deepcopy(self._read_cache[key])
+
+    @contextmanager
     def connect(self):
+        if self._read_connection is not None:
+            yield self._read_connection
+            return
         if self.backend == 'postgres':
             import psycopg
             with (_private_slot() if self.private_schema else nullcontext()):
                 db = psycopg.connect(self.url)
                 try:
                     with db:
+                        if self._opening_read:
+                            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                         if self.private_schema:
                             from .private_database import configure_connection
                             configure_connection(db, self.private_schema, tls_required=self.private_tls)
@@ -285,6 +319,9 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def recent(self, provider, target=None, limit=40):
+        return self.cached_read(('recent', provider, target, limit), lambda: self._recent(provider, target, limit))
+
+    def _recent(self, provider, target=None, limit=40):
         with self.connect() as db:
             if target is None:
                 rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT ?'),
@@ -295,6 +332,9 @@ class Store:
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
+        return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
+
+    def _latest(self, provider, target=None):
         with self.connect() as db:
             row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
                               (provider,)).fetchone() if target is None else
