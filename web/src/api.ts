@@ -3,19 +3,27 @@ import type {
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  });
-  const detail = await response.text();
-  if (!response.ok) {
-    throw new Error(readableError(detail, response.status));
-  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 25_000);
   try {
-    return JSON.parse(detail) as T;
-  } catch {
-    throw new Error('The research API returned a page instead of data.');
+    const response = await fetch(path, {
+      signal: controller.signal,
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+      ...init,
+    });
+    const detail = await response.text();
+    if (!response.ok) throw new Error(readableError(detail, response.status));
+    try {
+      return JSON.parse(detail) as T;
+    } catch {
+      throw new Error('The research API returned a page instead of data.');
+    }
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('Loading is taking too long. Try refreshing the view.');
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 

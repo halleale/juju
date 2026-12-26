@@ -176,7 +176,10 @@ function SlatePage() {
   const selectedDate = params.get('date');
   const [updates, setUpdates] = useState<FeedResponse | null>(null);
   const requestId = useRef(0);
+  const requestActive = useRef(false);
   async function reload() {
+    if (requestActive.current) return;
+    requestActive.current = true;
     const id = ++requestId.current;
     setRefreshing(true);
     setError('');
@@ -187,17 +190,15 @@ function SlatePage() {
     } catch (err) {
       if (id === requestId.current) setError(err instanceof Error ? err.message : 'Could not load the slate.');
     } finally {
+      requestActive.current = false;
       if (id === requestId.current) setRefreshing(false);
     }
   }
   useEffect(() => {
-    const id = ++requestId.current;
-    loadSlate().then(slate => { if (id === requestId.current) setData(slate); })
-      .catch(err => { if (id === requestId.current) setError(err.message); });
-    loadFeed().then(feed => { if (id === requestId.current) setUpdates(feed); }).catch(() => {});
+    reload();
     // Poll saved data only; the exclusive worker owns paid collection.
     const timer = window.setInterval(reload, 60_000);
-    return () => { requestId.current += 1; window.clearInterval(timer); };
+    return () => { window.clearInterval(timer); };
   }, []);
   const dateCounts = useMemo(() => {
     const counts = new Map<string, number>();
