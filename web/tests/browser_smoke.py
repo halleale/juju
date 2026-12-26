@@ -9,7 +9,8 @@ kick=(now+timedelta(hours=2)).isoformat()
 market={'state':'observed','bookCount':2,'consensus':{'firstSavedLine':-2,'currentLine':-3.5,'lineMove':-1.5},'books':{'fanduel':{'firstSaved':{'line':-2,'odds':-110,'observedAt':(now-timedelta(hours=2)).isoformat()},'latestSaved':{'line':-3.5,'odds':-110,'observedAt':ts}}}}
 game={'decisionKey':'nfl:x','league':'nfl','eventId':'x','home':'Baltimore Ravens','away':'Cincinnati Bengals','kickoff':kick,'savedAt':ts,'researchStatus':'sourced','verdictLabel':'Saved research','featuredOffer':{'bookKey':'fanduel','selection':'Baltimore Ravens','line':-3.5,'odds':-110,'capturedAt':ts},'offers':[{'bookKey':'fanduel','selection':'Baltimore Ravens','line':-3.5,'odds':-110},{'bookKey':'fanduel','selection':'Cincinnati Bengals','line':3.5,'odds':-110}], 'currentMarket':market,'reasoning':{'thesis':'The saved spread has moved toward Baltimore. More context is needed.','countercase':'Player availability is unresolved.','mode':'deterministic','citations':[]},'latestReeval':{'at':ts,'trigger':'line_move'},'nextCheck':{'kind':'injury','detail':'Awaiting verified availability','status':'open'}}
 ops={'healthy':True,'alerts':[],'receipts':[],'worker':{'status':'running'}}
-group={'league':'nfl','title':'NFL','games':[game],'upcoming':[],'coverage':{'marketSnapshotStatus':'observed','marketSnapshotAt':ts,'upcomingBriefs':1,'withVerifiedContext':1,'marketOnly':0},'marketSnapshotStatus':'observed','marketSnapshotAt':ts}
+pending={**game,'decisionKey':'schedule:y','eventId':'y','home':'Miami Dolphins','away':'New York Jets','scheduleOnly':True,'offers':[],'featuredOffer':None,'researchStatus':'not_evaluated'}
+group={'league':'nfl','title':'NFL','games':[game,pending],'upcoming':[],'coverage':{'marketSnapshotStatus':'observed','marketSnapshotAt':ts,'upcomingBriefs':1,'withVerifiedContext':1,'marketOnly':0},'marketSnapshotStatus':'observed','marketSnapshotAt':ts}
 slate={'generatedAt':ts,'recommendationsEnabled':False,'demoFixtures':False,'message':'','leagues':{'nfl':group},'oddsConfigured':True,'webResearch':{'configured':True,'state':'ready'}}
 event={'kind':'market_move','league':'nfl','eventId':'x','home':game['home'],'away':game['away'],'savedAt':ts,'detail':'Stored line moved.'}
 perf={'generatedAt':ts,'leagues':{'nfl':{'gradedDecisions':3}},'postmortem':None,'proposal':None,'ops':ops}
@@ -27,7 +28,7 @@ def mock(route):
   reply={'answer':'Saved research response. No validated recommendation.','citations':[],'recommendationsEnabled':False,'demoFixtures':False,'memoryEnabled':True}
   turns.append({'question': route.request.post_data_json['question'],'reply':reply})
   route.fulfill(status=200,content_type='application/json',body=json.dumps({**reply,'turns':turns}));return
- data={'auth/status':{'loginEnabled':False,'loopbackDev':True},'slate':slate,'push/config':{'enabled':False,'publicKey':None},'games/nfl/x':game,'feed':{'generatedAt':ts,'events':[event],'ops':ops},'ask':{'answer':'Saved research response. No validated recommendation.','citations':[],'recommendationsEnabled':False,'demoFixtures':False},'performance':perf,'learning':lab,'bankroll':bank}.get(path,{})
+ data={'auth/status':{'loginEnabled':False,'loopbackDev':True},'slate':slate,'push/config':{'enabled':False,'publicKey':None},'games/nfl/x':game,'games/nfl/y':pending,'feed':{'generatedAt':ts,'events':[event],'ops':ops},'ask':{'answer':'Saved research response. No validated recommendation.','citations':[],'recommendationsEnabled':False,'demoFixtures':False},'performance':perf,'learning':lab,'bankroll':bank}.get(path,{})
  route.fulfill(status=200,content_type='application/json',body=json.dumps(data))
 with sync_playwright() as p:
  browser=p.chromium.launch(args=['--no-sandbox'],executable_path=os.getenv('JUJU_BROWSER_EXECUTABLE') or None)
@@ -40,11 +41,19 @@ with sync_playwright() as p:
   page.route('**/api/**',mock)
   page.route('https://a.espncdn.com/**', lambda route: route.fulfill(status=404,body='Missing test asset'))
   page.goto('http://127.0.0.1:5173/')
-  expect(page.get_by_role('heading',name='Daily briefing')).to_be_visible()
+  expect(page.get_by_role('region',name='Research overview')).to_be_visible()
   if not page.get_by_role('button',name='Add matchup to watchlist').count():
-   page.get_by_role('button',name='Upcoming',exact=True).click()
+   page.get_by_label('Game date (ET)').select_option('')
+  page.get_by_role('searchbox',name='Find a team').fill('Dolphins')
+  expect(page.get_by_text('Miami Dolphins',exact=True)).to_be_visible()
+  expect(page.get_by_text('Baltimore Ravens',exact=True)).to_have_count(0)
+  page.get_by_role('link',name='View matchup',exact=False).click()
+  expect(page.get_by_text('No verified matchup briefing or current quote is shown yet.',exact=False)).to_be_visible()
+  page.get_by_role('link',name='Upcoming games').click()
+  page.get_by_role('searchbox',name='Find a team').fill('')
+  expect(page.get_by_text('Baltimore Ravens',exact=True)).to_be_visible()
   page.get_by_role('button',name='Add matchup to watchlist').first.click()
-  page.get_by_role('button',name='Watchlist (1)',exact=True).click()
+  page.get_by_role('link',name='Watchlist (1)',exact=True).click()
   expect(page.get_by_role('heading',name='Watchlist',exact=True)).to_be_visible()
   page.reload()
   expect(page.get_by_role('button',name='Remove matchup from watchlist')).to_be_visible()
@@ -79,3 +88,4 @@ with sync_playwright() as p:
   print(f'PASS {w}x{h}: watchlist, game, market, Ask, results, settings, feed; no runtime errors',flush=True)
   page.close()
  browser.close()
+
