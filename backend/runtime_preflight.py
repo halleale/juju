@@ -3,16 +3,19 @@ import os
 import sys
 
 from .store import open_store
+from .email_auth import configuration as email_configuration
 
 PROVIDER_KEYS = ('ODDS_API_KEY', 'OPENAI_API_KEY', 'JUJU_LLM_API_KEY', 'CFBD_API_KEY', 'JUJU_ALERT_WEBHOOK')
-OWNER_KEYS = ('JUJU_OWNER_PASSWORD', 'JUJU_AUTH_SECRET', 'JUJU_RESEARCH_SERVICE_TOKEN', 'JUJU_GATEWAY_SECRET', 'CRON_SECRET')
+OWNER_KEYS = ('JUJU_OWNER_PASSWORD', 'JUJU_AUTH_SECRET', 'JUJU_RESEARCH_SERVICE_TOKEN', 'JUJU_GATEWAY_SECRET', 'CRON_SECRET',
+              'JUJU_SUPABASE_URL', 'JUJU_SUPABASE_PUBLISHABLE_KEY', 'JUJU_SUPABASE_OWNER_EMAIL', 'JUJU_SUPABASE_OWNER_ID')
 
 
 def validate_environment():
     role = os.getenv('JUJU_RUNTIME_ROLE')
     if role not in ('web', 'worker'):
         raise ValueError('Set JUJU_RUNTIME_ROLE to web or worker explicitly.')
-    if os.getenv('JUJU_AUTH_MODE') != 'local' or os.getenv('JUJU_COOKIE_SECURE') != '1':
+    auth_mode = os.getenv('JUJU_AUTH_MODE')
+    if auth_mode not in ('local', 'supabase_otp') or os.getenv('JUJU_COOKIE_SECURE') != '1':
         raise ValueError('Standalone requires local authentication and secure cookies.')
     for key in ('JUJU_SAMPLE_DATA', 'JUJU_HOSTED_WORKER', 'RESEARCH_ALLOW_LOOPBACK_DEV', 'JUJU_TRUSTED_GATEWAY'):
         if os.getenv(key, '0') != '0':
@@ -28,7 +31,9 @@ def validate_environment():
     if role == 'web':
         if any(os.getenv(key) for key in PROVIDER_KEYS):
             raise ValueError('Provider credentials must not be present in the web service.')
-        if not os.getenv('JUJU_OWNER_PASSWORD') or len(os.getenv('JUJU_AUTH_SECRET', '').strip()) < 32:
+        if len(os.getenv('JUJU_AUTH_SECRET', '').strip()) < 32 or (
+                auth_mode == 'local' and not os.getenv('JUJU_OWNER_PASSWORD')) or (
+                auth_mode == 'supabase_otp' and not email_configuration()):
             raise ValueError('Web requires owner credentials and a sufficiently long session secret.')
     elif any(os.getenv(key) for key in OWNER_KEYS):
         raise ValueError('Owner authentication credentials must not be present in the worker.')

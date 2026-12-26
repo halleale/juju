@@ -1,5 +1,6 @@
 """Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+from copy import deepcopy
 import hashlib
 import fcntl
 import os
@@ -136,6 +137,9 @@ class Store:
             self.url = None
             self.path = str(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._read_connection = None
+        self._read_cache = None
+        self._opening_read = False
         if initialize:
             self._init_schema()
 
@@ -165,13 +169,43 @@ class Store:
                            (SCHEMA_VERSION, utcnow().isoformat()))
 
     @contextmanager
+    def read_scope(self):
+        """One read-only, request-local database session; no shared global cache."""
+        if self._read_connection is not None:
+            raise RuntimeError('Read scope already active.')
+        self._opening_read = True
+        try:
+            with self.connect() as conn:
+                if self.backend == 'sqlite':
+                    conn.execute('PRAGMA query_only = ON')
+                self._read_connection, self._read_cache = conn, {}
+                try:
+                    yield self
+                finally:
+                    self._read_connection = self._read_cache = None
+        finally:
+            self._opening_read = False
+
+    def cached_read(self, key, fetch):
+        if self._read_cache is None:
+            return fetch()
+        if key not in self._read_cache:
+            self._read_cache[key] = fetch()
+        return deepcopy(self._read_cache[key])
+
+    @contextmanager
     def connect(self):
+        if self._read_connection is not None:
+            yield self._read_connection
+            return
         if self.backend == 'postgres':
             import psycopg
             with (_private_slot() if self.private_schema else nullcontext()):
                 db = psycopg.connect(self.url)
                 try:
                     with db:
+                        if self._opening_read:
+                            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                         if self.private_schema:
                             from .private_database import configure_connection
                             configure_connection(db, self.private_schema, tls_required=self.private_tls)
@@ -285,6 +319,9 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def recent(self, provider, target=None, limit=40):
+        return self.cached_read(('recent', provider, target, limit), lambda: self._recent(provider, target, limit))
+
+    def _recent(self, provider, target=None, limit=40):
         with self.connect() as db:
             if target is None:
                 rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT ?'),
@@ -295,6 +332,61 @@ class Store:
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
+        return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
+
+    def event_odds_history(self, league, event_id, limit=80):
+        """Read only the event's quotes from the same bounded market history.
+
+        Index once per request instead of deep-copying and scanning every
+        game's odds history for every row. Preserve snapshot and quote order,
+        including duplicates, so market identity and freshness checks are unchanged.
+        """
+        key = ('event_odds_history', league, limit)
+
+        def index():
+            by_event = {}
+            for snap in self.recent('odds', f'{league}:spreads', limit):
+                grouped = {}
+                for quote in snap.get('data', {}).get('quotes', []):
+                    grouped.setdefault(quote.get('eventId'), []).append(quote)
+                for event, quotes in grouped.items():
+                    by_event.setdefault(event, []).append({
+                        'snapshotId': snap['snapshotId'], 'ingestedAt': snap['ingestedAt'],
+                        'data': {'quotes': quotes},
+                    })
+            return by_event
+
+        if self._read_cache is None:
+            return self.recent('odds', f'{league}:spreads', limit)
+        if key not in self._read_cache:
+            self._read_cache[key] = index()
+        return deepcopy(self._read_cache[key].get(event_id, []))
+
+    def prefetch_latest(self, provider, targets):
+        """Prime a request's latest-snapshot cache in bounded, indexed batches.
+
+        Missing targets are cached too. No shared cache or write-path behavior
+        changes; a new read scope always sees a new database snapshot.
+        """
+        if self._read_cache is None:
+            return
+        pending = sorted({target for target in targets
+                          if ('latest', provider, target) not in self._read_cache})
+        for offset in range(0, len(pending), 200):
+            batch = pending[offset:offset + 200]
+            marks = ','.join('(?)' for _ in batch)
+            with self.connect() as db:
+                rows = db.execute(self._sql(
+                    'WITH wanted(target) AS (VALUES ' + marks + ') '
+                    'SELECT s.target,s.id,s.at,s.body FROM wanted JOIN snapshots s ON s.id=('
+                    'SELECT id FROM snapshots WHERE provider=? AND target=wanted.target '
+                    'ORDER BY id DESC LIMIT 1)'), (*batch, provider)).fetchall()
+            found = {r[0]: {'snapshotId': r[1], 'ingestedAt': r[2], 'data': json.loads(r[3])}
+                     for r in rows}
+            for target in batch:
+                self._read_cache[('latest', provider, target)] = found.get(target)
+
+    def _latest(self, provider, target=None):
         with self.connect() as db:
             row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
                               (provider,)).fetchone() if target is None else

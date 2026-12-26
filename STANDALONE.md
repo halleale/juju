@@ -126,9 +126,9 @@ with an unguarded web/worker start.
 | --- | --- | --- |
 | `JUJU_RUNTIME_ROLE` | `web` | `worker` |
 | `DATABASE_URL` / `JUJU_DB_SCHEMA` | Same private database / `juju_staging_v1` | Same private database / `juju_staging_v1` |
-| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `local` / `1` | `local` / `1` |
+| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `supabase_otp` / `1` (or local for isolated testing) | `local` / `1` |
 | `JUJU_LIVE_COLLECTION` / `JUJU_LIVE_AI_RESEARCH` | `0` / `0` | `0` / `0` |
-| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Set private values | Absent |
+| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Password only for local mode; session secret required | Absent |
 | `ODDS_API_KEY` / `OPENAI_API_KEY` | Absent | Leave absent for initial staging |
 | `JUJU_SAMPLE_DATA` / `JUJU_HOSTED_WORKER` / `JUJU_TRUSTED_GATEWAY` / `RESEARCH_ALLOW_LOOPBACK_DEV` | All `0` | All `0` |
 | `JUJU_WORKER_INTERVAL` | Not needed | `300` |
@@ -216,3 +216,50 @@ claims, RLS, login and saved reads. CI now tests a disposable database's
 private-schema backup and restore, not a managed-host recovery. Never restore
 over the live database. Do not publish a backup, database URL or archive.
 Verify costs, storage, retention and actual recovery with the hosting agent.
+
+### Owner-only hosted email sign-in
+
+For an owner-only staging site, enable email sign-in in Supabase Auth, create
+one confirmed user, disable public signups and anonymous sign-ins, and set
+the site's exact HTTPS origin as the Auth Site URL. Keep the default
+magic-link email (the free SMTP service limits recipients and frequency).
+For public production, configure supported SMTP and review session revocation
+and rate limits before adding other users.
+
+Set `JUJU_AUTH_MODE=supabase_otp`, `JUJU_SUPABASE_URL`,
+`JUJU_SUPABASE_PUBLISHABLE_KEY`, `JUJU_SUPABASE_OWNER_EMAIL`, and
+`JUJU_SUPABASE_OWNER_ID` on the **web** service only. Use a publishable key,
+never a service role or secret. Keep `JUJU_AUTH_SECRET` independently generated
+and server-side. The UUID and email must both match the authenticated Auth
+record. In this mode old password sessions and other bearer/gateway/loopback
+identities cannot authorize data access. The UI clears link fragments and
+exchanges Supabase's short-lived authenticated access token for a secure,
+HttpOnly Juju session cookie; no provider token is stored by the UI.
+Opening Juju does not trigger odds or AI calls. Sign-in email delivery is a
+separate authenticated flow. Test the actual hosted link from an owner device
+before promoting the staging deployment.
+
+## Saved research latency
+
+Keep the Railway web and worker deployment regions as close as possible to
+the PostgreSQL database (Juju Staging is in US East, `us-east-1`). Confirm
+the actual service regions in Railway before moving either service, and
+check readiness and the worker heartbeat after any redeployment. Keep the
+existing session-mode/direct TLS connection; do not switch to transaction
+pooling for the worker's session advisory locks.
+
+The saved-data slate, game, feed, performance, ops, learning and bankroll
+reads use a request-local read-only database connection in standalone web
+mode. Schema initialization remains startup-owned. The slate batches saved
+event research and indexes odds history once per request; the next request
+reads fresh data rather than a shared stale cache.
+
+After deployment, use an authenticated staging session to measure at least
+20 warm slate requests with a representative multi-game slate. Record the
+end-to-end response latency and the `Server-Timing: app;dur=...` header
+(p50/p95), check Railway's slow-read logs, and compare Supabase connection
+and schema creation log rates over equivalent traffic windows. The initial
+target is warm slate API p95 under 500 ms and no schema DDL in page requests.
+These are targets, not claims from local SQLite tests. Do not enable paid
+collection to run the benchmark. If latency remains high, profile the SQL
+and payload size before adding cross-request connection or response pooling.
