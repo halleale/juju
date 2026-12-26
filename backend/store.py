@@ -334,6 +334,58 @@ class Store:
     def latest(self, provider, target=None):
         return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
 
+    def event_odds_history(self, league, event_id, limit=80):
+        """Read only the event's quotes from the same bounded market history.
+
+        Index once per request instead of deep-copying and scanning every
+        game's odds history for every row. Preserve snapshot and quote order,
+        including duplicates, so market identity and freshness checks are unchanged.
+        """
+        key = ('event_odds_history', league, limit)
+
+        def index():
+            by_event = {}
+            for snap in self.recent('odds', f'{league}:spreads', limit):
+                grouped = {}
+                for quote in snap.get('data', {}).get('quotes', []):
+                    grouped.setdefault(quote.get('eventId'), []).append(quote)
+                for event, quotes in grouped.items():
+                    by_event.setdefault(event, []).append({
+                        'snapshotId': snap['snapshotId'], 'ingestedAt': snap['ingestedAt'],
+                        'data': {'quotes': quotes},
+                    })
+            return by_event
+
+        if self._read_cache is None:
+            return self.recent('odds', f'{league}:spreads', limit)
+        if key not in self._read_cache:
+            self._read_cache[key] = index()
+        return deepcopy(self._read_cache[key].get(event_id, []))
+
+    def prefetch_latest(self, provider, targets):
+        """Prime a request's latest-snapshot cache in bounded, indexed batches.
+
+        Missing targets are cached too. No shared cache or write-path behavior
+        changes; a new read scope always sees a new database snapshot.
+        """
+        if self._read_cache is None:
+            return
+        pending = sorted({target for target in targets
+                          if ('latest', provider, target) not in self._read_cache})
+        for offset in range(0, len(pending), 200):
+            batch = pending[offset:offset + 200]
+            marks = ','.join('(?)' for _ in batch)
+            with self.connect() as db:
+                rows = db.execute(self._sql(
+                    'WITH wanted(target) AS (VALUES ' + marks + ') '
+                    'SELECT s.target,s.id,s.at,s.body FROM wanted JOIN snapshots s ON s.id=('
+                    'SELECT id FROM snapshots WHERE provider=? AND target=wanted.target '
+                    'ORDER BY id DESC LIMIT 1)'), (*batch, provider)).fetchall()
+            found = {r[0]: {'snapshotId': r[1], 'ingestedAt': r[2], 'data': json.loads(r[3])}
+                     for r in rows}
+            for target in batch:
+                self._read_cache[('latest', provider, target)] = found.get(target)
+
     def _latest(self, provider, target=None):
         with self.connect() as db:
             row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
