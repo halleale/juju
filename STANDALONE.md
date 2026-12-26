@@ -263,3 +263,48 @@ target is warm slate API p95 under 500 ms and no schema DDL in page requests.
 These are targets, not claims from local SQLite tests. Do not enable paid
 collection to run the benchmark. If latency remains high, profile the SQL
 and payload size before adding cross-request connection or response pooling.
+
+## Read-only release acceptance
+
+Before a **saved-data-only staging** rollout, record a UTC cutoff and the full
+reviewed Git commit SHA. Railway GitHub-triggered deployments supply
+`RAILWAY_GIT_COMMIT_SHA`; for a non-Git deployment use `JUJU_RELEASE_SHA`
+set to the actual artifact's Git revision on both services. Conflicting or
+missing values cannot certify a release. Do not override the Railway SHA
+to make a mismatch pass. The worker stamps its completed receipt with the
+revision and the two acquisition flags; legacy receipts cannot pass the
+new release check.
+
+After both deploy and the worker completes at least one cycle, run from
+the **deployed web service's environment** (substitute the actual reviewed SHA
+and cutoff taken before the rollout):
+
+```sh
+python -m backend.check_operations --release REVIEWED_FULL_GIT_SHA --since UTC_ROLLOUT_TIMESTAMP
+```
+
+The command uses one read-only PostgreSQL transaction: it checks private
+schema/RLS readiness, matching web and worker revisions, a healthy validated
+saved-data cycle begun after the cutoff, both worker paid flags disabled,
+zero post-cutoff paid claim/positive usage rows, and no pending claims.
+It returns 0 on pass, 2 on failed checks, or 1 when configuration/database
+verification is unavailable. It does not migrate, run a worker cycle,
+access any provider, print connection details or activate paid collection.
+A failed check blocks acceptance; do not replace old receipts or reset
+ledgers to make it green.
+
+For an independent frequent worker health check use the cheaper
+`python -m backend.check_operations --probe` (schema readiness and heartbeat
+only). Unexpected worker-cycle exceptions now also attempt to write a
+redacted failure receipt while holding the worker lock; a busy worker never
+overwrites another worker's heartbeat. Keep `--inventory` for fuller
+diagnostics rather than frequent polling.
+
+This gate is for a held staging rollout only, not live collection.
+It cannot prove replica count, invoice totals, actual hosted backup/restore,
+email delivery or phone UX. The operator must still confirm one worker,
+stop the old deployment's acquisition paths before rollout, validate the
+real login/slate on a phone, check actual provider invoices and quotas, and
+verify backups independently. Existing provider claims are retained and
+only new claims at or after the cutoff block the rollout, while pending
+claims from any period block acceptance.

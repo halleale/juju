@@ -15,6 +15,7 @@ from .reeval import monitor
 from .research_view import saved_upcoming_all
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .store import BudgetExceeded, ResearchBusy, open_store, utcnow
+from .release_verification import record_worker_receipt
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
 
@@ -27,21 +28,38 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
         # Always serialize prospective registration, research and saved-data writes.
         # Live transport additionally needs the dedicated provider/migration lock.
         with client.store.exclusive('agent'):
-            if collect and client.transport is request:
+            try:
+                if collect and client.transport is request:
+                    try:
+                        with worker_cycle(client.store):
+                            return _cycle(client, collect, college_official_notes, research, include_context)
+                    except BudgetExceeded as exc:
+                        # A provider hold must not stop the free, saved-data cohort ledger.
+                        receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
+                                   'startedAt':started.isoformat(), 'intervalHintSeconds':int(os.getenv('JUJU_WORKER_INTERVAL','300')),
+                                   'recommendationsEnabled': False, 'alerts': []}
+                        _record_validation(client, receipt)
+                        receipt['finishedAt'] = client.clock().isoformat()
+                        _alert(client.store,receipt,client.clock())
+                        return record_worker_receipt(client.store, receipt, client.clock())
+                return _cycle(client, collect, college_official_notes, research, include_context)
+            except (ResearchBusy, BudgetExceeded):
+                raise
+            except Exception:
+                # An unexpected error after acquiring the worker lock must not
+                # leave the previous successful cycle looking healthy. If the
+                # database itself is down the independent probe will fail.
+                now = client.clock()
                 try:
-                    with worker_cycle(client.store):
-                        return _cycle(client, collect, college_official_notes, research, include_context)
-                except BudgetExceeded as exc:
-                    # A provider hold must not stop the free, saved-data cohort ledger.
-                    receipt = {'status': 'held', 'reason': str(exc), 'mode': 'provider_held',
-                               'startedAt':started.isoformat(), 'intervalHintSeconds':int(os.getenv('JUJU_WORKER_INTERVAL','300')),
-                               'recommendationsEnabled': False, 'alerts': []}
-                    _record_validation(client, receipt)
-                    receipt['finishedAt'] = client.clock().isoformat()
-                    _alert(client.store,receipt,client.clock())
-                    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-                    return receipt
-            return _cycle(client, collect, college_official_notes, research, include_context)
+                    record_worker_receipt(client.store, {
+                        'status': 'failed', 'mode': 'live' if collect else 'saved_replay',
+                        'startedAt': started.isoformat(), 'finishedAt': now.isoformat(),
+                        'validationStatus': 'failed', 'recommendationsEnabled': False,
+                        'alerts': [{'kind': 'worker_failure', 'detail': 'Unexpected cycle failure; check worker logs.'}],
+                    }, now)
+                except Exception:
+                    pass
+                raise
     except ResearchBusy:
         # A skipped request must not replace the active worker's health receipt.
         return {'status': 'busy', 'finishedAt': client.clock().isoformat(),
@@ -70,16 +88,14 @@ def _cycle(client, collect, college_official_notes, research, include_context):
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
-        client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-        return receipt
+        return record_worker_receipt(client.store, receipt, client.clock())
     except (ProviderError, OSError, ValueError) as exc:
         receipt.update(status='failed', error=str(exc), finishedAt=client.clock().isoformat())
         receipt['alerts'].append({'kind': 'worker_failure', 'detail': str(exc)})
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
-        client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-        return receipt
+        return record_worker_receipt(client.store, receipt, client.clock())
     now = client.clock()
     for league in LEAGUES:
         group = report['leagues'][league]
@@ -169,8 +185,7 @@ def _cycle(client, collect, college_official_notes, research, include_context):
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())
     _alert(client.store, receipt, now)
-    client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
-    return receipt
+    return record_worker_receipt(client.store, receipt, client.clock())
 
 
 def _record_validation(client, receipt):
