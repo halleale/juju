@@ -24,7 +24,7 @@ from backend.nba_injuries import for_game as nba_injuries_for_game
 from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
-from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 from backend import personalization as personal
@@ -430,8 +430,8 @@ def read_saved_view(callback):
 
 
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
-    return read_saved_view(lambda db: research_slate(db, league))
+def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
 
 
 @app.get('/api/games/{league}/{event_id}')
@@ -706,3 +706,4 @@ def spa(full_path: str):
     if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'ready', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
     return html_index()
+
