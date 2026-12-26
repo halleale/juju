@@ -205,11 +205,22 @@ def execute(store, game, prompt, now, key, *, offline_transport=None):
         payload = transport(body,key)
     finally:
         _scope.request_sha = None
-    cost,status = receipt_account(payload)
+    # Preserve a bounded provider receipt even when its accounting or tool
+    # verification fails. Keep the full reservation pending and never publish
+    # its contents as game research. This gives the operator evidence for
+    # reconciliation without relaxing the budget gate or retrying the game.
     raw = json.dumps(payload,sort_keys=True,separators=(',', ':'),allow_nan=False)
     if len(raw.encode()) > MAX_RECEIPT_BYTES:
         raise ResearchHeld('research_receipt_too_large')
+    receipt_sha = hashlib.sha256(raw.encode()).hexdigest()
+    try:
+        cost,status = receipt_account(payload)
+    except ResearchHeld:
+        with _lock(store) as db:
+            db.execute(store._sql('UPDATE ai_research_claims SET receipt_sha=?,receipt_body=? WHERE event_key=? AND state=?'),
+                       (receipt_sha,raw,event_key,'pending'))
+        raise
     with _lock(store) as db:
         db.execute(store._sql('UPDATE ai_research_claims SET state=?,accounted_micros=?,receipt_sha=?,receipt_body=?,completed_at=? WHERE event_key=? AND state=?'),
-                   (status,cost,hashlib.sha256(raw.encode()).hexdigest(),raw,datetime.now(timezone.utc).isoformat(),event_key,'pending'))
+                   (status,cost,receipt_sha,raw,datetime.now(timezone.utc).isoformat(),event_key,'pending'))
     return payload,status
