@@ -23,6 +23,7 @@ from .web_research import RESEARCH_PROVIDER, cached_research, research_configure
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
+from .schedule_feed import observed as public_schedule
 
 ET = ZoneInfo('America/New_York')
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -135,11 +136,13 @@ def slate(db, league=None, now=None):
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
         provider_rows = provider_schedule(db, name, now, native_rows=visible)
         schedule_rows = upcoming_schedule(db, name, now, native_rows=visible + provider_rows)
-        all_games = sorted(visible + provider_rows + schedule_rows, key=lambda row: (row['kickoff'], row['eventId']))
+        public_rows, schedule_coverage = public_schedule(db, name, now, visible + provider_rows + schedule_rows)
+        all_games = sorted(visible + provider_rows + schedule_rows + public_rows, key=lambda row: (row['kickoff'], row['eventId']))
         groups[name] = {
             'league': name, 'title': TITLES[name],
             'games': all_games,
-            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows),
+            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows) + len(public_rows),
+            'scheduleCoverage': schedule_coverage,
             'coverage': coverage_receipt(snap, visible, now, False),
             'upcoming': [] if hide_sample and (snap or {}).get('data', {}).get('sample') else upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
@@ -224,7 +227,9 @@ def game(db, league, event_id, now=None):
             if live_snapshot_present(db) and item['data'].get('sample'):
                 continue
             return compose_decision(db, item['data'], now)
-    return next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None) or schedule_game(db, league, event_id, now)
+    return (next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None)
+            or schedule_game(db, league, event_id, now)
+            or next((row for row in public_schedule(db, league, now)[0] if row['eventId'] == event_id), None))
 
 
 def ops_health(db, now=None):
