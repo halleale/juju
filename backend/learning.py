@@ -78,7 +78,8 @@ def head_to_head(db, now, days=28):
         'champion': {**champion, **champ_stats},
         'challenger': {**challenger, **chall_stats},
         'minSamples': MIN_SAMPLES,
-        'promotionEligible': _eligible(champ_stats, chall_stats),
+        'promotionEligible': False,
+        'promotionReason': 'Independent prospective model comparison is not yet established.',
         'recommendationsEnabled': False,
     }
 

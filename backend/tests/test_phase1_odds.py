@@ -53,12 +53,12 @@ class Phase1OddsTests(TestCase):
         fair = no_vig_pair(-110, -110)
         self.assertAlmostEqual(fair[0], 0.5)
         quotes = [
-            quote('pinnacle', 'Home', -3, -115), quote('pinnacle', 'Away', 3, -105),
-            quote('draftkings', 'Home', -3, -110), quote('fanduel', 'Home', -2.5, -105),
+            quote('pinnacle', 'Home', -3.5, -115), quote('pinnacle', 'Away', 3.5, -105),
+            quote('draftkings', 'Home', -3.5, -110), quote('fanduel', 'Home', -2.5, -105),
         ]
         result = sharp_fair_value(quotes, home='Home', away='Away')
         self.assertEqual(result['state'], 'observed')
-        self.assertEqual(result['bestUsOffer']['bookKey'], 'fanduel')
+        self.assertEqual(result['bestUsOffer']['bookKey'], 'draftkings')
         self.assertIsNotNone(result['edgeVsSharp'])
         self.assertLess(result['fairHomeProb'] + result['fairAwayProb'], 1.01)
 

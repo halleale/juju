@@ -1,5 +1,7 @@
 """Calibration and graded performance by league. Research diagnostics only."""
 from collections import defaultdict
+from datetime import timedelta
+from math import isfinite
 
 from .providers import timestamp
 
@@ -7,12 +9,14 @@ from .providers import timestamp
 def league_performance(db, league, now, days=28):
     decisions = {item['data']['decisionKey']: item['data'] for item in db.recent('agent-decision', league, 2048)}
     grades = []
+    seen = set()
     for item in db.recent('agent-settlement', league, 2048):
         when = timestamp(item['ingestedAt'])
-        if not when or (now - when).days > days:
+        if not when or not timedelta(0) <= now - when <= timedelta(days=days):
             continue
         decision = decisions.get(item['data'].get('decisionKey'))
-        if decision:
+        if decision and not decision.get('sample') and decision['decisionKey'] not in seen:
+            seen.add(decision['decisionKey'])
             grades.append({**item['data'], 'decision': decision, 'gradedAt': item['ingestedAt']})
     offers = [offer for grade in grades for offer in grade.get('offers', [])]
     settled = [o for o in offers if o.get('settlement') in {'cover', 'loss', 'push'}]
@@ -58,26 +62,39 @@ def _by_side(offers):
 def _calibration(shadows, grades):
     by_key = {g['decisionKey']: g for g in grades}
     buckets = [{'lo': i / 10, 'hi': (i + 1) / 10, 'n': 0, 'covers': 0} for i in range(10)]
-    brier_terms = []
+    brier_terms, market_terms = [], []
+    seen = set()
     for shadow in shadows:
-        grade = by_key.get(shadow.get('decisionKey'))
-        model = ((shadow.get('forecast') or {}).get('model')
-                 or ((shadow.get('evaluation') or {}).get('evaluatedOffer')))
-        if not grade or not isinstance((shadow.get('forecast') or {}).get('model'), dict):
+        key = shadow.get('decisionKey')
+        grade = by_key.get(key)
+        if not grade or key in seen:
             continue
-        dist = shadow['forecast']['model']
-        home = next((o for o in grade.get('offers', []) if o.get('selection') == grade['decision']['home']), None)
-        if not home or home.get('settlement') not in {'cover', 'loss', 'push'}:
+        decision = grade['decision']
+        frozen, tip = timestamp(shadow.get('frozenAt')), timestamp(decision.get('kickoff'))
+        if decision.get('sample') or not frozen or not tip or frozen >= tip:
             continue
-        p = dist.get('cover', 0)
+        evaluated = (shadow.get('evaluation') or {}).get('evaluatedOffer') or {}
+        keys = ('selection', 'line', 'odds', 'bookKey', 'capturedAt')
+        if not all(evaluated.get(k) is not None for k in keys):
+            continue
+        offer = next((o for o in grade.get('offers', []) if all(o.get(k) == evaluated[k] for k in keys)), None)
+        if not offer or offer.get('settlement') not in {'cover', 'loss'}:
+            continue
+        p, market = (evaluated.get(k) for k in ('modelCoverGivenNoPush', 'marketCoverGivenNoPush'))
+        if not all(type(v) in (int, float) and isfinite(v) and 0 <= v <= 1 for v in (p, market)):
+            continue
+        seen.add(key)
+        outcome = float(offer['settlement'] == 'cover')
         idx = min(9, int(p * 10))
         buckets[idx]['n'] += 1
-        buckets[idx]['covers'] += home['settlement'] == 'cover'
-        outcome = 1.0 if home['settlement'] == 'cover' else 0.0 if home['settlement'] == 'loss' else None
-        if outcome is not None:
-            brier_terms.append((p - outcome) ** 2)
+        buckets[idx]['covers'] += int(outcome)
+        brier_terms.append((p - outcome) ** 2)
+        market_terms.append((market - outcome) ** 2)
     return {
         'buckets': [{**b, 'coverRate': (b['covers'] / b['n']) if b['n'] else None} for b in buckets],
         'brier': (sum(brier_terms) / len(brier_terms)) if brier_terms else None,
+        'marketBrier': (sum(market_terms) / len(market_terms)) if market_terms else None,
         'samples': len(brier_terms),
+        'basis': 'paired_exact_offer_excluding_pushes',
+        'validationStatus': 'research_only',
     }

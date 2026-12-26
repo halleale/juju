@@ -87,24 +87,31 @@ def _parse_research(text, citations):
     data = json.loads(raw[start:end + 1])
     if not isinstance(data, dict):
         raise ValueError('Research response was not an object.')
-    sources = []
-    for url in list(data.get('sources') or []) + citations:
-        clean = https_url(url)
-        if clean:
-            sources.append(clean)
+    # Only accept URLs actually returned by the web-search tool, not URLs
+    # written by the language model. This checks provenance, not entailment.
+    sources = list(dict.fromkeys(url for url in citations if https_url(url)))
+    if not sources:
+        return unavailable('no_retrieved_sources')
+    allowed = set(sources)
+    def cited_rows(key):
+        rows = data.get(key)
+        return [r for r in rows if isinstance(r, dict)
+                and isinstance(r.get('detail'), str) and r.get('detail').strip()
+                and r.get('sourceUrl') in allowed] if isinstance(rows, list) else []
     market = data.get('marketCheck') if isinstance(data.get('marketCheck'), dict) else {}
     return {
         'state': 'live',
         'reason': 'openai_web_search',
-        'injuries': data.get('injuries') if isinstance(data.get('injuries'), list) else [],
-        'situational': data.get('situational') if isinstance(data.get('situational'), list) else [],
-        'matchup': data.get('matchup') if isinstance(data.get('matchup'), list) else [],
+        'injuries': cited_rows('injuries'),
+        'situational': cited_rows('situational'),
+        'matchup': cited_rows('matchup'),
         'marketCheck': {
             'pricedIn': market.get('pricedIn') if isinstance(market.get('pricedIn'), bool) else None,
             'detail': str(market.get('detail') or 'No market-pricing note was returned.'),
         },
         'sources': list(dict.fromkeys(sources))[:12],
         'summary': str(data.get('summary') or 'Live web research returned no summary.'),
+        'verification': 'ai_summary_not_independently_verified',
         'supportsSide': data.get('supportsSide') if data.get('supportsSide') in {'home', 'away', 'over', 'under', 'none'} else 'none',
     }
 
@@ -184,7 +191,7 @@ def needs_refresh(saved, now, line=None):
     if not saved or saved.get('state') != 'live':
         return True
     captured = timestamp(saved.get('researchedAt'))
-    if not captured or now - captured > CACHE_TTL:
+    if not captured or not timedelta(0) <= now - captured <= CACHE_TTL:
         return True
     previous = saved.get('line')
     if isinstance(line, (int, float)) and isinstance(previous, (int, float)) and abs(line - previous) >= LINE_MOVE:

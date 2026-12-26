@@ -74,14 +74,16 @@ class ResearchAndPickTests(TestCase):
             bad = call_openai({'league': 'nba', 'home': 'Home', 'away': 'Away'}, transport=transport)
         self.assertEqual(bad['state'], 'unavailable')
 
-    def test_play_requires_market_edge_and_live_research_alignment(self):
+    def test_market_and_live_research_do_not_unlock_predictions(self):
         row = {'home': 'Home', 'away': 'Away', 'featuredOffer': {'selection': 'Home', 'line': -2.5, 'odds': -105, 'bookKey': 'fanduel'}}
         research = {'state': 'live', 'supportsSide': 'home', 'summary': 'Home is healthier.',
                     'sources': ['https://example.com/note'], 'marketCheck': {'pricedIn': False, 'detail': 'Not priced in.'}}
         pick = build_pick(row, sharp(), research, {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,
                                                    'maxDailyUnits': 5, 'maxLeagueUnits': 3, 'maxBetUnits': 1.5})
-        self.assertEqual(pick['tier'], 'PLAY')
-        self.assertGreater(pick['units'], 0)
+        self.assertEqual(pick['tier'], 'PASS')
+        self.assertEqual(pick['units'], 0)
+        self.assertIsNone(pick['fairProbability'])
+        self.assertFalse(pick['recommendationsEnabled'])
         self.assertIn('https://example.com/note', pick['sources'])
         passed = build_pick(row, sharp(), {**research, 'marketCheck': {'pricedIn': True, 'detail': 'Already moved.'}},
                             {'bankroll': 1000, 'unitSize': 10, 'kellyFraction': 0.25,

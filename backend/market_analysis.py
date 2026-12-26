@@ -6,7 +6,7 @@ from statistics import median
 
 from .briefing import break_even
 from .odds_config import SHARP_BOOK, US_BOOKS
-from .providers import timestamp
+from .providers import timestamp, quote_status
 
 BOOKS = (*US_BOOKS, SHARP_BOOK)
 NFL_KEYS = (3, 7, 10, 14)
@@ -106,6 +106,7 @@ def current_quotes(history, event_id, home, away, cutoff):
         at = timestamp(snap.get('ingestedAt'))
         if not at or (tip and at > tip):
             continue
+        candidates = defaultdict(list)
         for quote in snap.get('data', {}).get('quotes', []):
             if quote.get('eventId') != event_id or quote.get('market') != 'Spread':
                 continue
@@ -116,8 +117,15 @@ def current_quotes(history, event_id, home, away, cutoff):
             if not _valid_quote(quote):
                 continue
             key = (quote['bookKey'], quote['selection'])
+            if not quote.get('providerUpdatedAt') or not quote.get('kickoff') or quote_status(quote, at) != 'current':
+                continue
+            candidates[key].append(quote)
+        for key, quotes in candidates.items():
+            if len(quotes) != 1:
+                continue
+            quote = quotes[0]
             prev = latest.get(key)
-            if not prev or at >= timestamp(prev['capturedAt']):
+            if not prev or timestamp(quote['providerUpdatedAt']) > timestamp(prev['providerUpdatedAt']):
                 latest[key] = {**quote, 'capturedAt': snap['ingestedAt']}
     return list(latest.values())
 

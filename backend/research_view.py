@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
 from .agent_schedule import upcoming
 from .bankroll import load_settings, slate_exposure
+from .briefing import active_quotes
 from .learning import current_champion, ensure_lifecycle, learning_payload
 from .lessons import lessons_for_spot
 from .market_analysis import analyze_market
@@ -19,7 +20,7 @@ from .shadow_cycle import latest_shadow
 from .fair_value import sharp_fair_value
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .picks import build_pick
-from .web_research import cached_research, research_configured
+from .web_research import cached_research, research_configured, needs_refresh
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 
@@ -67,12 +68,17 @@ def compose_decision(db, row, now, slate_rows=None):
         db.recent('odds', f'{league}:spreads', 80),
         league=league, event_id=row['eventId'], kickoff=row['kickoff'],
         home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
-    latest = db.latest('odds', f'{league}:spreads')
-    quotes = [q for q in ((latest or {}).get('data') or {}).get('quotes') or [] if q.get('eventId') == row['eventId']]
-    composed['sharpFair'] = sharp_fair_value(quotes, home=row['home'], away=row['away'], market='Spread')
-    total_quotes = [q for q in ((db.latest('odds', f'{league}:totals') or {}).get('data') or {}).get('quotes') or []
-                    if q.get('eventId') == row['eventId']]
-    composed['sharpTotal'] = sharp_fair_value(total_quotes, home=row['home'], away=row['away'], market='Total')
+    def captured_quotes(target):
+        snapshot = db.latest('odds', target)
+        observed = timestamp((snapshot or {}).get('ingestedAt'))
+        if not observed or observed > now:
+            return []
+        return [q for q in active_quotes(snapshot, observed).values()
+                if q.get('eventId') == row['eventId']
+                and q.get('home') == row['home'] and q.get('away') == row['away']
+                and timestamp(q.get('kickoff')) == timestamp(row['kickoff'])]
+    composed['sharpFair'] = sharp_fair_value(captured_quotes(f'{league}:spreads'), home=row['home'], away=row['away'], market='Spread')
+    composed['sharpTotal'] = sharp_fair_value(captured_quotes(f'{league}:totals'), home=row['home'], away=row['away'], market='Total')
     research = cached_research(db, league, row['eventId']) or {
         'state': 'unavailable',
         'reason': 'not_researched' if research_configured() else 'openai_key_unset',
@@ -84,10 +90,11 @@ def compose_decision(db, row, now, slate_rows=None):
         'marketCheck': {'pricedIn': None, 'detail': 'Live web research is unavailable.'},
         'supportsSide': 'none',
     }
+    if research.get('state') == 'live' and (not research.get('verification') or needs_refresh(research, now, (composed['currentMarket'].get('consensus') or {}).get('currentLine'))):
+        research = {**research, 'state': 'stale', 'reason': 'research_refresh_needed'}
     composed['webResearch'] = research
     composed['pick'] = build_pick(composed, composed['sharpFair'], research, load_settings(db))
-    composed['verdictLabel'] = composed['pick']['label']
-    composed['researchStance'] = {'label': composed['pick']['tier'], 'reason': composed['pick']['why']}
+    composed['verdictLabel'] = composed['pick']['label']  # Public research remains gated.
     composed['sizing'] = composed['pick']['sizing']
     composed['matchupDepth'] = trace.get('matchup')
     composed['latestReeval'] = latest_reeval(db, league, row['eventId'])
@@ -111,12 +118,11 @@ def slate(db, league=None, now=None):
             raw = [row for row in raw if not row.get('sample')]
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
-        today = [row for row in visible if _is_today(row, now)]
         groups[name] = {
             'league': name, 'title': TITLES[name],
-            'games': today or visible,
+            'games': visible,
             'coverage': coverage_receipt(snap, visible, now, False),
-            'upcoming': upcoming(snap, now),
+            'upcoming': [] if hide_sample and (snap or {}).get('data', {}).get('sample') else upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
             'marketSnapshotStatus': 'saved' if snap else 'not_collected',
         }
@@ -127,7 +133,7 @@ def slate(db, league=None, now=None):
         'leagues': groups,
         'message': ('Sample offline research is shown because live odds are not configured. These rows are not real offers.'
                     if sample_visible else
-                    'Cover reads combine Pinnacle fair value, the best US price, and live web research. They are research verdicts, not a validated betting model.'),
+                    'Saved market comparisons and matchup research. No validated predictions are published.'),
         'exposure': slate_exposure([game for group in groups.values() for game in group['games']], load_settings(db)),
         'oddsQuota': _odds_quota(db, now),
         'oddsConfigured': bool(os.getenv('ODDS_API_KEY', '').strip()),
