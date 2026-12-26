@@ -55,6 +55,7 @@ export type Thesis = {
   invalidationTriggers: InvalidationTrigger[];
 };
 
+export type MarketQuote = { line?: number; odds?: number; observedAt?: string; updatedAt?: string };
 export type MarketAnalysis = {
   state: string;
   bookCount?: number;
@@ -63,7 +64,7 @@ export type MarketAnalysis = {
   steam?: { detected?: boolean; detail?: string };
   reverseLineMovement?: { detected?: boolean; detail?: string };
   keyNumbers?: { crossed?: number[]; sittingOn?: number[] };
-  books?: Record<string, { latestSaved?: { line?: number; odds?: number }; firstSaved?: { line?: number; odds?: number } }>;
+  books?: Record<string, { latestSaved?: MarketQuote; firstSaved?: MarketQuote; transitions?: Array<{ toLine: number; toOdds: number; at: string }> }>;
   detail?: string;
 };
 
@@ -78,6 +79,7 @@ export type Sizing = {
 
 export type Game = {
   decisionKey: string;
+  sample?: boolean;
   eventId: string;
   league: League;
   home: string;
@@ -114,12 +116,17 @@ export type Game = {
   };
   matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string }> };
   sizing?: Sizing;
-  latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string };
+  latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string; at?: string; availability?: Array<{detail: string; sourceUrl?: string}> };
   lessons?: Array<{ classification: string; subtype: string; lesson: string }>;
   sharpTotal?: Game['sharpFair'];
   webResearch?: {
     state: string;
     summary?: string;
+    researchedAt?: string;
+    verification?: string;
+    injuries?: Array<{ detail: string; sourceUrl: string }>;
+    situational?: Array<{ detail: string; sourceUrl: string }>;
+    matchup?: Array<{ detail: string; sourceUrl: string }>;
     sources?: string[];
     marketCheck?: { pricedIn?: boolean | null; detail?: string };
   };
@@ -148,6 +155,7 @@ export type SlateResponse = {
     league: League;
     title: string;
     games: Game[];
+    upcoming?: Array<{ eventId: string; home: string; away: string; kickoff: string; savedAt: string }>;
     coverage: {
       marketSnapshotStatus: string;
       marketSnapshotAt: string | null;
@@ -208,13 +216,24 @@ export type LearningResponse = {
     byMarket?: Record<string, { n: number }>;
     byEdgeBucket?: Record<string, number>;
     byResearchFactor?: Record<string, number>;
-    calibration?: { brier: number | null; samples: number };
+    prospective?: {
+      protocol: string;
+      registeredGames: number;
+      forecastedGames: number;
+      abstainedGames: number;
+      pendingGrades: number;
+      pushes: number;
+      abstentionReasons: Record<string, number>;
+      models: { modelVersion: string; samples: number; brier: number; marketBrier: number; logLoss: number; marketLogLoss: number }[];
+    };
+    calibration?: { brier: number | null; marketBrier?: number | null; samples: number; validationStatus?: string; buckets?: Array<{lo: number; hi: number; n: number; coverRate: number | null}> };
   }>;
   headToHead: {
     champion: { version: string; samples: number; meanClv: number | null; brier: number | null; roi: number | null; winRate: number | null };
     challenger: { version: string; samples: number; meanClv: number | null; brier: number | null; roi: number | null; winRate: number | null; status?: string };
     minSamples: number;
     promotionEligible: boolean;
+    promotionReason?: string;
   };
   lessons: Array<{ league: string; classification: string; subtype: string; lesson: string; home?: string; away?: string }>;
   promotions: Array<{ action?: string; at?: string }>;

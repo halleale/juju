@@ -396,12 +396,14 @@ def api_refresh(request: Request, stage: str | None = None):
     try:
         if stage in {'all', 'odds'}:
             receipt = cycle(Providers(db), collect=True, research=False, include_context=stage == 'all')
-        if stage in {'all', 'research'}:
+        if stage in {'all', 'research'} and receipt.get('status') == 'ok':
             research_receipt = cycle(Providers(db), collect=False, research=True, include_context=False)
-            receipt = research_receipt if stage == 'research' else {**receipt, 'researchStatus': research_receipt.get('status')}
+            receipt = research_receipt if stage == 'research' or research_receipt.get('status') != 'ok' else {**receipt, 'researchStatus': research_receipt.get('status')}
     except (ProviderError, BudgetExceeded) as exc:
         return JSONResponse({'detail': str(exc)}, 503)
     slate = research_slate(db)
+    if receipt.get('status') == 'busy':
+        return {'ok': False, 'reason': 'Research is already running. Refresh the saved view shortly.', 'stage': stage, 'slate': slate, 'recommendationsEnabled': False}
     return {'ok': receipt.get('status') == 'ok', 'stage': stage, 'receipt': {'status': receipt.get('status'),
             'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
             'webResearch': slate.get('webResearch'), 'recommendationsEnabled': False}

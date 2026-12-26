@@ -1,5 +1,6 @@
 """Pinnacle no-vig fair value and best available US offer. Diagnostic only."""
 from .briefing import break_even
+from math import isfinite
 from .odds_config import SHARP_BOOK, US_BOOKS
 
 
@@ -21,32 +22,17 @@ def no_vig_pair(first_odds, second_odds):
 
 def _pair(quotes, book, market, home, away):
     rows = [q for q in quotes if q.get('bookKey') == book and q.get('market') == market]
-    if market == 'Total':
-        over = next((q for q in rows if q.get('selection') == 'Over'), None)
-        under = next((q for q in rows if q.get('selection') == 'Under'), None)
-        return over, under
-    home_q = next((q for q in rows if q.get('selection') == home), None)
-    away_q = next((q for q in rows if q.get('selection') == away), None)
-    return home_q, away_q
+    def unique(side):
+        matches = [q for q in rows if q.get('selection') == side]
+        return matches[0] if len(matches) == 1 else None
+    return (unique('Over'), unique('Under')) if market == 'Total' else (unique(home), unique(away))
 
 
-def _best_us_offer(quotes, market):
-    us_quotes = [q for q in quotes if q.get('bookKey') in US_BOOKS and q.get('market') == market]
-    best = None
-    for quote in us_quotes:
-        if best is None:
-            best = quote
-            continue
-        quote_line = quote.get('line')
-        best_line = best.get('line')
-        if market == 'Spread' and quote_line is not None and best_line is not None and quote_line != best_line:
-            # A higher spread number is the better offer for that selection.
-            if quote_line > best_line:
-                best = quote
-            continue
-        if quote['odds'] > best['odds']:
-            best = quote
-    return best
+def _comparable_us_offers(quotes, market, sharp_home, sharp_away):
+    lines = {q['selection']: q.get('line') for q in (sharp_home, sharp_away)}
+    return [q for q in quotes if q.get('bookKey') in US_BOOKS and q.get('market') == market
+            and q.get('selection') in lines and q.get('line') == lines[q['selection']]
+            and american_implied(q.get('odds')) is not None]
 
 
 def sharp_fair_value(quotes, *, home, away, market='Spread'):
@@ -54,18 +40,23 @@ def sharp_fair_value(quotes, *, home, away, market='Spread'):
     sharp_home, sharp_away = _pair(quotes, SHARP_BOOK, market, home, away)
     if not sharp_home or not sharp_away:
         return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
+    first, second = sharp_home.get('line'), sharp_away.get('line')
+    if (type(first) not in (int, float) or type(second) not in (int, float)
+            or not isfinite(first) or not isfinite(second)
+            or (market == 'Spread' and first != -second) or (market == 'Total' and first != second)):
+        return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
     fair = no_vig_pair(sharp_home['odds'], sharp_away['odds'])
     if not fair:
         return {'state': 'sharp_unavailable', 'bookKey': SHARP_BOOK, 'market': market}
-    best = _best_us_offer(quotes, market)
     home_fair, away_fair = fair
-    if market == 'Total':
-        selection_fair = home_fair if (best or {}).get('selection') == 'Over' else away_fair
-    else:
-        selection_fair = home_fair if (best or {}).get('selection') == home else away_fair
-    edge = None
-    if best and selection_fair is not None:
-        edge = selection_fair - break_even(best['odds'])
+    # Whole-point quotes can push: a two-sided implied probability is conditional
+    # on a decided result, not an unconditional cover probability.
+    candidates = _comparable_us_offers(quotes, market, sharp_home, sharp_away)
+    def difference(q):
+        probability = home_fair if q['selection'] == sharp_home['selection'] else away_fair
+        return probability - break_even(q['odds'])
+    best = max(candidates, key=difference, default=None)
+    edge = difference(best) if best is not None and first % 1 else None
     return {
         'state': 'observed',
         'bookKey': SHARP_BOOK,
@@ -81,5 +72,7 @@ def sharp_fair_value(quotes, *, home, away, market='Spread'):
             'line': best.get('line'), 'odds': best['odds'],
         },
         'edgeVsSharp': None if edge is None else round(edge, 4),
+        'comparisonBasis': 'same_side_same_number',
+        'probabilityBasis': 'market_implied_not_model',
         'recommendationsEnabled': False,
     }
