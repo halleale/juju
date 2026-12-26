@@ -19,7 +19,7 @@ from .shadow_cycle import latest_shadow
 from .fair_value import sharp_fair_value
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .picks import build_pick
-from .web_research import cached_research, research_configured, needs_refresh, matches_game, unavailable
+from .web_research import RESEARCH_PROVIDER, cached_research, research_configured, needs_refresh, matches_game, unavailable
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
@@ -56,7 +56,8 @@ def compose_decision(db, row, now, slate_rows=None):
     }
     # The worker owns lifecycle initialization; read views use defaults when absent.
     trace = row.get('researchTrace') or latest_trace(db, league, row['decisionKey'])
-    if not trace:
+    generated_trace = not trace
+    if generated_trace:
         trace = run_pipeline(db, composed, now, persist=False, slate_rows=slate_rows,
                              champion=current_champion(db),
                              performance=league_performance(db, league, now))
@@ -64,8 +65,8 @@ def compose_decision(db, row, now, slate_rows=None):
     composed['researchStance'] = trace.get('stance')
     composed['thesis'] = trace.get('thesis')
     composed['marketAnalysis'] = trace.get('market')
-    composed['currentMarket'] = analyze_market(
-        db.recent('odds', f'{league}:spreads', 80),
+    composed['currentMarket'] = trace['currentMarket'] if generated_trace else analyze_market(
+        db.event_odds_history(league, row['eventId']),
         league=league, event_id=row['eventId'], kickoff=row['kickoff'],
         home=row['home'], away=row['away'], selection=row['home'], cutoff=now)
     def captured_quotes(target):
@@ -117,11 +118,17 @@ def slate(db, league=None, now=None):
         ensure_sample_data(db, now)
     hide_sample = live_snapshot_present(db)
     leagues = [league] if league in LEAGUES else list(LEAGUES)
+    # The global research-status summary also examines all three leagues.
+    # Share those saved rows and prefetch the per-event research in one batch.
+    saved = {name: saved_upcoming(db, name, now) for name in LEAGUES}
+    db.prefetch_latest(RESEARCH_PROVIDER, (
+        f"{name}:{row['eventId']}" for name, rows in saved.items() for row in rows
+        if row.get('eventId')))
     groups = {}
     sample_visible = False
     for name in leagues:
         snap = db.latest('odds', f'{name}:spreads')
-        raw = saved_upcoming(db, name, now)
+        raw = saved[name]
         if hide_sample:
             raw = [row for row in raw if not row.get('sample')]
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
@@ -150,18 +157,18 @@ def slate(db, league=None, now=None):
         'oddsQuota': _odds_quota(db, now),
         'oddsConfigured': bool(os.getenv('ODDS_API_KEY', '').strip()),
         'liveSnapshots': live_snapshot_present(db),
-        'webResearch': _web_research_status(db, now),
+        'webResearch': _web_research_status(db, now, saved),
     }
 
 
-def _web_research_status(db, now):
+def _web_research_status(db, now, saved=None):
     configured = research_configured()
     latest = None
     for league in LEAGUES:
-        for row in saved_upcoming(db, league, now):
-            saved = cached_research(db, league, row.get('eventId'))
-            if matches_game(saved, row) and (latest is None or (saved.get('researchedAt') or '') > (latest.get('researchedAt') or '')):
-                latest = saved
+        for row in (saved[league] if saved is not None else saved_upcoming(db, league, now)):
+            research = cached_research(db, league, row.get('eventId'))
+            if matches_game(research, row) and (latest is None or (research.get('researchedAt') or '') > (latest.get('researchedAt') or '')):
+                latest = research
     if not latest:
         return {'configured': configured, 'state': 'unavailable', 'reason': 'paid_research_held',
                 'detail': 'No saved web research yet. Collection runs separately from the app.'}

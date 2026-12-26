@@ -64,11 +64,19 @@ function LoginBox() {
   const [email, setEmail] = useState('');
   const [linkSent, setLinkSent] = useState(false);
   const linkHandled = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    return Boolean(fragment.get('access_token') && fragment.get('type') === 'magiclink');
+  });
   const [viewer, setViewer] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const token = fragment.get('access_token');
+    return (token || fragment.has('error')) && !(token && fragment.get('type') === 'magiclink')
+      ? 'This sign-in link has expired or is invalid. Request a new one.' : '';
+  });
   useEffect(() => {
     if (!linkHandled.current) {
       linkHandled.current = true;
@@ -78,12 +86,11 @@ function LoginBox() {
         // Clear the credential and refresh token before any later navigation.
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
         if (token && fragment.get('type') === 'magiclink') {
-          setBusy(true);
           exchangeEmailLink(token).then(() => window.location.replace('/')).catch(() => {
             setMessage('This sign-in link has expired or is invalid. Request a new one.');
             setBusy(false);
           });
-        } else setMessage('This sign-in link has expired or is invalid. Request a new one.');
+        }
       }
     }
     authStatus().then((status) => {
@@ -195,10 +202,11 @@ function SlatePage() {
     }
   }
   useEffect(() => {
-    reload();
-    // Poll saved data only; the exclusive worker owns paid collection.
+    // Schedule the initial read as well as periodic reads. StrictMode cleanup
+    // cancels the first scheduled callback before it can duplicate the request.
+    const initial = window.setTimeout(reload, 0);
     const timer = window.setInterval(reload, 60_000);
-    return () => { window.clearInterval(timer); };
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
   }, []);
   const dateCounts = useMemo(() => {
     const counts = new Map<string, number>();

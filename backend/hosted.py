@@ -22,7 +22,7 @@ def hosted_worker_enabled():
 
 
 def boot_store():
-    db = open_store()
+    db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') == 'web' else open_store()
     if sample_data_enabled():
         ensure_sample_data(db)
     return db

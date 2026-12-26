@@ -122,3 +122,28 @@ HttpOnly Juju session cookie; no provider token is stored by the UI.
 Opening Juju does not trigger odds or AI calls. Sign-in email delivery is a
 separate authenticated flow. Test the actual hosted link from an owner device
 before promoting the staging deployment.
+
+## Saved research latency
+
+Keep the Railway web and worker deployment regions as close as possible to
+the PostgreSQL database (Juju Staging is in US East, `us-east-1`). Confirm
+the actual service regions in Railway before moving either service, and
+check readiness and the worker heartbeat after any redeployment. Keep the
+existing session-mode/direct TLS connection; do not switch to transaction
+pooling for the worker's session advisory locks.
+
+The saved-data slate, game, feed, performance, ops, learning and bankroll
+reads use a request-local read-only database connection in standalone web
+mode. Schema initialization remains startup-owned. The slate batches saved
+event research and indexes odds history once per request; the next request
+reads fresh data rather than a shared stale cache.
+
+After deployment, use an authenticated staging session to measure at least
+20 warm slate requests with a representative multi-game slate. Record the
+end-to-end response latency and the `Server-Timing: app;dur=...` header
+(p50/p95), check Railway's slow-read logs, and compare Supabase connection
+and schema creation log rates over equivalent traffic windows. The initial
+target is warm slate API p95 under 500 ms and no schema DDL in page requests.
+These are targets, not claims from local SQLite tests. Do not enable paid
+collection to run the benchmark. If latency remains high, profile the SQL
+and payload size before adding cross-request connection or response pooling.
