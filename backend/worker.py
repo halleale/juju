@@ -15,12 +15,22 @@ from .providers import ProviderError, Providers
 from .reeval import monitor
 from .research_view import saved_upcoming_all
 from .odds_config import daily_credit_limit, monthly_credit_limit
-from .store import BudgetExceeded, open_store, utcnow
+from .store import BudgetExceeded, ResearchBusy, open_store, utcnow
 
 LEAGUES = ('nfl', 'nba', 'ncaab')
 
 
 def cycle(client, collect=False, college_official_notes=False, research=True, include_context=True):
+    try:
+        with client.store.exclusive('agent'):
+            return _cycle(client, collect, college_official_notes, research, include_context)
+    except ResearchBusy:
+        # A skipped request must not replace the active worker's health receipt.
+        return {'status': 'busy', 'finishedAt': client.clock().isoformat(),
+                'recommendationsEnabled': False, 'alerts': []}
+
+
+def _cycle(client, collect, college_official_notes, research, include_context):
     started = client.clock()
     receipt = {
         'startedAt': started.isoformat(), 'mode': 'live' if collect else 'saved_replay',
@@ -33,7 +43,7 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
         'reevaluations': [], 'recommendationsEnabled': False,
     }
     try:
-        report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context)
+        report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
         client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
@@ -77,12 +87,19 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
             weekly_postmortem(client.store, now)
     ensure_lifecycle(client.store, now)
     record_lessons(client.store, now)
+    from .validation import register_due, grade_due
+    now = client.clock()
+    registered = register_due(client.store, now)
+    grade_due(client.store, now)
+    receipt['validationRegistrations'] = len(registered)
     upcoming = saved_upcoming_all(client.store, now)
     if research:
         try:
             from .web_research import refresh_slate_research
             research_rows = []
             for row in upcoming:
+                if row.get('sample'):
+                    continue
                 offer = next((item for item in row.get('offers') or [] if item.get('selection') == row.get('home')), None)
                 research_rows.append({
                     'league': row.get('league'), 'eventId': row.get('eventId'),
@@ -100,6 +117,7 @@ def cycle(client, collect=False, college_official_notes=False, research=True, in
             receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
     if upcoming:
         evaluate_slate(client.store, upcoming, now)
+    now = client.clock()
     reevals = monitor(client.store, now, persist=True)
     receipt['reevaluations'] = [{'kind': e['kind'], 'eventId': e['eventId'], 'league': e['league'],
                                  'flipped': (e.get('thesisDiff') or {}).get('flipped')} for e in reevals]

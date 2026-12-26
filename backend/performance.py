@@ -29,6 +29,7 @@ def league_performance(db, league, now, days=28):
     for item in db.recent('agent-shadow-forecast', league, 2048):
         shadows.append(item['data'])
     evaluated = [s for s in shadows if s.get('status') in {'test_lean', 'test_pass'}]
+    from .validation import report
     return {
         'league': league,
         'gradedDecisions': len(grades),
@@ -43,6 +44,7 @@ def league_performance(db, league, now, days=28):
         'note': 'Cover rate is a graded research diagnostic, not a published edge.',
         'byBetType': _by_side(settled),
         'calibration': _calibration(evaluated, grades),
+        'prospective': report(db, league, now, days),
     }
 
 
@@ -64,12 +66,15 @@ def _calibration(shadows, grades):
     buckets = [{'lo': i / 10, 'hi': (i + 1) / 10, 'n': 0, 'covers': 0} for i in range(10)]
     brier_terms, market_terms = [], []
     seen = set()
-    for shadow in shadows:
+    for shadow in sorted(shadows, key=lambda s: s.get('frozenAt') or ''):
         key = shadow.get('decisionKey')
         grade = by_key.get(key)
-        if not grade or key in seen:
+        if not grade:
             continue
         decision = grade['decision']
+        event = decision.get('eventId') or key
+        if event in seen:
+            continue
         frozen, tip = timestamp(shadow.get('frozenAt')), timestamp(decision.get('kickoff'))
         if decision.get('sample') or not frozen or not tip or frozen >= tip:
             continue
@@ -83,7 +88,7 @@ def _calibration(shadows, grades):
         p, market = (evaluated.get(k) for k in ('modelCoverGivenNoPush', 'marketCoverGivenNoPush'))
         if not all(type(v) in (int, float) and isfinite(v) and 0 <= v <= 1 for v in (p, market)):
             continue
-        seen.add(key)
+        seen.add(event)
         outcome = float(offer['settlement'] == 'cover')
         idx = min(9, int(p * 10))
         buckets[idx]['n'] += 1

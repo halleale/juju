@@ -17,7 +17,7 @@ const NAV = [
   { to: '/', label: 'Today', glyph: '◇', end: true },
   { to: '/feed', label: 'Updates', glyph: '◉', end: false },
   { to: '/ask', label: 'Ask', glyph: '✎', end: false },
-  { to: '/performance', label: 'Results', glyph: '↗', end: false },
+  { to: '/performance', label: 'Results', glyph: '▥', end: false },
 ];
 
 export default function App() {
@@ -108,7 +108,7 @@ function LeaguePill({ league }: { league?: string }) {
 
 function Team({ name }: { name: string }) {
   const initials = name.split(/\s+/).filter(Boolean).map(word => word[0]).join('').slice(0, 3).toUpperCase();
-  return <span className="team-name"><span className="team-mark" aria-hidden="true">{initials}</span>{name}</span>;
+  return <span className="team-name"><span className="team-mark" aria-hidden="true">{initials}</span><span>{name}</span></span>;
 }
 
 function dateKey(value: string) {
@@ -175,7 +175,7 @@ function SlatePage() {
   return (
     <section>
       <div className="page-heading">
-        <div><p className="eyebrow">{data ? formatKickoff(data.generatedAt).split(',').slice(0, 2).join(',') : 'Pregame research'}</p><h2 className="page-title">{showUpcoming ? 'Upcoming slate' : 'Today’s slate'}</h2><p className="page-copy">Matchup evidence, market changes and what still needs checking.</p></div>
+        <div><p className="eyebrow">{data ? formatKickoff(data.generatedAt).split(',').slice(0, 2).join(',') : 'Pregame research'}</p><h2 className="page-title">{showUpcoming ? 'Upcoming slate' : 'Today’s slate'}</h2></div>
         <button type="button" className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing ? 'Refreshing…' : '↻ Refresh view'}</button>
       </div>
       <div className="filters" aria-label="Filter by sport">
@@ -192,8 +192,6 @@ function SlatePage() {
           <div><span>Briefs saved</span><strong>{researched}</strong></div>
           <div><span>Awaiting research</span><strong>{pending}</strong></div>
         </div>
-        <div className="section-heading"><h3>Recent updates</h3><Link to="/feed">All updates →</Link></div>
-        {recent.length ? <div className="updates-grid">{recent.map((event, index) => <article className="alert-card" key={`${event.eventId}-${event.savedAt}-${index}`}><p className="eyebrow">{event.kind.replaceAll('_', ' ')}</p><strong>{event.away} at {event.home}</strong><p className="muted">{event.detail}</p>{event.eventId && event.league && <Link to={`/games/${event.league}/${event.eventId}`}>View research →</Link>}</article>)}</div> : <p className="muted">No new saved updates. Check coverage below; this does not mean nothing has changed.</p>}
         <div className="section-heading"><h3>Matchups</h3><span className="meta">Times shown in your local zone · slate date ET</span></div>
         {groups.map(group => <section className="league-block" key={group.league}>
           <div className="league-head"><h2>{group.title}</h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p></div>
@@ -202,6 +200,8 @@ function SlatePage() {
             {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span></div><Team name={game.away}/><Team name={game.home}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
           </div>
         </section>)}
+        <div className="section-heading"><h3>Recent updates</h3><Link to="/feed">All updates →</Link></div>
+        {recent.length ? <div className="updates-grid">{recent.map((event, index) => <article className="alert-card" key={`${event.eventId}-${event.savedAt}-${index}`}><p className="eyebrow">{event.kind.replaceAll('_', ' ')}</p><strong>{event.away} at {event.home}</strong><p className="muted">{event.detail}</p>{event.eventId && event.league && <Link to={`/games/${event.league}/${event.eventId}`}>View research →</Link>}</article>)}</div> : <p className="muted">No new saved updates. Check coverage below; this does not mean nothing has changed.</p>}
         <details className="panel admin-panel"><summary>Data and research settings</summary>
           <p className="meta">{data.webResearch?.detail || 'Web research status unavailable.'}</p>
           <p className="meta">{data.oddsQuota?.creditsRemaining != null ? `${data.oddsQuota.creditsRemaining} provider credits remaining` : 'Provider balance unavailable.'}{data.oddsQuota ? ` · ${data.oddsQuota.dailyReservedCredits}/${data.oddsQuota.dailyLimit} reserved today` : ''}</p>
@@ -419,7 +419,7 @@ function LearningPage() {
   if (!data || !learning || !bankroll) return <p className="muted">Loading graded record…</p>;
   const graded = Object.values(learning.segments).reduce((sum, league) => sum + league.gradedOffers, 0);
   const games = Object.values(data.leagues).reduce((sum, league) => sum + league.gradedDecisions, 0);
-  const samples = Object.values(learning.segments).reduce((sum, league) => sum + (league.calibration?.samples || 0), 0);
+  const samples = Object.values(learning.segments).reduce((sum, league) => sum + (league.prospective?.models.reduce((n, model) => n + model.samples, 0) || 0), 0);
   async function onPromote() {
     setMessage('');
     try {
@@ -462,16 +462,34 @@ function LearningPage() {
       <div className="slate-stats">
         <div><span>Graded matchups</span><strong>{games}</strong></div>
         <div><span>Saved offers graded</span><strong>{graded}</strong></div>
-        <div><span>Paired forecast samples</span><strong>{samples}</strong></div>
+        <div><span>Prospective games scored</span><strong>{samples}</strong></div>
       </div>
       {Object.values(learning.segments).map(league => <section className="panel" key={league.league}>
         <div className="league-head"><h2>{leagueTitle(league.league)}</h2><LeaguePill league={league.league}/></div>
         <div className="stat-row"><span>Graded quotes (not independent games)</span><strong>{league.gradedOffers}</strong></div>
         <div className="stat-row"><span>Quote cover rate, excluding pushes</span><strong>{fmtPct(league.winRate)}</strong></div>
         <div className="stat-row"><span>Closing-line diagnostic</span><strong>{formatClv(league.meanClv)}</strong></div>
-        <div className="stat-row"><span>Model Brier score</span><strong>{fmt(league.calibration?.brier)}</strong></div>
-        <div className="stat-row"><span>Same-offer market Brier score</span><strong>{fmt(league.calibration?.marketBrier)}</strong></div>
-        <p className="meta">{league.calibration?.samples || 0} exact-offer samples · Lower Brier is better. Pushes excluded. No inference from small samples.</p>
+        <h3>Prospective model validation</h3>
+        <p className="meta">First cutoff observation per registered matchup. Only real games that have started in the last 28 days.</p>
+        {league.prospective ? <>
+          <div className="stat-row"><span>Registered games</span><strong>{league.prospective.registeredGames}</strong></div>
+          <div className="stat-row"><span>Valid forecasts</span><strong>{league.prospective.forecastedGames}</strong></div>
+          <div className="stat-row"><span>No forecast</span><strong>{league.prospective.abstainedGames}</strong></div>
+          <div className="stat-row"><span>Awaiting grade / pushes</span><strong>{league.prospective.pendingGrades} / {league.prospective.pushes}</strong></div>
+          {league.prospective.models.length === 0 && <p className="muted">No scored forecasts in this prospective cohort yet.</p>}
+          {league.prospective.models.map(model => <div key={model.modelVersion} className="evidence-item">
+            <strong>{model.modelVersion} · {model.samples} games</strong>
+            <div className="stat-row"><span>Model / market Brier</span><strong>{fmt(model.brier)} / {fmt(model.marketBrier)}</strong></div>
+            <div className="stat-row"><span>Model / market log loss</span><strong>{fmt(model.logLoss)} / {fmt(model.marketLogLoss)}</strong></div>
+          </div>)}
+          {!!Object.keys(league.prospective.abstentionReasons).length && <details><summary>Why forecasts were unavailable</summary><ul>{Object.entries(league.prospective.abstentionReasons).map(([reason, count]) => <li key={reason}>{reason.replaceAll('_', ' ')} · {count}</li>)}</ul></details>}
+          <p className="meta">Lower scores are better on matched offers; pushes are reported separately. This is data collection, not a launch decision.</p>
+        </> : <p className="muted">Prospective validation data is not available from this server.</p>}
+        <details><summary>Historical forecast diagnostics</summary>
+          <div className="stat-row"><span>Model Brier score</span><strong>{fmt(league.calibration?.brier)}</strong></div>
+          <div className="stat-row"><span>Same-offer market Brier score</span><strong>{fmt(league.calibration?.marketBrier)}</strong></div>
+          <p className="meta">{league.calibration?.samples || 0} historical exact-offer samples · Not a prospective holdout.</p>
+        </details>
       </section>)}
       <details className="panel admin-panel">
         <summary>Model experiments and agent health</summary>

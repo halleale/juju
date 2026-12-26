@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 import os
 
-from backend.store import BudgetExceeded, Store, is_postgres_url
+from backend.store import BudgetExceeded, ResearchBusy, Store, is_postgres_url
 
 
 class StoreBackendTests(TestCase):
@@ -37,3 +37,11 @@ class StoreBackendTests(TestCase):
         now = datetime(2026, 12, 10, 18, tzinfo=timezone.utc)
         store.save('odds', 'nba:spreads', {'quotes': ['pg']}, now)
         self.assertEqual(store.latest('odds', 'nba:spreads')['data']['quotes'], ['pg'])
+        # Separate connections must coordinate via a database session lock.
+        other = Store(url=url)
+        with store.exclusive('ci-lock-test'):
+            with self.assertRaises(ResearchBusy):
+                with other.exclusive('ci-lock-test'):
+                    pass
+        with other.exclusive('ci-lock-test'):
+            pass

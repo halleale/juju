@@ -216,6 +216,16 @@ export type LearningResponse = {
     byMarket?: Record<string, { n: number }>;
     byEdgeBucket?: Record<string, number>;
     byResearchFactor?: Record<string, number>;
+    prospective?: {
+      protocol: string;
+      registeredGames: number;
+      forecastedGames: number;
+      abstainedGames: number;
+      pendingGrades: number;
+      pushes: number;
+      abstentionReasons: Record<string, number>;
+      models: { modelVersion: string; samples: number; brier: number; marketBrier: number; logLoss: number; marketLogLoss: number }[];
+    };
     calibration?: { brier: number | null; marketBrier?: number | null; samples: number; validationStatus?: string; buckets?: Array<{lo: number; hi: number; n: number; coverRate: number | null}> };
   }>;
   headToHead: {

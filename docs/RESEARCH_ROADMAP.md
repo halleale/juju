@@ -22,3 +22,12 @@ The consumer views are Today (saved schedule and brief availability), Updates, A
 ## Scope and follow-ups
 
 The current pass is a conservative, testable increment. Source-URL provenance and exact excerpt matching do not independently verify the truth of a source; live AI synthesis is labeled as such. Alert state prevents repeat processing by a serial worker; multi-process atomic idempotency and failed-job recovery require dedicated deployment tests. The historical closing-line score is diagnostic, not realized return. No data subscriptions, new paid calls, public publication or deployment are included.
+
+## Cutoff cohort v1 (second implementation pass)
+
+- Worker registers one prospective record per real, known matchup on the first cycle reached in the T-75 to T-60 minute window. A missing current quote/model is recorded as an abstention, not filled in later. A known upcoming matchup first reached after the window is marked missed. Earlier research briefs remain unchanged.
+- Forecasts require the exact saved quote pair, actual cutoff time, and point-in-time model inputs. New registrations are separate from historical diagnostics; their outcomes are joined only to identity-matched postgame provider finals.
+- Track record displays registered games, forecasts, abstentions (with reasons), pending grades and pushes, plus paired conditional Brier and log loss **by model version**. Scores exclude pushes; the cohort only covers games observed by the worker before kickoff. The report does not claim all scheduled games were observed or that outcomes are independent across games.
+- Cross-host PostgreSQL advisory locks and local SQLite file locks serialize the entire worker cycle; a busy cycle does not overwrite operational health or initiate new provider calls. A partial scan may resume unprocessed games. Recovery after a crash between multiple append-only writes remains to be tested.
+- Web research cache now checks the full matchup identity and provenance; cached current research does not consume the six-game refresh batch. Failed research observes a short retry cooldown; samples never trigger AI research.
+- Remaining: verified and sufficiently deep history and context, real production-provider receipts, independent holdout protocol with sample-size calculation and uncertainty, and model approval. The NFL model artifact and verified basketball site/history are inputs, not fabricated defaults. No recommendations or automated promotion were enabled.

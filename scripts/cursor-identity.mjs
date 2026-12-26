@@ -1,4 +1,5 @@
 /** Verify a Grok Build viewer using the generated helper. Reads JSON headers from stdin. */
+import { Buffer } from 'node:buffer';
 import { getIdentity } from '../cursor/identity.ts';
 
 const chunks = [];

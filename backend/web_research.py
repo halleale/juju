@@ -187,6 +187,13 @@ def cached_research(db, league, event_id):
     return latest['data'] if latest else None
 
 
+def matches_game(saved, game):
+    return bool(saved and all(saved.get(k) == game.get(k) and game.get(k)
+                              for k in ('league', 'eventId', 'home', 'away'))
+                and timestamp(saved.get('kickoff')) is not None
+                and timestamp(saved.get('kickoff')) == timestamp(game.get('kickoff')))
+
+
 def needs_refresh(saved, now, line=None):
     if not saved or saved.get('state') != 'live':
         return True
@@ -202,13 +209,13 @@ def needs_refresh(saved, now, line=None):
 def research_game(db, game, now, transport=None, force=False):
     league, event_id = game.get('league'), game.get('eventId')
     saved = cached_research(db, league, event_id)
-    if saved and not force and not needs_refresh(saved, now, game.get('line')):
+    if matches_game(saved, game) and saved.get('verification') and not force and not needs_refresh(saved, now, game.get('line')):
         return saved
     if not research_configured():
         result = unavailable('openai_key_unset')
     else:
         result = call_openai(game, transport=transport)
-    result = {**result, 'league': league, 'eventId': event_id, 'line': game.get('line'),
+    result = {**result, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
               'researchedAt': now.isoformat()}
     db.save(RESEARCH_PROVIDER, f'{league}:{event_id}', result, now)
     return result
@@ -219,8 +226,15 @@ def refresh_slate_research(db, games, now, transport=None):
     ranked = []
     for game in games or []:
         tip = timestamp(game.get('kickoff'))
-        if not tip or tip <= now or tip - now > WINDOW:
+        if game.get('sample') or not tip or tip <= now or tip - now > WINDOW:
             continue
+        saved = cached_research(db, game.get('league'), game.get('eventId'))
+        if matches_game(saved, game):
+            observed = timestamp(saved.get('researchedAt'))
+            if saved.get('verification') and not needs_refresh(saved, now, game.get('line')):
+                continue
+            if saved.get('state') == 'unavailable' and observed and timedelta(0) <= now - observed < timedelta(minutes=15):
+                continue
         ranked.append(game)
     ranked.sort(key=lambda row: (
         0 if row.get('materialMove') else 1,
@@ -240,7 +254,7 @@ def refresh_slate_research(db, games, now, transport=None):
             except Exception:
                 failed = unavailable('research_failed')
                 game = futures[future]
-                failed = {**failed, 'league': game.get('league'), 'eventId': game.get('eventId'),
+                failed = {**failed, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
                           'researchedAt': now.isoformat()}
                 try:
                     db.save(RESEARCH_PROVIDER, f"{game.get('league')}:{game.get('eventId')}", failed, now)
