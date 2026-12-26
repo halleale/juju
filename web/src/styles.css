@@ -554,3 +554,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .game-card { padding:10px 13px 14px; }
   .matchup-hero {gap:7px;}
 }
+
+.team-mark.team-logo { background:#1b2c3c; border-color:#2e4355; padding:4px; overflow:hidden; }
+.team-logo img { width:100%; height:100%; object-fit:contain; }

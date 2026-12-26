@@ -2,12 +2,14 @@ import { createContext, FormEvent, useContext, useEffect, useMemo, useRef, useSt
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, login, refreshLiveOdds,
-  promoteChallenger, rollbackChampion, saveBankroll,
+  promoteChallenger, rollbackChampion, saveBankroll, loadChat, clearChat,
 } from './api';
 import {
   coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer,
   leagueShort, leagueTitle, thesisHeadline,
 } from './format';
+import { teamLogo } from './teamLogos';
+import { usePushAlerts } from './push';
 import { bookLabel, feedLabel, gameSignal, parseWatchlist, relativeAge, relevantGames, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
@@ -21,6 +23,7 @@ const NAV = [
   { to: '/performance', label: 'Results', glyph: 'chart', end: false },
 ];
 
+const PushContext = createContext<ReturnType<typeof usePushAlerts>|null>(null);
 const WatchContext = createContext<{ ids: string[]; toggle: (id: string) => void }>({ids: [], toggle: () => {}});
 function Icon({name, filled = false}: {name: string; filled?: boolean}) {
   const paths: Record<string, string> = {
@@ -47,8 +50,9 @@ function Skeleton({count=3}: {count?:number}) {
 export default function App() {
   const [ids,setIds] = useState<string[]>(() => {try {return parseWatchlist(localStorage.getItem(WATCH_KEY));} catch {return [];}});
   useEffect(()=>{try {localStorage.setItem(WATCH_KEY,JSON.stringify(ids));} catch {/* private storage unavailable */}},[ids]);
-  const toggle = (id:string) => setIds(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
-  return (<WatchContext.Provider value={{ids,toggle}}>
+  const toggle = (id:string) => setIds(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id].slice(-100));
+  const push = usePushAlerts(ids);
+  return (<PushContext.Provider value={push}><WatchContext.Provider value={{ids,toggle}}>
     <div className="shell">
       <header className="topbar">
         <div>
@@ -80,7 +84,7 @@ export default function App() {
           </NavLink>
         ))}
       </nav>
-    </div></WatchContext.Provider>
+    </div></WatchContext.Provider></PushContext.Provider>
   );
 }
 
@@ -135,9 +139,11 @@ function LeaguePill({ league }: { league?: string }) {
   return league ? <span className="pill league">{leagueShort(league)}</span> : null;
 }
 
-function Team({ name }: { name: string }) {
+function Team({ name, league }: { name: string; league?: League }) {
   const initials = name.split(/\s+/).filter(Boolean).map(word => word[0]).join('').slice(0, 3).toUpperCase();
-  return <span className="team-name"><span className="team-mark" aria-hidden="true">{initials}</span><span>{name}</span></span>;
+  const logo = teamLogo(league,name);
+  const [failed,setFailed] = useState<string>('');
+  return <span className="team-name"><span className={`team-mark ${logo&&failed!==logo.url?'team-logo':''}`} aria-hidden="true">{logo&&failed!==logo.url?<img src={logo.url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(logo.url)}/>:initials}</span><span>{name}</span></span>;
 }
 
 function dateKey(value: string) {
@@ -222,7 +228,7 @@ function SlatePage() {
           <div className="league-head"><h2>{group.title}</h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus, group.coverage.marketSnapshotAt)}</p></div>
           {!group.games.length && (onlyResearch || !group.pending.length) && <p className="empty">No {onlyResearch ? 'saved briefs' : 'known matchups'} {showUpcoming ? 'upcoming' : 'today'}. Coverage may be incomplete.</p>}
           <div className="cards">{group.games.map(game => <GameCard key={game.decisionKey} game={game}/>)}
-            {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span><WatchButton league={group.league} eventId={game.eventId}/></div><Team name={game.away}/><Team name={game.home}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
+            {!onlyResearch && group.pending.map(game => <article className="game-card pending-card" key={game.eventId}><div className="card-top"><p className="eyebrow">{formatKickoff(game.kickoff)}</p><span className="badge pass">Pending research</span><WatchButton league={group.league} eventId={game.eventId}/></div><Team name={game.away} league={group.league}/><Team name={game.home} league={group.league}/><p className="muted">Schedule saved. No verified matchup briefing yet.</p></article>)}
           </div>
         </section>)}
         <div className="section-heading"><h3>Recent updates</h3><Link to="/feed">All updates →</Link></div>
@@ -242,7 +248,7 @@ function GameCard({ game }: { game: Game }) {
     <div className="card-top"><VerdictBadge game={game}/><WatchButton league={game.league} eventId={game.eventId}/></div>
     <Link className="game-card-link" to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search}}>
     <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
-    {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team}/><span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span></div>; })}
+    {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/><span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span></div>; })}
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{bookLabel(book)} · Original quote · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     <p className="thesis-line">{summary}</p>
     <span className="card-cta">View research <span>→</span></span>
@@ -305,7 +311,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <Link className="back" to={backTo}>← Slate</Link>
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
-      <div className="matchup-hero"><Team name={game.away}/><span className="muted">AT</span><Team name={game.home}/></div>
+      <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
       <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([game.reasoning?.thesis,game.thesis?.bull])}</h1></div>
       <p className="page-copy">{game.sample ? 'Illustrative sample matchup.' : 'Saved matchup research. No validated prediction is published.'}</p>
       <div className="hero-metrics">
@@ -393,6 +399,8 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
   const [turns, setTurns] = useState<Array<{question:string; reply:AskResponse}>>([]);
+  const [memory,setMemory] = useState(false);
+  const [historyLoading,setHistoryLoading] = useState(true);
   const [error, setError] = useState('');
   const navigate = useNavigate();
   const replyRef = useRef<HTMLDivElement | null>(null);
@@ -401,27 +409,59 @@ function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   useEffect(()=>{if(!eventId)loadSlate().then(setSlate).catch(()=>{});},[eventId]);
   const games = Object.values(slate?.leagues || {}).flatMap(g=>g.games).filter(g=>!g.sample);
   const selected = games.find(g=>watchId(g.league,g.eventId)===context);
+  const scopeLeague = league || selected?.league;
+  const scopeEvent = eventId || selected?.eventId;
+  useEffect(()=>{
+    let active=true;setHistoryLoading(true);setTurns([]);setMemory(false);setError('');
+    loadChat(scopeLeague,scopeEvent).then(data=>{if(active){setTurns(data.turns);setMemory(data.memoryEnabled);}})
+      .catch(()=>{if(active)setError('Saved conversation unavailable. You can still ask a new question.');})
+      .finally(()=>{if(active)setHistoryLoading(false);});
+    return()=>{active=false;};
+  },[scopeLeague,scopeEvent]);
   const prompts = eventId || selected ? ['Explain the research case','Show saved line history','What if player availability changes?','What are the bear case and invalidators?'] : ['What is on the slate?','How has Juju performed in the NFL?','What is the NBA research record?'];
   async function submit(text:string) {
-    if(asking||!text.trim()) return;
+    if(asking||historyLoading||!text.trim()) return;
     setError(''); setAsking(true);
     try {
-      const reply = await askJuju(text, league || selected?.league, eventId || selected?.eventId);
-      setTurns(prev=>[...prev,{question:text,reply}]); setQuestion('');
+      const reply = await askJuju(text, scopeLeague, scopeEvent);
+      setMemory(!!reply.memoryEnabled);
+      if(reply.turns)setTurns(reply.turns);else setTurns(prev=>[...prev,{question:text,reply}]);
+      setQuestion('');
       requestAnimationFrame(()=>replyRef.current?.scrollIntoView({behavior:'smooth',block:'nearest'}));
     } catch(err) {setError(err instanceof Error?err.message:'Ask failed');setQuestion(text);}
     finally {setAsking(false);}
   }
+  async function clear() {
+    if(asking||historyLoading)return;
+    setAsking(true);setError('');
+    try{if(memory){const result=await clearChat(scopeLeague,scopeEvent);setMemory(result.memoryEnabled);}setTurns([]);}
+    catch(e){setError(e instanceof Error?e.message:'Unable to clear conversation.');}
+    finally{setAsking(false);}
+  }
   return <section className="panel chat-panel">
     {!eventId && <label className="context-select">Research context<select value={context} disabled={asking} onChange={e=>{setContext(e.target.value);setTurns([]);setError('');}}><option value="">All saved research</option>{games.map(g=><option key={watchId(g.league,g.eventId)} value={watchId(g.league,g.eventId)}>{g.away} at {g.home}</option>)}</select></label>}
-    <p className="meta">Each answer uses saved research. Ask self-contained follow-ups; conversation history is displayed here, not sent to the research engine.</p>
-    {!turns.length && <div className="chat-intro"><h3>What would you like to explore?</h3><div className="prompt-grid">{prompts.map(q=><button key={q} className="prompt" disabled={asking} onClick={()=>submit(q)}>{q}<span aria-hidden="true">→</span></button>)}</div></div>}
+    <p className="meta">{memory?'Conversation saved to your account. Follow-up questions reuse matchup context, but answers rely on saved research.':'Each answer uses saved research. Conversation memory is unavailable for this session.'}</p>
+    {historyLoading && <p role="status" className="muted">Loading conversation…</p>}
+    {!historyLoading&&!turns.length && <div className="chat-intro"><h3>What would you like to explore?</h3><div className="prompt-grid">{prompts.map(q=><button key={q} className="prompt" disabled={asking} onClick={()=>submit(q)}>{q}<span aria-hidden="true">→</span></button>)}</div></div>}
     <div className="chat-turns" aria-live="polite">{turns.map((turn,i)=><div key={i} className="chat-turn"><p className="chat-question">{turn.question}</p><div className="chat-answer"><strong>Juju</strong><p>{turn.reply.answer}</p>{turn.reply.citations.length>0&&<div className="citation-list">{turn.reply.citations.map((c,j)=><div key={j}><span>{c.claim}</span><Sources urls={[c.sourceUrl]}/></div>)}</div>}</div></div>)}{asking&&<p role="status" className="muted">Checking saved research…</p>}<div ref={replyRef}/></div>
     <form onSubmit={e=>{e.preventDefault();submit(question);}} className="chat-form">
       <label><span className="sr-only">Question</span><textarea placeholder="Ask about saved research…" value={question} onChange={e=>setQuestion(e.target.value)} maxLength={2000}/></label>
-      <div className="actions"><button type="submit" disabled={asking||!question.trim()}>{asking?'Researching…':'Send'}</button>{turns.length>0&&<button className="chip" type="button" disabled={asking} onClick={()=>setTurns([])}>Clear conversation</button>}{eventId&&<button className="chip" type="button" onClick={()=>navigate('/ask')}>Open full Ask Juju</button>}</div>
+      <div className="actions"><button type="submit" disabled={asking||historyLoading||!question.trim()}>{asking?'Researching…':'Send'}</button>{turns.length>0&&<button className="chip" type="button" disabled={asking||historyLoading} onClick={clear}>Clear conversation</button>}{eventId&&<button className="chip" type="button" onClick={()=>navigate('/ask')}>Open full Ask Juju</button>}</div>
       {error&&<p role="alert" className="bad">{error}</p>}
     </form>
+  </section>;
+}
+
+function PushSettings() {
+  const push=useContext(PushContext);
+  const {ids}=useContext(WatchContext);
+  if(!push)return null;
+  return <section className="panel"><h3>Watchlist notifications</h3>
+    <p>Receive browser alerts for material line or player availability changes in followed games. {ids.length} watched on this device.</p>
+    <p className="meta">{!push.supported?'Browser push is unavailable. On iPhone, add Juju to your Home Screen and open it there.':!push.loaded?'Checking push availability…':!push.configured?'Push signing credentials have not been configured on this server.':push.enabled?'Enabled for this device.':'Notifications are off.'}</p>
+    <div className="actions">{push.enabled?<button className="chip" disabled={push.busy} onClick={push.disable}>Disable notifications</button>:<button disabled={!push.ready||push.busy||!push.configured} onClick={push.enable}>Enable notifications</button>}</div>
+    {push.message&&<p className="muted" role="status">{push.message}</p>}
+    <p className="meta">Team logos served from a third-party catalog with text fallbacks. Logo marks belong to their respective owners.</p>
   </section>;
 }
 
@@ -538,7 +578,7 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
         </details>
       </section>)}
       </>}
-      {diagnostics && <DataSettings/>}
+      {diagnostics && <><PushSettings/><DataSettings/></>}
       {diagnostics && <details className="panel admin-panel" open>
         <summary>Model experiments and agent health</summary>
         <p className={data.ops.healthy ? 'muted' : 'warn'}>{data.ops.healthy ? 'Feed and grading receipts are current.' : 'Coverage gaps remain.'} · Worker {data.ops.worker?.status || 'not run'}</p>
