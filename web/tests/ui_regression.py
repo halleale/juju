@@ -1,0 +1,468 @@
+"""Deterministic browser regression suite. Every API response is a local fixture.
+
+Run against the built web client, not a deployed service. No real credentials,
+notifications, provider requests, or user-specific data are used.
+"""
+from collections import Counter, defaultdict
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+from time import perf_counter
+from urllib.parse import parse_qs, urlsplit
+
+from PIL import Image, ImageChops
+from playwright.sync_api import expect, sync_playwright
+
+ORIGIN = "http://127.0.0.1:5173"
+NOW = datetime(2026, 12, 26, 15, tzinfo=timezone.utc)
+AT = NOW.isoformat()
+KICKOFF = (NOW + timedelta(hours=3)).isoformat()
+OUT = Path(os.getenv("JUJU_REGRESSION_ARTIFACTS", "/tmp/juju-regression"))
+BASELINES = Path(__file__).parent / "visual_baselines"
+OUT.mkdir(parents=True, exist_ok=True)
+RECORD = os.getenv("JUJU_RECORD_VISUAL_BASELINES") == "1"
+VISUAL_FAILURES = []
+METRICS = {}
+LEAGUES = {"nfl": "NFL", "nba": "NBA", "ncaab": "Men's college basketball"}
+
+
+def game(league, index, *, pending=False, kickoff=KICKOFF):
+    event = f"{league}-{index}"
+    away = f"{league.upper()} Fixture Away {index:02d}"
+    home = f"{league.upper()} Fixture Home {index:02d}"
+    offers = [{"bookKey": "fanduel", "selection": name, "line": line, "odds": -110, "capturedAt": AT}
+              for name, line in [(home, -3.5), (away, 3.5)]]
+    result = {
+        "decisionKey": event, "eventId": event, "league": league, "home": home, "away": away,
+        "kickoff": kickoff, "savedAt": AT, "researchStatus": "sourced", "verdictLabel": "Saved research",
+        "featuredOffer": offers[0], "offers": offers, "recommendationsEnabled": False,
+        "reasoning": {"thesis": f"Saved market observation for {event}.", "countercase": "Availability unresolved.",
+                      "mode": "deterministic", "invalidators": [],
+                      "citations": [{"claim": f"Fixture citation for {event}", "sourceUrl": "https://example.invalid/source", "observedAt": AT}]},
+        "evidence": [{"kind": "availability", "detail": "Synthetic availability note"}],
+        "currentMarket": {"state": "observed", "bookCount": 1,
+                          "consensus": {"firstSavedLine": -2, "currentLine": -3.5, "lineMove": -1.5},
+                          "books": {"fanduel": {"firstSaved": {"line": -2, "odds": -110, "observedAt": (NOW-timedelta(hours=2)).isoformat()},
+                                                "latestSaved": {"line": -3.5, "odds": -110, "observedAt": AT}}}},
+    }
+    if pending:
+        result.update(scheduleOnly=True, scheduleSource="Fixture listing", offers=[], featuredOffer=None,
+                      researchStatus="not_evaluated", reasoning=None, currentMarket=None, evidence=[])
+    return result
+
+
+def slate(large=False):
+    groups = {}
+    for league, title in LEAGUES.items():
+        games = [game(league, i) for i in range(21 if large else 1)]
+        games.append(game(league, 99, pending=True))
+        groups[league] = {
+            "league": league, "title": title, "games": games,
+            "coverage": {"marketSnapshotStatus": "saved", "marketSnapshotAt": AT,
+                         "upcomingBriefs": len(games)-1, "withVerifiedContext": len(games)-1, "marketOnly": 0},
+            "scheduleCoverage": {"state": "fresh", "observedAt": AT, "officialComplete": False,
+                                 "listedUpcoming": len(games), "basis": "fixture"},
+            "marketSnapshotStatus": "saved", "marketSnapshotAt": AT,
+        }
+    return {"generatedAt": AT, "recommendationsEnabled": False, "demoFixtures": False,
+            "message": "Fixture only", "leagues": groups}
+
+
+class Fixture:
+    def __init__(self, context, *, large=False, private=False):
+        self.data = slate(large)
+        self.private = private
+        self.signed_in = not private
+        self.hits = Counter()
+        self.failures = {}
+        self.held = {}
+        self.history = defaultdict(list)
+        self.errors = []
+        self.unexpected = []
+        self.events = []
+        context.route("**/*", self.route)
+        context.on("page", lambda p: p.on("pageerror", lambda err: self.errors.append(str(err))))
+
+    def route(self, route):
+        req = route.request
+        url = urlsplit(req.url)
+        if f"{url.scheme}://{url.netloc}" != ORIGIN:
+            # Deliberately block the external logo catalog. No data leaves the fixture.
+            route.abort()
+            return
+        if not url.path.startswith("/api/"):
+            route.continue_()
+            return
+        path = url.path.removeprefix("/api/")
+        self.hits[path] += 1
+        query = parse_qs(url.query)
+        method = req.method
+        if method != "GET" and path not in {"ask", "ask/clear", "auth/email/request", "auth/email/link", "auth/logout"}:
+            self.unexpected.append(f"{method} {path}")
+            route.fulfill(status=405, body="Unexpected mutation")
+            return
+        mode = self.failures.get(path)
+        if mode == "hold":
+            self.held[path] = route
+            return
+        if mode == "offline":
+            route.abort("internetdisconnected")
+            return
+        if mode == "html":
+            route.fulfill(status=200, content_type="text/html", body="<html>Not JSON</html>")
+            return
+        if isinstance(mode, int):
+            self.reply(route, {"detail": "Session expired" if mode in (401, 403) else "Fixture service unavailable"}, mode)
+            return
+        if path == "auth/status":
+            self.reply(route, {"loginEnabled": self.private, "loopbackDev": not self.private,
+                               "emailLoginEnabled": self.private, "emailLoginRequired": self.private,
+                               "viewerName": "Fixture owner" if self.private and self.signed_in else ""})
+            return
+        if path == "auth/email/request":
+            assert req.post_data_json["email"] == "fixture@example.invalid"
+            self.reply(route, {"ok": True})
+            return
+        if path == "auth/email/link":
+            assert req.post_data_json["accessToken"] == "fixture-magic-token"
+            self.signed_in = True
+            self.reply(route, {"username": "Fixture owner"})
+            return
+        if path == "auth/logout":
+            self.signed_in = False
+            self.reply(route, {"ok": True})
+            return
+        if self.private and not self.signed_in and path != "push/config":
+            self.reply(route, {"detail": "Session expired"}, 401)
+            return
+        if path == "slate":
+            # Home and Ask must not call the heavyweight slate endpoint.
+            if query.get("summary") != ["1"]:
+                self.unexpected.append("Non-summary slate request")
+            self.reply(route, self.data)
+            return
+        if path.startswith("games/"):
+            _, league, event = path.split("/")
+            found = next((row for row in self.data["leagues"][league]["games"] if row["eventId"] == event), None)
+            self.reply(route, found or {"detail": "Game not found"}, 200 if found else 404)
+            return
+        if path == "push/config":
+            self.reply(route, {"enabled": False, "publicKey": None})
+            return
+        if path == "feed":
+            self.reply(route, {"generatedAt": AT, "events": self.events})
+            return
+        if path in {"ask", "ask/history", "ask/clear"}:
+            body = req.post_data_json if method == "POST" else {}
+            league = body.get("league") or query.get("league", ["all"])[0]
+            event = body.get("eventId") or query.get("eventId", [""])[0]
+            key = (league, event)
+            if path == "ask/clear":
+                self.history[key].clear()
+            if path == "ask":
+                answer = f"Fixture answer for {event or 'all'}: " + ("Long saved research evidence. " * 65)
+                reply = {"answer": answer, "citations": [], "recommendationsEnabled": False, "demoFixtures": False}
+                self.history[key].append({"question": body["question"], "reply": reply})
+                self.reply(route, {**reply, "memoryEnabled": True, "turns": self.history[key]})
+            else:
+                self.reply(route, {"memoryEnabled": True, "turns": self.history[key]})
+            return
+        self.unexpected.append(path)
+        self.reply(route, {"detail": "Unexpected fixture endpoint"}, 404)
+
+    @staticmethod
+    def reply(route, data, status=200):
+        route.fulfill(status=status, content_type="application/json", body=json.dumps(data))
+
+    def check(self):
+        assert not self.errors, self.errors
+        assert not self.unexpected, self.unexpected
+
+
+def make_page(browser, *, width=390, height=844, mobile=False, large=False, private=False, clock=False):
+    context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1,
+                                  timezone_id="America/New_York", locale="en-US", reduced_motion="reduce",
+                                  service_workers="block", is_mobile=mobile, has_touch=mobile)
+    fixture = Fixture(context, large=large, private=private)
+    page = context.new_page()
+    page.set_default_timeout(6000)
+    if clock:
+        page.clock.install(time=NOW)
+    else:
+        page.clock.set_fixed_time(NOW)
+    return context, page, fixture
+
+
+def no_overflow(page):
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Horizontal overflow"
+
+
+def snapshot(page, name):
+    # Use fixed fixture time, viewport, timezone, font loading and a pinned CI browser.
+    page.evaluate("window.scrollTo(0,0)")
+    page.evaluate("document.fonts.ready")
+    page.mouse.move(1, 1)
+    actual = OUT / f"{name}.png"
+    page.screenshot(path=str(actual), animations="disabled", caret="hide", scale="css")
+    baseline = BASELINES / actual.name
+    if RECORD:
+        BASELINES.mkdir(parents=True, exist_ok=True)
+        baseline.write_bytes(actual.read_bytes())
+        return
+    if not baseline.exists():
+        VISUAL_FAILURES.append(f"{name}: baseline missing (review CI artifact before recording)")
+        return
+    with Image.open(baseline) as expected_image, Image.open(actual) as actual_image:
+        expected_image, actual_image = expected_image.convert("RGB"), actual_image.convert("RGB")
+        if expected_image.size != actual_image.size:
+            VISUAL_FAILURES.append(f"{name}: viewport dimensions changed")
+            return
+        diff = ImageChops.difference(expected_image, actual_image)
+        changed = sum(max(pixel) > 24 for pixel in diff.getdata())
+        ratio = changed / (diff.width * diff.height)
+        if ratio > 0.005:
+            diff.save(OUT / f"{name}-diff.png")
+            VISUAL_FAILURES.append(f"{name}: {ratio:.2%} pixels changed (limit 0.5%)")
+
+
+def visual(browser):
+    for width, height in [(390, 844), (1280, 900)]:
+        ctx, page, f = make_page(browser, width=width, height=height)
+        try:
+            page.goto(ORIGIN)
+            expect(page.get_by_role("region", name="Research overview")).to_be_visible()
+            expect(page.locator(".game-card")).to_have_count(6)
+            expect(page.get_by_text("Local research session", exact=True)).to_be_visible()
+            snapshot(page, f"games-{width}")
+            page.locator(".game-card-link").first.click()
+            expect(page.get_by_role("heading", name="Saved market observation for nfl-0.")).to_be_visible()
+            snapshot(page, f"matchup-{width}")
+            no_overflow(page)
+            f.check()
+        finally:
+            ctx.close()
+
+
+def elapsed(label, start, limit):
+    ms = (perf_counter() - start) * 1000
+    METRICS[label] = round(ms, 1)
+    assert ms <= limit, f"{label}: {ms:.0f} ms exceeded CI guardrail {limit} ms"
+
+
+def large_slate(browser, engine):
+    ctx, page, f = make_page(browser, large=True, mobile=True)
+    try:
+        start = perf_counter()
+        page.goto(ORIGIN)
+        expect(page.locator(".game-card")).to_have_count(66)
+        elapsed(f"{engine}/cold-slate-ms", start, 5000)
+        assert f.hits["slate"] == 1 and not any(k.startswith("games/") for k in f.hits), f.hits
+        start = perf_counter()
+        page.get_by_role("button", name="NBA", exact=True).click()
+        expect(page.locator(".game-card")).to_have_count(22)
+        elapsed(f"{engine}/sport-filter-ms", start, 2000)
+        assert f.hits["slate"] == 1, f.hits
+        page.get_by_role("searchbox", name="Find a team").fill("NBA Fixture Away 07")
+        expect(page.locator(".game-card")).to_have_count(1)
+        start = perf_counter()
+        page.locator(".game-card-link").click()
+        expect(page.get_by_role("heading", name="Saved market observation for nba-7.")).to_be_visible()
+        elapsed(f"{engine}/matchup-ms", start, 2500)
+        assert f.hits["games/nba/nba-7"] == 1
+        page.get_by_role("tab", name="Evidence").click()
+        expect(page.get_by_text("Fixture citation for nba-7", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="example.invalid")).to_have_attribute("href", "https://example.invalid/source")
+        f.failures["slate"] = "hold"
+        start = perf_counter()
+        with page.expect_request(lambda req: urlsplit(req.url).path == "/api/slate"):
+            page.get_by_role("link", name="Slate", exact=False).click()
+        expect(page.get_by_role("searchbox", name="Find a team")).to_have_value("NBA Fixture Away 07")
+        expect(page.get_by_text("NBA Fixture Away 07", exact=True)).to_be_visible()
+        elapsed(f"{engine}/cached-return-ms", start, 1500)
+        # The cached card must display even before the held background refresh returns.
+        expect(page.get_by_role("button", name="Refreshing…")).to_be_visible()
+        assert f.held.get("slate") is not None
+        del f.failures["slate"]
+        f.reply(f.held.pop("slate"), f.data)
+        expect(page.get_by_role("button", name="Refresh")).to_be_enabled()
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
+def failures(browser, engine):
+    ctx, page, f = make_page(browser, mobile=True, clock=True)
+    try:
+        f.failures["slate"] = "hold"
+        with page.expect_request(lambda req: urlsplit(req.url).path == "/api/slate"):
+            page.goto(ORIGIN)
+        expect(page.get_by_role("status", name="Loading research")).to_be_visible()
+        # Advance the browser's clock, not the CI wall clock, across the 25-second timeout.
+        page.clock.fast_forward(26_000)
+        expect(page.get_by_role("alert")).to_contain_text("Loading is taking too long")
+        del f.failures["slate"]
+        page.get_by_role("button", name="Retry").click()
+        expect(page.locator(".game-card")).to_have_count(6)
+        for mode, message in [(503, "Fixture service unavailable"), ("html", "instead of data"), ("offline", "Showing previously loaded games")]:
+            f.failures["slate"] = mode
+            page.get_by_role("button", name="Refresh").click()
+            expect(page.get_by_role("alert")).to_contain_text(message)
+            expect(page.locator(".game-card")).to_have_count(6)
+            del f.failures["slate"]
+            page.get_by_role("button", name="Retry").click()
+            expect(page.get_by_role("alert")).to_have_count(0)
+            expect(page.get_by_role("button", name="Refresh")).to_be_enabled()
+        # An authorization failure must not leave the previous slate visible.
+        f.failures["slate"] = 401
+        page.get_by_role("button", name="Refresh").click()
+        expect(page.get_by_role("alert")).to_contain_text("Session expired")
+        expect(page.locator(".game-card")).to_have_count(0)
+        del f.failures["slate"]
+        page.get_by_role("button", name="Retry").click()
+        expect(page.locator(".game-card")).to_have_count(6)
+        f.failures["games/nfl/nfl-0"] = 503
+        page.locator(".game-card-link").first.click()
+        expect(page.get_by_role("alert")).to_contain_text("Fixture service unavailable")
+        del f.failures["games/nfl/nfl-0"]
+        page.get_by_role("button", name="Retry").click()
+        expect(page.get_by_role("heading", name="Saved market observation for nfl-0.")).to_be_visible()
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
+def coverage_and_watch(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
+    try:
+        f.data["leagues"]["nfl"]["coverage"].update(marketSnapshotStatus="stale", marketSnapshotAt=(NOW-timedelta(hours=8)).isoformat())
+        f.data["leagues"]["nba"]["games"] = []
+        f.data["leagues"]["nba"]["scheduleCoverage"].update(officialComplete=True, listedUpcoming=0)
+        f.data["leagues"]["ncaab"]["games"] = []
+        f.data["leagues"]["ncaab"]["scheduleCoverage"].update(state="unavailable", officialComplete=False)
+        page.goto(ORIGIN)
+        expect(page.get_by_text("Saved scan is stale", exact=False)).to_be_visible()
+        page.get_by_role("button", name="NBA", exact=True).click()
+        expect(page.get_by_text("No games listed for this date.")).to_be_visible()
+        page.get_by_role("button", name="NCAAB", exact=True).click()
+        expect(page.get_by_text("No saved games for this date. Schedule coverage is not confirmed.")).to_be_visible()
+        page.get_by_role("button", name="NFL", exact=True).click()
+        page.get_by_role("searchbox", name="Find a team").fill("Fixture Away 99")
+        pending_card = page.locator(".game-card")
+        expect(pending_card).to_have_count(1)
+        expect(pending_card.get_by_text("Research pending")).to_be_visible()
+        expect(pending_card.locator(".team-price")).to_have_count(0)
+        pending_card.get_by_role("button", name="Add matchup to watchlist").click()
+        page.get_by_role("link", name="Watchlist (1)").click()
+        expect(page.locator(".game-card")).to_have_count(1)
+        page.reload()
+        expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_be_visible()
+        page.locator(".game-card-link").click()
+        expect(page.get_by_text("No verified matchup briefing or current quote is shown yet.", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Remove matchup from watchlist").click()
+        page.get_by_role("link", name="Upcoming games").click()
+        expect(page.get_by_text("No followed games match these filters.", exact=False)).to_be_visible()
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
+def chat(browser):
+    ctx, page, f = make_page(browser, mobile=True)
+    try:
+        page.goto(ORIGIN + "/ask?league=nfl&event=nfl-0")
+        expect(page.get_by_role("button", name="Explain the research case")).to_be_enabled()
+        page.get_by_role("button", name="Explain the research case").click()
+        expect(page.get_by_text("Fixture answer for nfl-0:", exact=False)).to_be_visible()
+        page.get_by_role("textbox", name="Question").fill("What changed?")
+        f.failures["ask"] = 503
+        page.get_by_role("button", name="Send").click()
+        expect(page.get_by_role("alert")).to_contain_text("Fixture service unavailable")
+        expect(page.get_by_role("textbox", name="Question")).to_have_value("What changed?")
+        del f.failures["ask"]
+        page.get_by_role("button", name="Send").click()
+        expect(page.locator(".chat-turn")).to_have_count(2)
+        page.reload()
+        expect(page.locator(".chat-turn")).to_have_count(2)
+        page.goto(ORIGIN + "/ask?league=nba&event=nba-0")
+        expect(page.get_by_role("button", name="Explain the research case")).to_be_enabled()
+        expect(page.locator(".chat-turn")).to_have_count(0)
+        page.get_by_role("button", name="Explain the research case").click()
+        expect(page.get_by_text("Fixture answer for nba-0:", exact=False)).to_be_visible()
+        expect(page.get_by_text("Fixture answer for nfl-0:", exact=False)).to_have_count(0)
+        page.get_by_role("button", name="Clear conversation").click()
+        expect(page.locator(".chat-turn")).to_have_count(0)
+        no_overflow(page)
+        assert len(f.history[("nfl","nfl-0")]) == 2
+        assert not f.history[("nba","nba-0")]
+        f.check()
+    finally:
+        ctx.close()
+
+
+def auth_and_accessibility(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True, private=True)
+    try:
+        page.goto(ORIGIN)
+        expect(page.get_by_role("textbox", name="Email")).to_be_visible()
+        no_overflow(page)
+        page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
+        page.get_by_role("button", name="Email me a sign-in link").click()
+        expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()
+        page.goto(ORIGIN + "/#access_token=fixture-magic-token&type=magiclink")
+        expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+        expect(page.locator(".game-card")).to_have_count(6)
+        assert "access_token" not in page.url and f.hits["auth/email/link"] == 1
+        search = page.get_by_role("searchbox", name="Find a team")
+        search.focus()
+        page.keyboard.type("Fixture Away 00")
+        expect(page.locator(".game-card")).to_have_count(3)
+        search.fill("")
+        nba = page.get_by_role("button", name="NBA", exact=True)
+        nba.focus()
+        page.keyboard.press("Enter")
+        expect(nba).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".game-card")).to_have_count(2)
+        for label in ["Research updates", "Settings and diagnostics"]:
+            rect = page.get_by_role("link", name=label).bounding_box()
+            assert rect and min(rect["width"], rect["height"]) >= 44, (label, rect)
+        watch = page.get_by_role("button", name="Add matchup to watchlist").first
+        assert watch.bounding_box()["height"] >= 44
+        watch.focus()
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_have_attribute("aria-pressed", "true")
+        page.get_by_role("button", name="Sign out").click()
+        expect(page.get_by_role("textbox", name="Email")).to_be_visible()
+        expect(page.locator(".game-card")).to_have_count(0)
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
+def main():
+    with sync_playwright() as p:
+        for name in ("chromium", "webkit"):
+            browser = getattr(p, name).launch()
+            try:
+                if name == "chromium":
+                    visual(browser)
+                large_slate(browser, name)
+                failures(browser, name)
+                coverage_and_watch(browser)
+                chat(browser)
+                auth_and_accessibility(browser)
+                print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)
+            finally:
+                browser.close()
+    (OUT / "performance.json").write_text(json.dumps(METRICS, indent=2) + "\n")
+    print(json.dumps(METRICS, indent=2))
+    assert not VISUAL_FAILURES, "\n".join(VISUAL_FAILURES)
+
+
+if __name__ == "__main__":
+    main()
