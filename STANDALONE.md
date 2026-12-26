@@ -100,3 +100,53 @@ staging environment; complete native official schedule/source adapters and
 historical odds/result training mappings; connect real pregame evidence to
 sport-specific prospectively graded models; verify the cumulative AI budget
 guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.
+
+## Hosted private database and service startup
+
+Juju's web client uses its authenticated FastAPI, not the Supabase Data API.
+The standalone web and worker now require **the same explicitly selected,
+pre-existing private schema**, plus a direct or session-mode PostgreSQL TCP
+connection with `sslmode=verify-full`. Use the provider's CA certificate in
+`sslrootcert` (or its documented trusted root path); do not use
+`sslmode=require` or a transaction pooler. The standard transaction-pooler
+port 6543 and DSN search-path overrides are refused. Each actual connection
+sets and checks its private schema, rejects public/API role access, and avoids
+public-schema fallback. Juju enables RLS on its own nine tables; it creates no
+client policies, since only the backend database owner should read them.
+Never add the schema to Supabase's exposed schemas. Confirm that the startup
+role owns the tables, and keep its password in the host secret manager.
+
+The existing Juju Staging project has an isolated `juju_staging_v1` schema.
+After selecting that target, initialize with the same Docker image for both
+services. The image's default command runs a redacted startup preflight and
+dispatches according to the explicit role; do not override the image command
+with an unguarded web/worker start.
+
+| Runtime configuration | Web | Worker |
+| --- | --- | --- |
+| `JUJU_RUNTIME_ROLE` | `web` | `worker` |
+| `DATABASE_URL` / `JUJU_DB_SCHEMA` | Same private database / `juju_staging_v1` | Same private database / `juju_staging_v1` |
+| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `local` / `1` | `local` / `1` |
+| `JUJU_LIVE_COLLECTION` / `JUJU_LIVE_AI_RESEARCH` | `0` / `0` | `0` / `0` |
+| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Set private values | Absent |
+| `ODDS_API_KEY` / `OPENAI_API_KEY` | Absent | Leave absent for initial staging |
+| `JUJU_SAMPLE_DATA` / `JUJU_HOSTED_WORKER` / `JUJU_TRUSTED_GATEWAY` / `RESEARCH_ALLOW_LOOPBACK_DEV` | All `0` | All `0` |
+| `JUJU_WORKER_INTERVAL` | Not needed | `300` |
+
+The hosted web service should route only its HTTPS frontend to the container's
+`PORT` (default 8000), use `/ready` for a database-aware health check, and set
+`RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
+domain or inbound port. Use the same code revision on both services. A
+staging schema cannot enable paid collection or paid AI research even if
+environment flags are set. Production uses a separately provisioned
+`juju_prod_*` schema and all the cutover gates above; no automatic table
+move, copy, or credential rotation is performed.
+
+First startup creates tables only after the target and grants are verified.
+The standalone image is intentionally built without local environment files,
+dependencies, generated builds, database files or test fixtures in its
+build context. Running the preflight never contacts a sports/AI provider;
+`/health` is liveness, while `/ready` confirms the database. After deploying
+to a real staging host also verify the actual TLS chain, worker receipts,
+auth and no-provider-call behavior with a restored archive. A healthy
+Supabase project alone does not establish that the Railway app is running.

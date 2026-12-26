@@ -4,6 +4,7 @@
 name: juju
 x-common: &common
   DATABASE_URL: ${DATABASE_URL:?Set the same PostgreSQL URL for web and worker}
+  JUJU_DB_SCHEMA: ${JUJU_DB_SCHEMA:?Set the existing private schema for web and worker}
   JUJU_AUTH_MODE: local
   JUJU_SAMPLE_DATA: "0"
   JUJU_HOSTED_WORKER: "0"
@@ -21,6 +22,7 @@ services:
       <<: *common
       JUJU_RUNTIME_ROLE: web
       JUJU_LIVE_COLLECTION: "0"
+      JUJU_LIVE_AI_RESEARCH: "0"
       JUJU_OWNER_USER: ${JUJU_OWNER_USER:-alex}
       JUJU_OWNER_PASSWORD: ${JUJU_OWNER_PASSWORD:?Set an owner password}
       JUJU_AUTH_SECRET: ${JUJU_AUTH_SECRET:?Set a random secret of at least 32 characters}
@@ -50,4 +52,3 @@ services:
       JUJU_WORKER_INTERVAL: ${JUJU_WORKER_INTERVAL:-300}
       ODDS_DAILY_CREDIT_LIMIT: ${ODDS_DAILY_CREDIT_LIMIT:-120}
       ODDS_MONTHLY_CREDIT_LIMIT: ${ODDS_MONTHLY_CREDIT_LIMIT:-19000}
-    command: ["python", "-m", "backend.worker", "--collect"]

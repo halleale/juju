@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qsl
 
 
 SCHEMA_VERSION = 4
@@ -100,10 +100,15 @@ def _postgres_url(url):
 
 
 class Store:
-    def __init__(self, path=None, url=None):
+    def __init__(self, path=None, url=None, *, private_schema=None, isolated_test=False):
         chosen = (url or '').strip()
         if not chosen and path is None:
             chosen = database_url()
+        self.private_schema = private_schema
+        self.private_tls = not isolated_test or dict(parse_qsl(urlparse(chosen).query)).get('sslmode') != 'disable'
+        if private_schema:
+            from .private_database import scoped_url
+            chosen = scoped_url(chosen, private_schema, isolated_test=isolated_test)
         if chosen and is_postgres_url(chosen):
             self.backend = 'postgres'
             self.url = _postgres_url(chosen)
@@ -130,6 +135,12 @@ class Store:
                 db.execute('SELECT pg_advisory_xact_lock(87236404)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:
                     db.execute(statement)
+                if getattr(self, 'private_schema', None):
+                    from .private_database import protect_tables
+                    protect_tables(db, self.private_schema, (
+                        'schema_migrations', 'usage', 'snapshots', 'pregame_briefings',
+                        'provider_control', 'provider_claims', 'ai_budget_control',
+                        'ai_research_claims', 'users'))
             else:
                 db.executescript(script)
             row = db.execute(self._sql('SELECT COALESCE(MAX(version),0) FROM schema_migrations')).fetchone()
@@ -145,6 +156,9 @@ class Store:
             db = psycopg.connect(self.url)
             try:
                 with db:
+                    if self.private_schema:
+                        from .private_database import configure_connection
+                        configure_connection(db, self.private_schema, tls_required=self.private_tls)
                     yield _PgAdapter(db)
             finally:
                 db.close()
@@ -167,6 +181,9 @@ class Store:
             import psycopg
             key = advisory_lock_key(name)
             with psycopg.connect(self.url, autocommit=True) as db:
+                if self.private_schema:
+                    from .private_database import configure_connection
+                    configure_connection(db, self.private_schema, tls_required=self.private_tls)
                 if not db.execute('SELECT pg_try_advisory_lock(%s)', (key,)).fetchone()[0]:
                     raise ResearchBusy('Research is already running.')
                 try:
@@ -303,10 +320,19 @@ def published_runtime():
 def open_store(path=None):
     """Open PostgreSQL when DATABASE_URL is set; otherwise use the SQLite path."""
     url = database_url()
+    if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
+        if not url or not is_postgres_url(url) or path is not None:
+            raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
+        schema = os.getenv('JUJU_DB_SCHEMA', '').strip()
+        if not schema:
+            raise ValueError('Standalone production requires an explicit private JUJU_DB_SCHEMA.')
+        if schema.startswith('juju_staging_') and any(
+            os.getenv(flag, '0') != '0' for flag in ('JUJU_LIVE_COLLECTION', 'JUJU_LIVE_AI_RESEARCH')
+        ):
+            raise ValueError('Staging must remain in saved-data mode.')
+        return Store(url=url, private_schema=schema)
     if url and is_postgres_url(url) and path is None:
         return Store(url=url)
-    if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
-        raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
     if published_runtime() and path is None:
         # Keep the published process alive if the platform database URL is not
         # present yet. Prefer Postgres whenever DATABASE_URL is set.

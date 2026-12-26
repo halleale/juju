@@ -81,3 +81,17 @@ jobs:
           npm ci
           npm test
           npm run typecheck
+
+  standalone-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual standalone container
+        run: docker build -t juju:ci .
+      - name: Reject unconfigured standalone startup
+        run: |
+          if docker run --rm juju:ci; then
+            echo "Unconfigured standalone startup should have failed"
+            exit 1
+          fi
+          docker run --rm --entrypoint python3 juju:ci -c 'from backend.private_database import scoped_url; from backend.runtime_preflight import validate_environment'
