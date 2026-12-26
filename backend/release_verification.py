@@ -2,7 +2,7 @@
 import os
 import re
 
-from .operational_status import worker_health
+from .operational_status import recurring_interval, worker_health
 from .providers import timestamp
 from .runtime_preflight import validate_environment
 
@@ -49,10 +49,42 @@ def _paid_activity(db, since):
             'pendingOddsClaims': odds_pending, 'pendingAIClaims': ai_pending}
 
 
+def _recurring_saved_cycles(db, expected, since, now):
+    """Two consecutive successful same-revision cycles, separated by real cadence.
+
+    A single successful manual execution (even with the right environment)
+    does not prove the continuously running worker has restarted its loop.
+    """
+    recent = db.recent('scheduler-receipt', 'worker', limit=2)
+    if len(recent) != 2:
+        return False
+    newer, older = recent
+    intervals = []
+    times = []
+    for item in (older, newer):
+        row = item.get('data') or {}
+        started = timestamp(row.get('startedAt'))
+        finished = timestamp(row.get('finishedAt'))
+        ingested = timestamp(item.get('ingestedAt'))
+        interval = row.get('intervalHintSeconds')
+        if not (started and finished and ingested and since <= started <= finished <= ingested <= now
+                and recurring_interval(interval) and row.get('releaseSha') == expected
+                and row.get('mode') == 'saved_replay' and row.get('status') == 'ok'
+                and row.get('validationStatus') == 'ok' and row.get('liveCollection') is False
+                and row.get('liveAIResearch') is False):
+            return False
+        intervals.append(interval)
+        times.append((started, finished))
+    if intervals[0] != intervals[1]:
+        return False
+    gap = (times[1][0] - times[0][1]).total_seconds()
+    return intervals[0] - 5 <= gap <= intervals[0] * 3
+
+
 def verify_staging_release(db, expected, since, now):
     """Call inside a read-only repeatable-read scope from the deployed web service.
 
-    This proves a recent matching saved worker receipt in this database, not
+    This proves two consecutive matching saved worker receipts in this database, not
     the number of deployed worker replicas or external provider invoice totals.
     """
     if not valid_revision(expected) or not since or since >= now:
@@ -71,6 +103,7 @@ def verify_staging_release(db, expected, since, now):
         'webRevisionMatches': release_revision() == expected,
         'workerRevisionMatches': receipt.get('releaseSha') == expected,
         'workerHealthy': worker['healthy'],
+        'workerRecurringAfterRollout': _recurring_saved_cycles(db, expected, since, now),
         'workerCompletedAfterRollout': bool(started and finished and since <= started <= finished <= now),
         'workerValidationPassed': receipt.get('validationStatus') == 'ok',
         'workerSavedReplay': receipt.get('mode') == 'saved_replay' and receipt.get('status') == 'ok',

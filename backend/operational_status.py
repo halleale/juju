@@ -5,14 +5,17 @@ from .odds_config import daily_credit_limit, monthly_credit_limit
 from .collection_control import period_contains
 
 
+def recurring_interval(value):
+    return type(value) is int and 30 <= value <= 3600
+
+
 def worker_health(db, now):
     snap = db.latest('scheduler-receipt','worker')
     data = (snap or {}).get('data') or {}
     at = timestamp((snap or {}).get('ingestedAt'))
     finished = timestamp(data.get('finishedAt'))
-    interval = data.get('intervalHintSeconds',300)
-    interval = interval if type(interval) is int and 30 <= interval <= 3600 else 300
-    limit = max(900,interval*3)
+    interval = data.get('intervalHintSeconds')
+    limit = max(900, interval*3) if recurring_interval(interval) else 900
     age = (now-finished).total_seconds() if finished else None
     if not snap:
         state = 'not_run'
@@ -22,6 +25,8 @@ def worker_health(db, now):
         state = 'stale'
     elif data.get('validationStatus')=='failed':
         state = 'failed'
+    elif not recurring_interval(interval):
+        state = 'one_shot' if type(interval) is int and interval == 0 else 'cadence_unverified'
     elif data.get('status')=='ok':
         state = 'running'
     elif (data.get('status')=='held' and data.get('mode')=='provider_held'
@@ -32,6 +37,7 @@ def worker_health(db, now):
     return {'state':state, 'healthy':state in ('running','running_collection_held'),
             'lastFinishedAt':finished.isoformat() if finished else None,
             'ageSeconds':age,'maxAgeSeconds':limit,
+            'intervalSeconds':interval if recurring_interval(interval) else None,
             'collectionHeld':state=='running_collection_held' or data.get('mode')=='saved_replay'}
 
 

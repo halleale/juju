@@ -275,7 +275,7 @@ to make a mismatch pass. The worker stamps its completed receipt with the
 revision and the two acquisition flags; legacy receipts cannot pass the
 new release check.
 
-After both deploy and the worker completes at least one cycle, run from
+After both deploy and the worker completes two consecutive cycles, run from
 the **deployed web service's environment** (substitute the actual reviewed SHA
 and cutoff taken before the rollout):
 
@@ -284,8 +284,9 @@ python -m backend.check_operations --release REVIEWED_FULL_GIT_SHA --since UTC_R
 ```
 
 The command uses one read-only PostgreSQL transaction: it checks private
-schema/RLS readiness, matching web and worker revisions, a healthy validated
-saved-data cycle begun after the cutoff, both worker paid flags disabled,
+schema/RLS readiness, matching web and worker revisions, two healthy validated
+saved-data cycles begun after the cutoff and separated by the configured
+recurring interval, both worker paid flags disabled,
 zero post-cutoff paid claim/positive usage rows, and no pending claims.
 It returns 0 on pass, 2 on failed checks, or 1 when configuration/database
 verification is unavailable. It does not migrate, run a worker cycle,
@@ -295,7 +296,11 @@ ledgers to make it green.
 
 For an independent frequent worker health check use the cheaper
 `python -m backend.check_operations --probe` (schema readiness and heartbeat
-only). Unexpected worker-cycle exceptions now also attempt to write a
+only). A recent one-shot receipt is not a healthy worker: the standalone
+worker defaults to 300 seconds, refuses `--once` and intervals outside
+30–3600 seconds, and records the actual CLI interval rather than an environment
+hint. Local one-shot commands remain available and are explicitly reported as
+zero interval. Unexpected worker-cycle exceptions now also attempt to write a
 redacted failure receipt while holding the worker lock; a busy worker never
 overwrites another worker's heartbeat. Keep `--inventory` for fuller
 diagnostics rather than frequent polling.

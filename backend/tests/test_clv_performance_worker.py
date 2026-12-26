@@ -79,11 +79,11 @@ class ClvPerformanceWorkerTests(TestCase):
     def test_unexpected_failure_replaces_previous_healthy_receipt_without_error_details(self):
         from unittest.mock import patch
         from backend.operational_status import worker_health
-        cycle(self.client, collect=False)
+        cycle(self.client, collect=False, interval_seconds=300)
         self.assertTrue(worker_health(self.store, self.now)['healthy'])
         with patch('backend.worker._cycle', side_effect=RuntimeError('private database detail')):
             with self.assertRaises(RuntimeError):
-                cycle(self.client, collect=False)
+                cycle(self.client, collect=False, interval_seconds=300)
         failed = self.store.latest('scheduler-receipt', 'worker')['data']
         self.assertEqual(failed['status'], 'failed')
         self.assertFalse(worker_health(self.store, self.now)['healthy'])

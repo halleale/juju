@@ -146,12 +146,17 @@ class PrivateSchemaPostgresTests(TestCase):
         from backend.release_verification import record_worker_receipt, verify_staging_release
         db = self.store()
         now = datetime.now(timezone.utc)
-        since = now - timedelta(minutes=5)
+        since = now - timedelta(minutes=15)
         sha = 'a' * 40
         with patch.dict(os.environ, {'JUJU_RELEASE_SHA': sha}, clear=True):
-            record_worker_receipt(db, {'status': 'ok', 'mode': 'saved_replay',
-                'startedAt': since.isoformat(), 'finishedAt': now.isoformat(),
-                'validationStatus': 'ok'}, now)
+            receipt = {'status': 'ok', 'mode': 'saved_replay',
+                       'intervalHintSeconds': 300, 'validationStatus': 'ok'}
+            record_worker_receipt(db, dict(receipt,
+                startedAt=(now-timedelta(minutes=7)).isoformat(),
+                finishedAt=(now-timedelta(minutes=6)).isoformat()), now-timedelta(minutes=6))
+            record_worker_receipt(db, dict(receipt,
+                startedAt=(now-timedelta(minutes=1)).isoformat(),
+                finishedAt=now.isoformat()), now)
         with db.connect() as conn:
             conn.execute("INSERT INTO provider_claims VALUES (%s,'odds','fixture',%s,1,'complete',1)",
                          ('prior', (since-timedelta(seconds=1)).isoformat()))

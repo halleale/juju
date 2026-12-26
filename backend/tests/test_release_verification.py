@@ -15,7 +15,7 @@ from backend.store import Store
 SHA = 'a' * 40
 ANOTHER_SHA = 'b' * 40
 NOW = datetime(2026, 12, 26, 20, tzinfo=timezone.utc)
-SINCE = NOW - timedelta(minutes=5)
+SINCE = NOW - timedelta(minutes=15)
 NO_ACTIVITY = dict(oddsClaimsSince=0, aiClaimsSince=0, positiveUsageRowsSince=0,
                    pendingOddsClaims=0, pendingAIClaims=0)
 
@@ -33,14 +33,17 @@ class ReleaseGateTests(TestCase):
         self.environment = {'RAILWAY_GIT_COMMIT_SHA': SHA, 'JUJU_LIVE_COLLECTION': '0',
                             'JUJU_LIVE_AI_RESEARCH': '0'}
 
-    def receipt(self, **overrides):
+    def receipt(self, *, previous=True, **overrides):
         data = dict(status='ok', startedAt=(NOW-timedelta(minutes=2)).isoformat(),
                     finishedAt=(NOW-timedelta(minutes=1)).isoformat(),
                     mode='saved_replay', intervalHintSeconds=300, validationStatus='ok')
         with patch.dict(os.environ, self.environment, clear=True):
-            saved = record_worker_receipt(self.db, data, NOW)
-        saved.update(overrides)
-        self.db.save('scheduler-receipt', 'worker', saved, NOW)
+            if previous:
+                record_worker_receipt(self.db, dict(data, startedAt=(NOW-timedelta(minutes=8)).isoformat(),
+                    finishedAt=(NOW-timedelta(minutes=7)).isoformat()), NOW-timedelta(minutes=7))
+            data.update(releaseSha=SHA, liveCollection=False, liveAIResearch=False)
+            data.update(overrides)
+            self.db.save('scheduler-receipt', 'worker', data, NOW)
 
     def gate(self, activity=None, env=None):
         with patch.dict(os.environ, self.environment if env is None else env, clear=True), \
@@ -71,12 +74,22 @@ class ReleaseGateTests(TestCase):
             ({'mode': 'live'}, 'workerSavedReplay'),
             ({'liveAIResearch': True}, 'workerPaidFlagsDisabled'),
             ({'liveCollection': None}, 'workerPaidFlagsDisabled'),
+            ({'intervalHintSeconds': 0}, 'workerRecurringAfterRollout'),
+            ({'intervalHintSeconds': 600}, 'workerRecurringAfterRollout'),
         ]:
             with self.subTest(check=check, override=override):
                 self.receipt(**override)
                 result = self.gate()
                 self.assertFalse(result['passed'])
                 self.assertFalse(result['checks'][check])
+
+    def test_two_receipts_must_demonstrate_a_real_recurring_gap(self):
+        self.receipt(previous=False)
+        self.assertFalse(self.gate()['checks']['workerRecurringAfterRollout'])
+        self.receipt(previous=False)
+        self.assertFalse(self.gate()['checks']['workerRecurringAfterRollout'])
+        self.receipt()
+        self.assertTrue(self.gate()['passed'])
 
     def test_web_mismatch_no_worker_and_paid_activity_block_release(self):
         self.assertFalse(self.gate()['checks']['workerHealthy'])
