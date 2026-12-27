@@ -8,7 +8,7 @@ The `ui-regression` GitHub Actions job runs every pull request and main push usi
 - Empty official versus unverified schedules, stale observations, pending game detail, watchlist save/remove and reload.
 - Network disconnection, 503, invalid JSON, a simulated 25-second request timeout, expired session, and matchup retry.
 - Exact matchup identity and scoped conversation history, failed chat send and retry, long responses and clear.
-- Mocked owner email link request/exchange, credential fragment removal and sign-out; narrow layout, keyboard interaction, named controls and 44px icon targets.
+- Mocked owner email link request/exchange, credential fragment removal and sign-out; narrow layout, keyboard interaction, named controls, 44px icon targets, and 4.5:1 contrast for selected primary card labels.
 - Checked-in Chromium image baselines at phone and desktop viewport sizes. A failed run uploads actual images and pixel diffs.
 
 The suite records load/filter/detail/cached-return wall-clock times in a JSON artifact. These are **local fixture CI guardrails**, not production service-level measurements. CI limits are deliberately looser than the target UX of 2s initial, 300ms cached/filter, and 1.5s detail. It also enforces summary-only requests and no eager matchup detail requests.
@@ -29,4 +29,4 @@ Artifacts default to `/tmp/juju-regression`. To intentionally update the image b
 - Measure initial slate, sport switch, cached return and matchup detail on Railway using Wi-Fi and cellular; record p50/p95 and compare with the UX targets. Do not run any paid collection as a side effect of UI testing.
 - Check schedules, matchup IDs, sources, original vs latest quotes, stale flags, and completed/postponed events against authorized live data for all three sports.
 - Verify account-scoped history, logout and real opt-in notification permission/delivery in staging with isolated test users and configured push credentials.
-- Complete a full accessibility/contrast audit. The automated keyboard, size, label and overflow checks are useful but not a full WCAG audit.
+- Complete a full accessibility/contrast audit. The automated keyboard, size, label, selected contrast and overflow checks are useful but not a full WCAG audit.

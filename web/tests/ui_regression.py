@@ -339,18 +339,27 @@ def coverage_and_watch(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
     try:
         f.data["leagues"]["nfl"]["coverage"].update(marketSnapshotStatus="stale", marketSnapshotAt=(NOW-timedelta(hours=8)).isoformat())
-        f.data["leagues"]["nba"]["games"] = []
-        f.data["leagues"]["nba"]["scheduleCoverage"].update(officialComplete=True, listedUpcoming=0)
+        tomorrow = (NOW+timedelta(days=1)).isoformat()
+        f.data["leagues"]["nba"]["games"] = [game("nba", 55, pending=True, kickoff=tomorrow)]
+        f.data["leagues"]["nba"]["scheduleCoverage"].update(officialComplete=True, listedUpcoming=1)
         f.data["leagues"]["ncaab"]["games"] = []
         f.data["leagues"]["ncaab"]["scheduleCoverage"].update(state="unavailable", officialComplete=False)
         page.goto(ORIGIN)
         expect(page.get_by_text("Saved scan is stale", exact=False)).to_be_visible()
         page.get_by_role("button", name="NBA", exact=True).click()
         expect(page.get_by_text("No games listed for this date.")).to_be_visible()
+        page.get_by_label("Game date (ET)").select_option("2026-12-27")
+        expect(page.get_by_text("NBA Fixture Away 55", exact=True)).to_be_visible()
+        page.get_by_label("Game date (ET)").select_option("2026-12-26")
         page.get_by_role("button", name="NCAAB", exact=True).click()
         expect(page.get_by_text("No saved games for this date. Schedule coverage is not confirmed.")).to_be_visible()
-        page.get_by_role("button", name="NFL", exact=True).click()
-        page.get_by_role("searchbox", name="Find a team").fill("Fixture Away 99")
+        nfl = page.get_by_role("button", name="NFL", exact=True)
+        nfl.click()
+        expect(nfl).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".game-card")).to_have_count(2)
+        search = page.get_by_role("searchbox", name="Find a team")
+        search.fill("NFL Fixture Away 99")
+        expect(search).to_have_value("NFL Fixture Away 99")
         pending_card = page.locator(".game-card")
         expect(pending_card).to_have_count(1)
         expect(pending_card.get_by_text("Research pending")).to_be_visible()
@@ -367,6 +376,10 @@ def coverage_and_watch(browser):
         expect(page.get_by_text("No followed games match these filters.", exact=False)).to_be_visible()
         no_overflow(page)
         f.check()
+    except Exception:
+        print("FAILED coverage_and_watch:", page.url, page.locator("body").inner_text()[:1800], flush=True)
+        page.screenshot(path=str(OUT / "coverage_and_watch-failure.png"), animations="disabled")
+        raise
     finally:
         ctx.close()
 
@@ -400,6 +413,10 @@ def chat(browser):
         assert len(f.history[("nfl","nfl-0")]) == 2
         assert not f.history[("nba","nba-0")]
         f.check()
+    except Exception:
+        print("FAILED chat:", page.url, page.locator("body").inner_text()[:1800], flush=True)
+        page.screenshot(path=str(OUT / "chat-failure.png"), animations="disabled")
+        raise
     finally:
         ctx.close()
 
@@ -413,7 +430,7 @@ def auth_and_accessibility(browser):
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
         page.get_by_role("button", name="Email me a sign-in link").click()
         expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()
-        page.goto(ORIGIN + "/#access_token=fixture-magic-token&type=magiclink")
+        page.goto(ORIGIN + "/?auth_fixture=1#access_token=fixture-magic-token&type=magiclink")
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
         expect(page.locator(".game-card")).to_have_count(6)
         assert "access_token" not in page.url and f.hits["auth/email/link"] == 1
@@ -427,6 +444,21 @@ def auth_and_accessibility(browser):
         page.keyboard.press("Enter")
         expect(nba).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".game-card")).to_have_count(2)
+        contrast = page.evaluate(r"""() => {
+          const luminance = rgb => rgb.slice(0,3).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4})
+            .reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
+          const parts = value => (value.match(/[\d.]+/g)||[]).map(Number);
+          return ['.game-card .team-name > span:last-child','.game-card .badge','.game-card .saved-label','.slate-caption span']
+            .map(selector=>{
+              const el=document.querySelector(selector), foreground=parts(getComputedStyle(el).color);
+              let node=el, background=[];
+              while(node){const value=parts(getComputedStyle(node).backgroundColor);
+                if(value.length>=3&&(value.length===3||value[3]===1)){background=value;break;}node=node.parentElement;}
+              const a=luminance(foreground),b=luminance(background);
+              return [selector,(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05)];
+            });
+        }""")
+        assert all(ratio >= 4.5 for _,ratio in contrast), contrast
         for label in ["Research updates", "Settings and diagnostics"]:
             rect = page.get_by_role("link", name=label).bounding_box()
             assert rect and min(rect["width"], rect["height"]) >= 44, (label, rect)
@@ -440,6 +472,10 @@ def auth_and_accessibility(browser):
         expect(page.locator(".game-card")).to_have_count(0)
         no_overflow(page)
         f.check()
+    except Exception:
+        print("FAILED auth_and_accessibility:", page.url, page.locator("body").inner_text()[:1800], flush=True)
+        page.screenshot(path=str(OUT / "auth_and_accessibility-failure.png"), animations="disabled")
+        raise
     finally:
         ctx.close()
 
