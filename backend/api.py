@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password, local_auth_mode
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, is_operator, issue_token, verify_password, local_auth_mode
 from backend import email_auth
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
@@ -31,6 +31,10 @@ from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
+# These routes expose operational data or mutate shared state. Until settings
+# are account-scoped, even reading them is restricted to the operator.
+OPERATOR_PATHS = frozenset({'/api/ops', '/api/learning/promote',
+                            '/api/learning/rollback', '/api/bankroll'})
 
 
 @asynccontextmanager
@@ -149,6 +153,9 @@ async def protect_research(request: Request, call_next):
                                 headers={'Cache-Control': 'no-store'})
         return JSONResponse({'detail': 'Authentication required.'}, 401,
                             headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
+    if path.rstrip('/') in OPERATOR_PATHS and not is_operator(mode, subject):
+        return JSONResponse({'detail': 'Operator access required.'}, 403,
+                            headers={'Cache-Control': 'no-store'})
     request.state.auth = {'mode': mode, 'subject': subject}
     started = perf_counter()
     response = await call_next(request)
@@ -311,7 +318,7 @@ def email_link(body: EmailLinkBody):
 
 def _email_session(config):
     token = issue_token(config[3], hours=12, method='supabase_otp')
-    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex')})
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'})
     response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
     return response
 

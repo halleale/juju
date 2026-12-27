@@ -113,6 +113,16 @@ def cursor_viewer(request):
     return None
 
 
+def is_operator(mode, subject):
+    """Only the authenticated configured owner or explicit direct dev access.
+
+    Gateway, cursor and service identities may read research, but are not
+    interchangeable with the owner account for administrative operations.
+    """
+    owner = os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'
+    return (mode == 'user' and subject == owner) or (mode == 'loopback' and subject == 'local-dev')
+
+
 def identify(request):
     """Return (mode, subject) or (None, reason)."""
     from .email_auth import configuration, mode as email_mode
@@ -122,7 +132,7 @@ def identify(request):
             return None, 'unconfigured'
         subject = read_token(request.cookies.get(COOKIE, ''), method='supabase_otp')
         if subject == config[3]:
-            return 'user', os.getenv('JUJU_OWNER_USER', 'alex')
+            return 'user', os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'
         return None, 'required'
     if loopback_dev(request):
         return 'loopback', 'local-dev'

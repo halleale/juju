@@ -357,3 +357,7 @@ quota reconciliation and worker locks still apply to every real request.
 The operator must separately verify the Railway schedule and actual external
 provider usage. Do not enable a second worker, change the billing ceilings or
 enable paid AI on this staging schema.
+
+### Operator access boundary
+
+The authenticated configured owner (or explicit direct loopback development) is required for `/api/ops`, shared `/api/bankroll` reads and writes, and model promotion/rollback. Other authenticated research identities, including trusted gateway users and service tokens, cannot access these controls even if their display name equals the owner's. Keep this boundary in place until multi-user settings and administrative roles have been independently tested. This does not enable public signups.
