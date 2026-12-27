@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, feedLabel, gameSignal, parseWatchlist, relativeAge, watchId, WATCH_KEY } from './ux';
+import { bookLabel, feedLabel, gameSignal, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -193,6 +193,16 @@ function VerdictBadge({ game }: { game: Game }) {
   return <span className={`badge signal-${signal.tone}`}>{signal.label}</span>;
 }
 
+function PickPanel({game, compact=false, enabled=true}: {game:Game;compact?:boolean;enabled?:boolean}) {
+  const summary=pickSummary(game,enabled);
+  return <div className={`pick-panel pick-${summary.status} ${compact?'pick-compact':''}`} aria-label="Juju pick">
+    <span className="pick-label">Juju pick</span>
+    <strong className="pick-title">{summary.title}</strong>
+    {summary.price && <span className="pick-price">{summary.price}</span>}
+    {!compact && <p>{summary.detail}{summary.price&&' The saved quote may have changed.'}</p>}
+  </div>;
+}
+
 function LeaguePill({ league }: { league?: string }) {
   return league ? <span className="pill league">{leagueShort(league)}</span> : null;
 }
@@ -281,19 +291,19 @@ function SlatePage({watched=false}: {watched?:boolean}) {
     {data&&<>
       {data.demoFixtures&&<div className="notice warn">Sample data — not real games or offers.</div>}
       <section className="slate-overview" aria-label="Research overview"><div><strong>{games.length}</strong><span>Games</span></div><div><strong>{researched}</strong><span>With context</span></div><div><strong>{marketOnly}</strong><span>Market only</span></div><div><strong>{games.length-researched-marketOnly}</strong><span>Pending</span></div></section>
-      <div className="slate-caption"><span>No validated predictions · Loaded {relativeAge(data.generatedAt)}</span><Link to="/feed">Updates →</Link></div>
+      <div className="slate-caption"><span>{data.recommendationsEnabled?'Saved research':'No validated picks published'} · Loaded {relativeAge(data.generatedAt)}</span><Link to="/feed">Updates →</Link></div>
       {watchOnly&&!games.length&&<p className="empty">No followed games match these filters. <Link to="/">Browse games</Link></p>}
       {groups.filter(group=>!watchOnly||group.games.length).map(group=><section className="league-block" key={group.league}>
         <div className="league-head"><h2>{group.title} <span className="count-label">{group.games.length}</span></h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p></div>
         {group.scheduleCoverage&&<p className="meta schedule-coverage">{group.scheduleCoverage.observedDays?.length?`Schedule checked · ${group.scheduleCoverage.observedDays.length}/7 days · completeness unconfirmed`:group.scheduleCoverage.state==='fresh'?'Provider schedule checked · completeness unconfirmed':'Schedule '+group.scheduleCoverage.state.replaceAll('_',' ')+' · games may be missing'}</p>}
         {!group.games.length&&<p className="empty">{search||onlyResearch?'No matches for these filters.':group.scheduleCoverage?.officialComplete?'No games listed for this date.':'No saved games for this date. Schedule coverage is not confirmed.'}</p>}
-        <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game}/>)}</div>
+        <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game} enabled={data.recommendationsEnabled}/>)}</div>
       </section>)}
     </>}
   </section>;
 }
 
-function GameCard({ game }: { game: Game }) {
+function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
   const location = useLocation();
   const book = game.featuredOffer?.bookKey;
   const offers = (game.offers || []).filter(o => o.bookKey === book);
@@ -303,6 +313,7 @@ function GameCard({ game }: { game: Game }) {
     <Link className="game-card-link" to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>
     <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
     {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{!game.scheduleOnly&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
+    <PickPanel game={game} enabled={enabled} compact/>
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
     <span className="card-cta">{game.scheduleOnly?'View matchup':'View research'} <span>→</span></span>
@@ -363,7 +374,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <section className="hero">
       <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div><WatchButton league={game.league} eventId={game.eventId}/>
-      <VerdictBadge game={game}/>
+      <PickPanel game={game}/>
       <p>{game.scheduleSource ? `Fixture listed by ${game.scheduleSource}.` : 'Schedule verified.'} No verified matchup briefing or current quote is shown yet.</p>
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
@@ -378,9 +389,9 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
+      <PickPanel game={game}/>
       <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([game.reasoning?.thesis,game.thesis?.bull])}</h1></div>
-      <p className="page-copy">{game.sample ? 'Illustrative sample matchup.' : 'Saved matchup research. No validated prediction is published.'}</p>
-      <div className="research-factors"><div><span>Matchup context</span><strong>{coverageLabel(game)}</strong></div><div><span>Market history</span><strong>{market?.state==='observed'?'Saved observations':'Unavailable'}</strong></div><div><span>Player availability</span><strong>{availability.length?'Saved reports':'Not verified'}</strong></div></div>
+      <div className="research-factors"><div><span>Matchup context</span><strong>{coverageLabel(game)}</strong></div><div><span>Market history</span><strong>{market?.state==='observed'?'Saved lines':'Unavailable'}</strong></div><div><span>Player availability</span><strong>{availability.length?'Saved reports':'Not verified'}</strong></div></div>
       <div className="hero-metrics">
         <div className="metric"><span>Brief saved</span><strong title={formatKickoff(game.savedAt)}>{relativeAge(game.savedAt)}</strong></div>
         <div className="metric"><span>First saved home line</span><strong>{formatLine(market?.consensus?.firstSavedLine)}</strong></div>

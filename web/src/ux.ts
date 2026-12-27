@@ -1,4 +1,5 @@
 import type { Game, FeedEvent } from './types';
+import { formatLine, formatOdds } from './format';
 
 export const WATCH_KEY = 'juju.watchlist.v1';
 export const watchId = (league: string, eventId: string) => `${league}:${eventId}`;
@@ -37,3 +38,26 @@ export function bookLabel(book?: string): string {
   return book ? names[book] || book.replaceAll('_', ' ') : 'No saved book';
 }
 
+
+/** Presentation only. Neither saved offers nor unpublished/shadow model output is a pick. */
+export type PickSummary = { title: string; detail: string; price?: string; status: 'pending' | 'unpublished' | 'pass' | 'play' | 'lean' };
+export function pickSummary(game: Game, enabled = true, now = Date.now()): PickSummary {
+  if (game.sample) return {title:'Sample only',detail:'Illustrative data, not a published pick.',status:'unpublished'};
+  if (game.scheduleOnly) return {title:'Research pending',detail:'No evaluated pick or verified quote yet.',status:'pending'};
+  const pick = game.pick;
+  const unpublished: PickSummary = {title:'No published pick',detail:'A validated recommendation is not available. Saved odds are market information, not a pick.',status:'unpublished'};
+  if (!enabled || game.publishPicks !== true || game.recommendationsEnabled !== true || pick?.modelValidated !== true ||
+      pick.recommendationsEnabled !== true || !Number.isFinite(Date.parse(game.kickoff)) || Date.parse(game.kickoff) <= now) return unpublished;
+  if (pick.tier === 'PASS') return {title:'Pass · no bet',detail:pick.why || 'The evaluated matchup did not qualify.',status:'pass'};
+  // The current contract is spread-only. Fail closed for an unknown market or incomplete quote.
+  if ((pick.tier !== 'PLAY' && pick.tier !== 'LEAN') || pick.market !== 'Spread' ||
+      (pick.selection !== game.home && pick.selection !== game.away) || typeof pick.line !== 'number' || !Number.isFinite(pick.line) ||
+      typeof pick.odds !== 'number' || !Number.isFinite(pick.odds) || Math.abs(pick.odds) < 100 ||
+      typeof pick.bookKey !== 'string' || !pick.bookKey.trim()) return unpublished;
+  return {
+    title: `${pick.selection} ${formatLine(pick.line)}`,
+    price: `${pick.tier === 'PLAY' ? 'Pick' : 'Lean'} · Spread · ${formatOdds(pick.odds)} · ${bookLabel(pick.bookKey)}`,
+    detail: pick.why || 'Saved recommendation. Verify the current line and price before relying on it.',
+    status: pick.tier === 'PLAY' ? 'play' : 'lean',
+  };
+}
