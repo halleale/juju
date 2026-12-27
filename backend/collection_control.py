@@ -85,6 +85,60 @@ def _control_lock(db):
     db.execute('SELECT pg_advisory_xact_lock(87236402)')
 
 
+def diagnose_held_quota(client):
+    """Observe the fixed, documented free status endpoint while a zero-credit
+    status claim is held. Never resolve a claim, change a ledger, or request odds.
+    A paid or otherwise ambiguous pending operation is not eligible.
+    """
+    from .providers import ProviderError, request, timestamp
+    store = client.store
+    if (client.transport is not request or not live_worker() or
+            store.backend != 'postgres' or not worker_owns_cycle()):
+        return None
+    now = client.clock().astimezone(timezone.utc)
+    with store.connect() as db:
+        _control_lock(db)
+        row = db.execute("SELECT state, expected_used, quota_limit, period FROM provider_control WHERE provider='odds'").fetchone()
+        pending = db.execute("SELECT claim_id,target,reserved FROM provider_claims WHERE provider='odds' AND state='pending' LIMIT 2").fetchall()
+    if (not row or row[0] != 'enabled' or not period_contains(row[3], now)
+            or len(pending) != 1 or pending[0][1:] != ('quota-status', 0)):
+        return None
+    expected, limit = row[1:3]
+    if not 0 <= expected <= limit <= 20000:
+        return None
+    claim = pending[0][0]
+    prior = store.latest('provider-quota-diagnostic', claim)
+    if prior:
+        observed = timestamp(prior['ingestedAt'])
+        if (prior['data'].get('status') == 'unexpected_debit' or
+                (observed and (now - observed).total_seconds() < 1800)):
+            return prior['data']
+    key = os.getenv('ODDS_API_KEY')
+    if not key:
+        return None
+    result = {'claimId': claim, 'expectedUsed': expected, 'expectedLimit': limit,
+              'checkedAt': now.isoformat(), 'paidCollectionHeld': True}
+    try:
+        with _transport_scope():
+            _, headers = request(quota_status_url(key))
+        values = {k.lower(): v for k, v in headers.items()}
+        used, remaining, last = (int(values[k]) for k in
+                                 ('x-requests-used', 'x-requests-remaining', 'x-requests-last'))
+        if min(used, remaining, last) < 0:
+            raise ValueError('Negative provider quota.')
+        result.update(observedUsed=used, observedRemaining=remaining, observedDebit=last)
+        if last != 0:
+            result['status'] = 'unexpected_debit'
+        elif used != expected or used + remaining != limit:
+            result['status'] = 'mismatch'
+        else:
+            result['status'] = 'matches_ledger'
+    except (ProviderError, KeyError, ValueError, TypeError, OSError):
+        result['status'] = 'unverified'
+    store.save('provider-quota-diagnostic', claim, result, client.clock())
+    return result
+
+
 def controlled_odds(client, url, target, credits, headers=None):
     """Persist a claim before I/O, serialize all provider requests, fail closed on
     debit mismatch or crash. A pending claim requires human reconciliation.
