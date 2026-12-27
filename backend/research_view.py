@@ -24,6 +24,7 @@ from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
 from .fixture_coverage import schedule_status
+from .schedule_feed import observed as public_schedule
 
 ET = ZoneInfo('America/New_York')
 LEAGUES = ('nfl', 'nba', 'ncaab')
@@ -156,7 +157,8 @@ def slate_summary(db, league=None, now=None):
         provider = provider_schedule(db, name, now, native_rows=raw)
         schedule = upcoming_schedule(db, name, now, native_rows=raw + provider)
         fallback = _odds_schedule_rows(snap, name, now, raw + provider + schedule)
-        cards = [_slate_card(row) for row in raw + provider + schedule + fallback]
+        public_rows, public_coverage = public_schedule(db, name, now, raw + provider + schedule + fallback)
+        cards = [_slate_card(row) for row in raw + provider + schedule + fallback + public_rows]
         coverage = coverage_receipt(snap, raw, now, False)
         captured = timestamp(coverage['marketSnapshotAt'])
         if captured and now - captured > timedelta(hours=6):
@@ -165,7 +167,7 @@ def slate_summary(db, league=None, now=None):
             'league': name, 'title': TITLES[name],
             'games': sorted(cards, key=lambda row: (row['kickoff'], row['eventId'])),
             'scheduleOnlyCount': sum(bool(row.get('scheduleOnly')) for row in cards),
-            'scheduleCoverage': schedule_status(db, name, now),
+            'scheduleCoverage': {**schedule_status(db, name, now), **public_coverage},
             'coverage': coverage, 'marketSnapshotAt': coverage['marketSnapshotAt'],
             'marketSnapshotStatus': coverage['marketSnapshotStatus'],
         }
@@ -198,12 +200,14 @@ def slate(db, league=None, now=None):
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
         provider_rows = provider_schedule(db, name, now, native_rows=visible)
         schedule_rows = upcoming_schedule(db, name, now, native_rows=visible + provider_rows)
-        all_games = sorted(visible + provider_rows + schedule_rows, key=lambda row: (row['kickoff'], row['eventId']))
+        fallback = _odds_schedule_rows(snap, name, now, visible + provider_rows + schedule_rows)
+        public_rows, public_coverage = public_schedule(db, name, now, visible + provider_rows + schedule_rows + fallback)
+        all_games = sorted(visible + provider_rows + schedule_rows + fallback + public_rows, key=lambda row: (row['kickoff'], row['eventId']))
         groups[name] = {
             'league': name, 'title': TITLES[name],
             'games': all_games,
-            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows),
-            'scheduleCoverage': schedule_status(db, name, now),
+            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows) + len(fallback) + len(public_rows),
+            'scheduleCoverage': {**schedule_status(db, name, now), **public_coverage},
             'coverage': coverage_receipt(snap, visible, now, False),
             'upcoming': [] if hide_sample and (snap or {}).get('data', {}).get('sample') else upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
@@ -291,7 +295,8 @@ def game(db, league, event_id, now=None):
     return (next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None)
             or schedule_game(db, league, event_id, now)
             or next((row for row in _odds_schedule_rows(db.latest('odds', f'{league}:spreads'), league, now)
-                     if row['eventId'] == event_id), None))
+                     if row['eventId'] == event_id), None)
+            or next((row for row in public_schedule(db, league, now)[0] if row['eventId'] == event_id), None))
 
 
 def ops_health(db, now=None):

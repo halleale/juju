@@ -147,7 +147,7 @@ export type Game = {
   };
 };
 
-export type ScheduleCoverage = { state: string; observedAt: string | null; listedUpcoming: number | null; officialComplete: boolean; basis: string };
+export type ScheduleCoverage = { state: string; observedAt: string | null; listedUpcoming: number | null; officialComplete: boolean; basis: string; source?: string; observedDays?: string[]; requestedDays?: string[]; observedUpcoming?: number; matchedExisting?: number; unmatchedScheduleOnly?: number; completeCoverageVerified?: boolean };
 
 export type SlateResponse = {
   generatedAt: string;

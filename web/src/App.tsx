@@ -275,7 +275,7 @@ function SlatePage({watched=false}: {watched?:boolean}) {
       {watchOnly&&!games.length&&<p className="empty">No followed games match these filters. <Link to="/">Browse games</Link></p>}
       {groups.filter(group=>!watchOnly||group.games.length).map(group=><section className="league-block" key={group.league}>
         <div className="league-head"><h2>{group.title} <span className="count-label">{group.games.length}</span></h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p></div>
-        {group.scheduleCoverage&&<p className="meta schedule-coverage">{group.scheduleCoverage.state==='fresh'?'Provider schedule checked · completeness unconfirmed':'Schedule '+group.scheduleCoverage.state.replaceAll('_',' ')+' · games may be missing'}</p>}
+        {group.scheduleCoverage&&<p className="meta schedule-coverage">{group.scheduleCoverage.observedDays?.length?`Public scoreboard checked · ${group.scheduleCoverage.observedDays.length}/7 days · completeness unconfirmed`:group.scheduleCoverage.state==='fresh'?'Provider schedule checked · completeness unconfirmed':'Schedule '+group.scheduleCoverage.state.replaceAll('_',' ')+' · games may be missing'}</p>}
         {!group.games.length&&<p className="empty">{search||onlyResearch?'No matches for these filters.':group.scheduleCoverage?.officialComplete?'No games listed for this date.':'No saved games for this date. Schedule coverage is not confirmed.'}</p>}
         <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game}/>)}</div>
       </section>)}
@@ -354,7 +354,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div><WatchButton league={game.league} eventId={game.eventId}/>
       <VerdictBadge game={game}/>
-      <p>{game.scheduleSource ? 'Fixture listed in saved provider data.' : 'Schedule verified.'} No verified matchup briefing or current quote is shown yet.</p>
+      <p>{game.scheduleSource ? `Fixture listed by ${game.scheduleSource}.` : 'Schedule verified.'} No verified matchup briefing or current quote is shown yet.</p>
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
     </section>

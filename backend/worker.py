@@ -85,6 +85,17 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
         'reevaluations': [], 'recommendationsEnabled': False,
     }
+    # Public schedule discovery is independent of paid odds quota. Run only
+    # inside the live worker lock; a failed source must not stop odds research.
+    from .providers import request
+    if collect and client.transport is request and os.getenv('JUJU_PUBLIC_SCHEDULE', '1') == '1':
+        from .schedule_feed import collect_one
+        receipt['scheduleDiscovery'] = {}
+        for league in LEAGUES:
+            try:
+                receipt['scheduleDiscovery'][league] = collect_one(client, league)
+            except (ProviderError, ValueError, OSError):
+                receipt['scheduleDiscovery'][league] = {'status': 'unavailable'}
     try:
         report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:

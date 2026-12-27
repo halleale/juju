@@ -26,6 +26,7 @@ def identity(row):
 def known_rows(db, league, now):
     from .agent_cycle import saved_upcoming
     from .legacy_schedule import provider_schedule, upcoming_schedule
+    from .schedule_feed import observed as public_schedule
 
     native = [dict(r, fixtureSource='saved_brief') for r in saved_upcoming(db, league, now)
               if not r.get('sample')]
@@ -33,8 +34,10 @@ def known_rows(db, league, now):
               for r in provider_schedule(db, league, now, native_rows=native)]
     independent = [dict(r, fixtureSource='verified_archived_schedule')
                    for r in upcoming_schedule(db, league, now, native_rows=native + listed)]
+    public, _ = public_schedule(db, league, now, native + listed + independent)
+    public = [dict(r, fixtureSource='public_scoreboard') for r in public]
     rows = {}
-    for row in native + listed + independent:
+    for row in native + listed + independent + public:
         key = identity(row)
         event = row.get('eventId')
         observed = timestamp(row.get('scheduleObservedAt') or row.get('savedAt'))
