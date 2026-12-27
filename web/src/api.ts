@@ -100,6 +100,7 @@ export function logout(): Promise<{ ok: boolean }> {
 export function authStatus(): Promise<{
   loginEnabled: boolean;
   emailLoginEnabled?: boolean;
+  googleLoginEnabled?: boolean;
   emailLoginRequired?: boolean;
   loopbackDev: boolean;
   hostedSignIn?: boolean;

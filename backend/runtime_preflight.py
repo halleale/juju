@@ -3,12 +3,13 @@ import os
 import sys
 
 from .store import open_store
-from .email_auth import configuration as email_configuration
+from .email_auth import configuration as email_configuration, google_redirect
 from .runtime_policy import validate_acquisition_policy, worker_execution
 
 PROVIDER_KEYS = ('ODDS_API_KEY', 'OPENAI_API_KEY', 'JUJU_LLM_API_KEY', 'CFBD_API_KEY', 'JUJU_ALERT_WEBHOOK')
 OWNER_KEYS = ('JUJU_OWNER_PASSWORD', 'JUJU_AUTH_SECRET', 'JUJU_RESEARCH_SERVICE_TOKEN', 'JUJU_GATEWAY_SECRET', 'CRON_SECRET',
-              'JUJU_SUPABASE_URL', 'JUJU_SUPABASE_PUBLISHABLE_KEY', 'JUJU_SUPABASE_OWNER_EMAIL', 'JUJU_SUPABASE_OWNER_ID')
+              'JUJU_SUPABASE_URL', 'JUJU_SUPABASE_PUBLISHABLE_KEY', 'JUJU_SUPABASE_OWNER_EMAIL', 'JUJU_SUPABASE_OWNER_ID',
+              'JUJU_GOOGLE_REDIRECT_URL', 'JUJU_GOOGLE_OAUTH_ENABLED')
 
 
 def validate_environment():
@@ -32,6 +33,8 @@ def validate_environment():
                 auth_mode == 'local' and not os.getenv('JUJU_OWNER_PASSWORD')) or (
                 auth_mode == 'supabase_otp' and not email_configuration()):
             raise ValueError('Web requires owner credentials and a sufficiently long session secret.')
+        if os.getenv('JUJU_GOOGLE_OAUTH_ENABLED') == '1' and not google_redirect():
+            raise ValueError('Google OAuth requires an exact HTTPS callback and owner-only Supabase Auth.')
     elif any(os.getenv(key) for key in OWNER_KEYS):
         raise ValueError('Owner authentication credentials must not be present in the worker.')
     if role == 'worker':

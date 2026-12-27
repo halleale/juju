@@ -95,6 +95,7 @@ function LoginBox() {
   const [enabled, setEnabled] = useState(false);
   const [hosted, setHosted] = useState(false);
   const [emailEnabled, setEmailEnabled] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
   const [emailRequired, setEmailRequired] = useState(false);
   const [email, setEmail] = useState('');
   const [linkSent, setLinkSent] = useState(false);
@@ -107,6 +108,7 @@ function LoginBox() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState(() => {
+    if (new URLSearchParams(window.location.search).get('signin') === 'google_failed') return 'Google sign-in did not complete. Try again or use your email.';
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     const token = fragment.get('access_token');
     return (token || fragment.has('error')) && !(token && fragment.get('type') === 'magiclink')
@@ -115,6 +117,11 @@ function LoginBox() {
   useEffect(() => {
     if (!linkHandled.current) {
       linkHandled.current = true;
+      const query = new URLSearchParams(window.location.search);
+      if (query.get('signin') === 'google_failed') {
+        query.delete('signin');
+        window.history.replaceState(null, '', window.location.pathname + (query.size ? '?' + query.toString() : '') + window.location.hash);
+      }
       const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
       const token = fragment.get('access_token');
       if (token || fragment.has('error')) {
@@ -131,6 +138,7 @@ function LoginBox() {
     authStatus().then((status) => {
       setEnabled(status.loginEnabled);
       setEmailEnabled(Boolean(status.emailLoginEnabled));
+      setGoogleEnabled(Boolean(status.googleLoginEnabled));
       setEmailRequired(Boolean(status.emailLoginRequired));
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
@@ -153,6 +161,11 @@ function LoginBox() {
       setMessage(error instanceof Error ? error.message : 'Sign-in failed. Try again.');
     } finally { setBusy(false); }
   }}>
+    {googleEnabled && <button type="button" className="google-signin" disabled={busy}
+      onClick={() => { setBusy(true); window.location.assign('/api/auth/google/start'); }}>
+      Sign in with Google
+    </button>}
+    {googleEnabled && <span className="signin-divider">or</span>}
     <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
       readOnly={linkSent} onChange={(e) => setEmail(e.target.value)} />
     {!linkSent && <button type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Email me a sign-in link'}</button>}

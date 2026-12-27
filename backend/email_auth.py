@@ -1,10 +1,14 @@
 """Owner-only Supabase email sign-in; tokens are never stored by the web UI."""
+import base64
+import hashlib
 import json
 import os
 import re
+import secrets
 import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.parse import urlencode, urlsplit
 
 from .auth import auth_secret
 
@@ -83,3 +87,48 @@ def verify_link(access_token, config):
     if not re.fullmatch(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', access_token) or len(access_token) > 8192:
         return False
     return is_owner(request_auth('user', None, config, access_token=access_token), config)
+
+# Google OAuth uses the same pre-provisioned owner and the same Juju session.
+GOOGLE_COOKIE = '__Host-juju_google_pkce'
+GOOGLE_CALLBACK = '/api/auth/google/callback'
+GOOGLE_TTL = 600
+
+
+def google_redirect():
+    """An explicit operator-owned callback, never a request-derived URL."""
+    if os.getenv('JUJU_GOOGLE_OAUTH_ENABLED') != '1' or not mode() or not configuration():
+        return None
+    value = os.getenv('JUJU_GOOGLE_REDIRECT_URL', '').strip()
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                or parsed.port not in (None, 443) or parsed.path != GOOGLE_CALLBACK
+                or parsed.query or parsed.fragment or value != f'https://{parsed.netloc}{GOOGLE_CALLBACK}'):
+            return None
+    except ValueError:
+        return None
+    return value
+
+
+def google_authorize(config, redirect):
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+    query = urlencode({'provider': 'google', 'redirect_to': redirect,
+                       'code_challenge': challenge, 'code_challenge_method': 's256',
+                       'prompt': 'select_account', 'scopes': 'openid email profile'})
+    return config[0] + '/auth/v1/authorize?' + query, verifier
+
+
+def verify_google(code, verifier, config):
+    if not re.fullmatch(r'[A-Za-z0-9._~-]{1,2048}', code or '') or not re.fullmatch(
+            r'[A-Za-z0-9._~-]{43,128}', verifier or ''):
+        return False
+    result = request_auth('token?grant_type=pkce', {'auth_code': code, 'code_verifier': verifier}, config)
+    if not isinstance(result, dict) or not result.get('access_token'):
+        return False
+    # Trust provider identity returned by the pinned project's Auth service,
+    # never browser metadata or an unverified client-side email.
+    user = result.get('user')
+    return is_owner(user, config) and any(
+        isinstance(identity, dict) and identity.get('provider') == 'google'
+        for identity in (user.get('identities') or []))

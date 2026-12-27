@@ -363,3 +363,32 @@ enable paid AI on this staging schema.
 The authenticated configured owner (or explicit direct loopback development) is required for `/api/ops`, shared `/api/bankroll` reads and writes, and model promotion/rollback. Other authenticated research identities, including trusted gateway users and service tokens, cannot access these controls even if their display name equals the owner's. Keep this boundary in place until multi-user settings and administrative roles have been independently tested. This does not enable public signups.
 
 Non-owner research views also omit nested shared sizing/settings, provider quota and internal operational receipts. The public-facing operations summary retains only a coverage indicator. Before public rollout replace this transitional filter with an explicitly allowlisted response contract and cross-account tests; it is not a public-launch approval.
+
+### Optional Google sign-in (owner-only staging)
+
+Use the existing Supabase project, confirmed owner UUID/email, and private
+signup settings. Create a dedicated Google Cloud OAuth **Web application**
+with an external testing audience limited to the owner. Request only the
+basic OpenID, email and profile scopes. Set the authorized JavaScript origin
+to the exact app HTTPS origin and the authorized redirect URI to the project's
+`https://<project-ref>.supabase.co/auth/v1/callback`. Configure its client ID
+and secret in Supabase Auth's Google provider settings, never in this repo
+or the web runtime. Keep public signups and anonymous access disabled.
+
+In Supabase Auth URL configuration, add the exact application callback
+`https://<app-host>/api/auth/google/callback` (no wildcard). Keep the existing
+site URL and email login fallback. Set `JUJU_GOOGLE_OAUTH_ENABLED=1` and
+`JUJU_GOOGLE_REDIRECT_URL` to that exact URL on the **web** service only, after
+provider setup is verified. No Google credentials are required in Railway.
+
+The browser redirects through Supabase and Google using PKCE. The verifier
+is kept in a short-lived secure HttpOnly cookie. The server exchanges the
+one-time code against the configured project's Auth endpoint, checks the
+existing owner UUID, confirmed email and Google identity, and issues the same
+secure Juju session cookie used by email sign-in. No OAuth tokens are stored
+in browser storage. Wrong accounts and canceled/expired flows fail closed.
+
+Before enabling, verify callback configuration, then test from a real iPhone
+with the owner's Google account, account chooser cancellation, logout,
+another account denied, and the existing email path. Disable the flag if
+Google configuration or hosted verification is not complete.
