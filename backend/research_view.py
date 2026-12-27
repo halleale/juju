@@ -23,6 +23,7 @@ from .web_research import RESEARCH_PROVIDER, cached_research, research_configure
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
+from .fixture_coverage import schedule_status
 from .schedule_feed import observed as public_schedule
 
 ET = ZoneInfo('America/New_York')
@@ -113,6 +114,69 @@ def compose_decision(db, row, now, slate_rows=None):
     return composed
 
 
+def _slate_card(row):
+    """Project saved research without recomputing market, model, or learning traces."""
+    fields = ('decisionKey', 'eventId', 'league', 'home', 'away', 'kickoff',
+              'savedAt', 'sample', 'scheduleOnly', 'scheduleSource', 'sourceUrl')
+    card = {key: row[key] for key in fields if key in row}
+    offers = row.get('offers') or []
+    featured = _featured_offer(offers, row['home'])
+    card.update(researchStatus=row.get('researchStatus') if row.get('scheduleOnly') else _research_status(row),
+                verdictLabel='Saved research' if not row.get('scheduleOnly') else 'Not evaluated',
+                featuredOffer=featured,
+                offers=[o for o in offers if featured and o.get('bookKey') == featured.get('bookKey')],
+                recommendationsEnabled=False, publishPicks=False)
+    return card
+
+
+def _odds_schedule_rows(snap, league, now, known=()):
+    """Fallback: a saved market observation proves a listed event, not a current quote."""
+    if not snap or (snap.get('data') or {}).get('sample'):
+        return []
+    known_ids = {row['eventId'] for row in known}
+    return [{**row, 'league': league, 'decisionKey': 'odds-schedule:' + row['eventId'],
+             'scheduleOnly': True, 'scheduleSource': 'Saved market listing',
+             'researchStatus': 'not_evaluated', 'verdictLabel': 'Not evaluated',
+             'offers': [], 'featuredOffer': None, 'recommendationsEnabled': False, 'publishPicks': False}
+            for row in upcoming(snap, now) if row['eventId'] not in known_ids]
+
+
+def slate_summary(db, league=None, now=None):
+    """Read-only, compact list; detailed research is loaded per matchup."""
+    now = now or utcnow()
+    if sample_data_enabled():
+        ensure_sample_data(db, now)
+    hide_sample = live_snapshot_present(db)
+    groups = {}
+    for name in ([league] if league in LEAGUES else LEAGUES):
+        snap = db.latest('odds', f'{name}:spreads')
+        raw = [r for r in saved_upcoming(db, name, now) if not (hide_sample and r.get('sample'))]
+        if name == 'ncaab':
+            updates = context_updates(db, now)
+            raw = [apply_college_context(row, updates.get(row['decisionKey'])) for row in raw]
+        provider = provider_schedule(db, name, now, native_rows=raw)
+        schedule = upcoming_schedule(db, name, now, native_rows=raw + provider)
+        fallback = _odds_schedule_rows(snap, name, now, raw + provider + schedule)
+        public_rows, public_coverage = public_schedule(db, name, now, raw + provider + schedule + fallback)
+        cards = [_slate_card(row) for row in raw + provider + schedule + fallback + public_rows]
+        coverage = coverage_receipt(snap, raw, now, False)
+        captured = timestamp(coverage['marketSnapshotAt'])
+        if captured and now - captured > timedelta(hours=6):
+            coverage['marketSnapshotStatus'] = 'stale'
+        groups[name] = {
+            'league': name, 'title': TITLES[name],
+            'games': sorted(cards, key=lambda row: (row['kickoff'], row['eventId'])),
+            'scheduleOnlyCount': sum(bool(row.get('scheduleOnly')) for row in cards),
+            'scheduleCoverage': {**schedule_status(db, name, now), **public_coverage},
+            'coverage': coverage, 'marketSnapshotAt': coverage['marketSnapshotAt'],
+            'marketSnapshotStatus': coverage['marketSnapshotStatus'],
+        }
+    return {'generatedAt': now.isoformat(), 'recommendationsEnabled': False,
+            'demoFixtures': any(row.get('sample') for group in groups.values() for row in group['games']),
+            'message': 'Saved schedule and market information; no validated predictions.',
+            'leagues': groups}
+
+
 def slate(db, league=None, now=None):
     now = now or utcnow()
     if sample_data_enabled():
@@ -136,13 +200,14 @@ def slate(db, league=None, now=None):
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
         provider_rows = provider_schedule(db, name, now, native_rows=visible)
         schedule_rows = upcoming_schedule(db, name, now, native_rows=visible + provider_rows)
-        public_rows, schedule_coverage = public_schedule(db, name, now, visible + provider_rows + schedule_rows)
-        all_games = sorted(visible + provider_rows + schedule_rows + public_rows, key=lambda row: (row['kickoff'], row['eventId']))
+        fallback = _odds_schedule_rows(snap, name, now, visible + provider_rows + schedule_rows)
+        public_rows, public_coverage = public_schedule(db, name, now, visible + provider_rows + schedule_rows + fallback)
+        all_games = sorted(visible + provider_rows + schedule_rows + fallback + public_rows, key=lambda row: (row['kickoff'], row['eventId']))
         groups[name] = {
             'league': name, 'title': TITLES[name],
             'games': all_games,
-            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows) + len(public_rows),
-            'scheduleCoverage': schedule_coverage,
+            'scheduleOnlyCount': len(schedule_rows) + len(provider_rows) + len(fallback) + len(public_rows),
+            'scheduleCoverage': {**schedule_status(db, name, now), **public_coverage},
             'coverage': coverage_receipt(snap, visible, now, False),
             'upcoming': [] if hide_sample and (snap or {}).get('data', {}).get('sample') else upcoming(snap, now),
             'marketSnapshotAt': snap['ingestedAt'] if snap else None,
@@ -229,6 +294,8 @@ def game(db, league, event_id, now=None):
             return compose_decision(db, item['data'], now)
     return (next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None)
             or schedule_game(db, league, event_id, now)
+            or next((row for row in _odds_schedule_rows(db.latest('odds', f'{league}:spreads'), league, now)
+                     if row['eventId'] == event_id), None)
             or next((row for row in public_schedule(db, league, now)[0] if row['eventId'] == event_id), None))
 
 
@@ -248,30 +315,46 @@ def ops_health(db, now=None):
             tip = timestamp(row.get('kickoff'))
             if not row.get('sample') and row['decisionKey'] not in completed and tip and now - tip > timedelta(hours=6):
                 pending += 1
+        schedule = schedule_status(db, league, now)
         receipt = {'league': league, 'marketSnapshotStatus': status,
+                   'scheduleCoverage': schedule,
                    'marketSnapshotAt': captured.isoformat() if captured else None,
                    'ungradedFinals': pending}
         receipts.append(receipt)
         if status != 'saved':
             alerts.append({'kind': 'feed', 'league': league, 'detail': f'{TITLES[league]} market snapshot is {status}.'})
+        if schedule['state'] != 'fresh':
+            alerts.append({'kind': 'schedule', 'league': league,
+                           'detail': f"{TITLES[league]} provider schedule is {schedule['state']}; absence of games is not verified."})
         if pending:
             alerts.append({'kind': 'ungraded_finals', 'league': league,
                            'detail': f'{pending} frozen decision(s) still lack a verified final.'})
     worker = db.latest('scheduler-receipt', 'worker')
     worker_status = worker['data'] if worker else {'status': 'not_run'}
-    finished = timestamp(worker_status.get('finishedAt'))
-    if worker_status.get('status') in {None, 'not_run'}:
-        alerts.append({'kind': 'worker', 'detail': 'The hosted worker has not written a coverage receipt yet.'})
-    elif worker_status.get('status') != 'ok':
-        alerts.append({'kind': 'worker', 'detail': 'The last research cycle did not complete successfully.'})
-    elif not finished or not timedelta(0) <= now - finished <= timedelta(minutes=30):
-        alerts.append({'kind': 'worker', 'detail': 'No successful research cycle in the last 30 minutes.'})
+    from .operational_status import worker_health, budget_health
+    health = worker_health(db,now)
+    if not health['healthy']:
+        if health['state'] == 'stale':
+            detail = f"No successful research cycle in the last {health['maxAgeSeconds']//60} minutes."
+        elif health['state'] == 'one_shot':
+            detail = 'Last cycle was a one-time run; continuous worker operation is not verified.'
+        elif health['state'] == 'cadence_unverified':
+            detail = 'Worker receipt has no verified recurring interval.'
+        else:
+            detail = 'Worker receipt is unavailable, invalid or failed.'
+        alerts.append({'kind':'worker','detail':detail})
+    budget = budget_health(db,now)
+    alerts.extend(budget['alerts'])
+    from .operational_status import pregame_alerts
+    alerts.extend(pregame_alerts(db,now))
     return {
         'generatedAt': now.isoformat(),
         'recommendationsEnabled': False,
         'receipts': receipts,
         'alerts': alerts,
         'worker': worker_status,
+        'workerHealth': health,
+        'budgetHealth': budget,
         'healthy': not alerts,
     }
 
@@ -338,3 +421,4 @@ def _verdict_label(row, shadow):
 def _is_today(row, now):
     tip = timestamp(row.get('kickoff'))
     return bool(tip and tip.astimezone(ET).date() == now.astimezone(ET).date())
+

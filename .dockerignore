@@ -1,0 +1,23 @@
+# Only source needed by the multi-stage standalone image.
+**
+!Dockerfile
+!backend/
+!backend/**
+!web/
+!web/**
+!cursor/
+!cursor/**
+!scripts/
+!scripts/start-hosted.sh
+!scripts/start-standalone.sh
+**/.env*
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+**/*.sqlite*
+**/*.db
+**/*.pem
+**/*.key
+**/*.p12
+backend/tests/

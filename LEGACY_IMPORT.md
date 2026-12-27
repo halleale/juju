@@ -71,8 +71,7 @@ credentials in scripts or shell command arguments. Nothing uses ambient
       python -m backend.legacy_import_pg --source-root /path/to/recovered-data \
       --schema juju_staging_import1 --confirm-staging
 
-The schema must preexist; the command will not create a database/schema or
-change the selected public schema. It acquires the shared research-cycle and live-worker advisory locks in
+The private schema must preexist with no grants to PUBLIC or Supabase API roles. Use the same schema as standalone JUJU_DB_SCHEMA. The command does not create a database/schema or change the public schema; it enables RLS on Juju tables in that private schema. It acquires the shared research-cycle and live-worker advisory locks in
 worker order, refuses active or unresolved provider and AI controls, and
 does not mutate quotas, claims, or keys. Source rows are validated before
 one atomic data transaction. Schema initialization is separate and may

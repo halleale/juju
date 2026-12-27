@@ -7,7 +7,7 @@ RUN npm run build
 
 FROM python:3.12-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils nodejs ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 COPY backend /app/backend
@@ -21,4 +21,4 @@ ENV JUJU_LIVE_COLLECTION=0
 RUN groupadd --system juju && useradd --system --gid juju --home-dir /data juju && mkdir -p /data && chown juju:juju /data
 USER juju
 EXPOSE 8000
-CMD ["bash", "scripts/start-hosted.sh"]
+CMD ["bash", "scripts/start-standalone.sh"]

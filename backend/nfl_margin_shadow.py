@@ -164,8 +164,10 @@ def freeze(db,day,paths,clock=lambda:datetime.now(timezone.utc)):
         frozen=forecasts(capture,captured_at,body['rows'],model,now)
         if not frozen:
             raise ValueError('No eligible still-pregame quotes to forecast')
+        from .model_experiments import fingerprint
+        training_hash=sha256(json.dumps(rows,separators=(',',':')).encode()).hexdigest()
         artifact={'version':VERSION,'trainGames':len(rows),'trainingLastSeason':max(r['season'] for r in rows),
-                  'trainingHash':sha256(json.dumps(rows,separators=(',',':')).encode()).hexdigest(),
+                  'trainingHash':training_hash,'modelFingerprint':fingerprint('nfl',VERSION,training_hash),
                   'coefficients':model.weights,'sourceCaptureId':capture,'forecasts':frozen,'publishPicks':False}
         db.execute('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)',
                    (FORECAST,day,now.isoformat(),json.dumps(artifact,allow_nan=False)))

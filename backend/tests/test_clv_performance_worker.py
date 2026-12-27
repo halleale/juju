@@ -75,3 +75,23 @@ class ClvPerformanceWorkerTests(TestCase):
         self.assertIn('nfl', receipt['leagues'])
         saved = self.store.latest('scheduler-receipt', 'worker')
         self.assertEqual(saved['data']['status'], 'ok')
+
+    def test_unexpected_failure_replaces_previous_healthy_receipt_without_error_details(self):
+        from unittest.mock import patch
+        from backend.operational_status import worker_health
+        cycle(self.client, collect=False, interval_seconds=300)
+        self.assertTrue(worker_health(self.store, self.now)['healthy'])
+        with patch('backend.worker._cycle', side_effect=RuntimeError('private database detail')):
+            with self.assertRaises(RuntimeError):
+                cycle(self.client, collect=False, interval_seconds=300)
+        failed = self.store.latest('scheduler-receipt', 'worker')['data']
+        self.assertEqual(failed['status'], 'failed')
+        self.assertFalse(worker_health(self.store, self.now)['healthy'])
+        self.assertNotIn('private database detail', str(failed))
+
+    def test_busy_worker_does_not_replace_healthy_receipt(self):
+        cycle(self.client, collect=False)
+        previous = self.store.latest('scheduler-receipt', 'worker')
+        with self.store.exclusive('agent'):
+            self.assertEqual(cycle(self.client, collect=False)['status'], 'busy')
+        self.assertEqual(self.store.latest('scheduler-receipt', 'worker'), previous)

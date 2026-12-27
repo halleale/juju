@@ -34,6 +34,12 @@ jobs:
           JUJU_TEST_DATABASE_URL: postgresql://juju:juju@127.0.0.1:5432/juju
         run: python -m unittest discover -s backend/tests -v
 
+      - name: Verify private-schema backup and restore
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash scripts/backup_restore_ci.sh
+
   web:
     # Browser version is pinned; use its supported Ubuntu release.
     runs-on: ubuntu-24.04
@@ -81,3 +87,81 @@ jobs:
           npm ci
           npm test
           npm run typecheck
+
+  standalone-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual standalone container
+        run: docker build -t juju:ci .
+      - name: Reject unconfigured standalone startup
+        run: |
+          if docker run --rm juju:ci; then
+            echo "Unconfigured standalone startup should have failed"
+            exit 1
+          fi
+          docker run --rm --entrypoint python3 juju:ci -c 'from backend.private_database import scoped_url; from backend.runtime_preflight import validate_environment'
+
+  browser-smoke:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python -m pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Render phone and desktop flows with mocked API
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/juju-vite.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in {1..30}; do curl -fsS http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
+          JUJU_SCREENSHOTS=/tmp/juju-screenshots python tests/browser_smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: juju-browser-screenshots
+          path: /tmp/juju-screenshots
+          if-no-files-found: ignore
+
+
+  ui-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci && npm run build
+      - run: python -m pip install playwright==1.62.0 Pillow==12.1.1
+      - run: python -m playwright install --with-deps chromium webkit
+      - name: Run isolated browser regressions
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 5173 --strictPort > /tmp/juju-regression-vite.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          for i in {1..30}; do curl -fsS http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
+          JUJU_REGRESSION_ARTIFACTS=/tmp/juju-regression python tests/ui_regression.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: juju-ui-regression
+          path: /tmp/juju-regression
+          if-no-files-found: ignore
