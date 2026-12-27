@@ -597,3 +597,10 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .header-actions .login input{width:100%;min-width:0}
   .header-actions .login button{max-width:100%}
 }
+
+/* Keep the sign-out control fully reachable even at 320px. */
+.header-actions div.session{display:flex;align-items:center;gap:6px;overflow:visible;max-width:none}
+.header-actions div.session button{min-height:44px;min-width:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg-elev);color:var(--ink);padding:6px 10px;white-space:nowrap}
+@media(max-width:600px){
+  .header-actions div.session>span{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+}

@@ -437,7 +437,9 @@ def auth_and_accessibility(browser):
         search = page.get_by_role("searchbox", name="Find a team")
         search.focus()
         page.keyboard.type("Fixture Away 00")
+        expect(search).to_have_value("Fixture Away 00")
         expect(page.locator(".game-card")).to_have_count(3)
+        assert parse_qs(urlsplit(page.url).query).get("q") == ["Fixture Away 00"]
         search.fill("")
         nba = page.get_by_role("button", name="NBA", exact=True)
         nba.focus()
@@ -467,7 +469,10 @@ def auth_and_accessibility(browser):
         watch.focus()
         page.keyboard.press("Enter")
         expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_have_attribute("aria-pressed", "true")
-        page.get_by_role("button", name="Sign out").click()
+        sign_out = page.get_by_role("button", name="Sign out")
+        rect = sign_out.bounding_box()
+        assert rect and min(rect["width"], rect["height"]) >= 44
+        sign_out.click()
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
         expect(page.locator(".game-card")).to_have_count(0)
         no_overflow(page)
