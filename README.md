@@ -2,7 +2,9 @@
 
 Juju is a three-league research agent for **NFL**, **NBA**, and **men's college basketball**. It freezes exact pregame offers, keeps an append-only audit trail, grades those original quotes, and explains the sourced case without inventing prices, injuries, or probabilities.
 
-Public cover/pass picks stay gated until a league beats the market out of sample. Shadow leans are research-only and labeled unpublished.
+Public picks stay gated until a league beats the market out of sample. Market comparisons are not forecasts; unvalidated assessments are explicitly research-only.
+
+For the provider-independent deployment, see [standalone rollout](STANDALONE.md) and [offline migration](LEGACY_IMPORT.md). Live collection is disabled by default.
 
 The production client is the **web app** in `web/`. It talks to a FastAPI research contract so a later mobile app can reuse the same API. The older Expo sample-data demos remain in the repo root and `mobile/` and are isolated from the live path. See [docs/DEMO.md](docs/DEMO.md).
 
@@ -53,7 +55,7 @@ Collect or replay research without publishing picks:
 .venv/bin/python -m backend.agent_cycle --db .data/research.sqlite
 ```
 
-Add `--collect` only when `ODDS_API_KEY` is set on the server. Reads never spend provider credits.
+The standalone worker requires explicit worker mode, PostgreSQL, a reconciled shared provider-control row, and a deliberate activation flag. Adding API keys or visiting the web app does not start collection. Reads never spend provider credits.
 
 ## Environment
 
@@ -85,13 +87,13 @@ Legacy Expo tests remain available with `npm test` at the repo root and in `mobi
 
 ## Production
 
-Build the image with `docker build -t juju .`. The container serves the web bundle and `/api/*` on one port and can run the research cycle in-process:
+Build the image with `docker build -t juju .`. The container serves the web bundle and `/api/*` on one port with collection disabled by default:
 
 ```sh
 docker run --env-file .env -p 8000:8000 juju
 ```
 
-A separate worker remains available with `python -m backend.worker --collect --interval 300`.
+A portable web service and separate worker configuration is available in `compose.standalone.yml`. See [standalone rollout](STANDALONE.md) for the required deployment and validation gates.
 
 Use PostgreSQL, TLS, and either per-user login or a trusted auth gateway for self-hosted runs. On a private Grok Build publish, Grok Bot sign-in is the access gate and `cursor-app.json` requests the hosted Postgres database. Keep provider keys and `JUJU_AUTH_SECRET` on the server.
 

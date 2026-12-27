@@ -14,11 +14,11 @@ export function usePushAlerts(ids:string[]) {
   const [message,setMessage] = useState('');
   const [loaded,setLoaded] = useState(false);
   const latest = useRef(ids);
-  latest.current = ids;
+  useEffect(()=>{ latest.current=ids; },[ids]);
   const inFlight=useRef(false);
   const syncQueue=useRef<Promise<unknown>>(Promise.resolve());
   useEffect(()=>{
-    if(!supported){setLoaded(true);return;}
+    if(!supported)return;
     let active=true;
     (async()=>{
       try {
@@ -80,5 +80,5 @@ export function usePushAlerts(ids:string[]) {
     }catch(e){setMessage(e instanceof Error?e.message:'Could not disable notifications.');}
     finally{inFlight.current=false;setBusy(false);}
   }
-  return {supported,loaded,configured:!!key,ready:!!registration,enabled,busy,message,enable,disable};
+  return {supported,loaded:!supported||loaded,configured:!!key,ready:!!registration,enabled,busy,message,enable,disable};
 }

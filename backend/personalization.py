@@ -59,7 +59,7 @@ def append_turn(store, owner, context, question, reply):
         return []
     with store.connect() as db:
         if store.backend == 'postgres':
-            db.execute('SELECT pg_advisory_xact_lock(87236403)')
+            db.execute('SELECT pg_advisory_xact_lock(87236406)')
         else:
             db.execute('BEGIN IMMEDIATE')
         row = db.execute(store._sql('SELECT body FROM personal_chat WHERE owner=? AND context_key=?'), (owner, context)).fetchone()

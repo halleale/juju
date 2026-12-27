@@ -32,22 +32,25 @@ def auth_secret():
     return os.getenv('JUJU_AUTH_SECRET', '').strip()
 
 
-def issue_token(username, hours=12):
+def issue_token(username, hours=12, method=None):
     secret = auth_secret()
     if len(secret) < 32:
         raise ValueError('JUJU_AUTH_SECRET must be at least 32 characters.')
     now = datetime.now(timezone.utc)
     return jwt.encode({'sub': username, 'iat': int(now.timestamp()),
-                       'exp': int((now + timedelta(hours=hours)).timestamp())}, secret, algorithm=JWT_ALG)
+                       'exp': int((now + timedelta(hours=hours)).timestamp()),
+                       **({'auth_method': method} if method else {})}, secret, algorithm=JWT_ALG)
 
 
-def read_token(token):
+def read_token(token, method=None):
     secret = auth_secret()
     if not token or len(secret) < 32:
         return None
     try:
         payload = jwt.decode(token, secret, algorithms=[JWT_ALG])
     except jwt.PyJWTError:
+        return None
+    if payload.get('auth_method') != method:
         return None
     username = payload.get('sub')
     return username if isinstance(username, str) and username else None
@@ -57,7 +60,13 @@ def gateway_secret():
     return os.getenv('JUJU_GATEWAY_SECRET', '').strip()
 
 
+def local_auth_mode():
+    return os.getenv('JUJU_AUTH_MODE', '').strip().lower() in {'local', 'supabase_otp'}
+
+
 def gateway_enabled():
+    if local_auth_mode():
+        return False
     return os.getenv('JUJU_TRUSTED_GATEWAY') == '1' and len(gateway_secret()) >= 32
 
 
@@ -77,6 +86,8 @@ def gateway_user(request):
 
 
 def loopback_dev(request):
+    if local_auth_mode():
+        return False
     token = os.getenv('JUJU_RESEARCH_SERVICE_TOKEN', '')
     return (not token and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1'
             and request.client and request.client.host in {'127.0.0.1', '::1'}
@@ -90,6 +101,8 @@ def bearer(request):
 
 
 def cursor_viewer(request):
+    if local_auth_mode():
+        return None
     from .cursor_identity import identity_headers_present, published_app, read_cursor_identity
     if not published_app() and not identity_headers_present(request):
         return None
@@ -102,6 +115,15 @@ def cursor_viewer(request):
 
 def identify(request):
     """Return (mode, subject) or (None, reason)."""
+    from .email_auth import configuration, mode as email_mode
+    if email_mode():
+        config = configuration()
+        if not config:
+            return None, 'unconfigured'
+        subject = read_token(request.cookies.get(COOKIE, ''), method='supabase_otp')
+        if subject == config[3]:
+            return 'user', os.getenv('JUJU_OWNER_USER', 'alex')
+        return None, 'required'
     if loopback_dev(request):
         return 'loopback', 'local-dev'
     viewer = cursor_viewer(request)

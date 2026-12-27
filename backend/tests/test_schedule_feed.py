@@ -1,0 +1,117 @@
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from backend.providers import ProviderError, Providers
+from backend.schedule_feed import PROVIDER, SPORTS, collect_one, parse, observed, source_url
+from backend.store import Store
+
+NOW=datetime(2026,12,26,16,tzinfo=timezone.utc)
+DAY='2026-12-26'
+
+
+def fixture(league='ncaab', day=DAY, team='Ohio State Buckeyes', eid='401234567'):
+    tip=f'{day}T21:00:00Z'
+    return json.dumps({'leagues':[{'slug':SPORTS[league].split('/')[-1]}], 'day':{'date':day}, 'events':[
+        {'id':eid,'date':tip,'competitions':[{'date':tip,
+          'status':{'type':{'state':'pre','name':'STATUS_SCHEDULED','completed':False}},
+          'competitors':[{'homeAway':'home','team':{'displayName':team}},
+                         {'homeAway':'away','team':{'displayName':'Michigan Wolverines'}}]}]}]}).encode()
+
+
+class ScheduleFeedTests(TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.db=Store(Path(tmp.name)/'test.sqlite')
+
+    def test_scope_all_division_one_and_identity_for_all_leagues(self):
+        self.assertIn('groups=50',source_url('ncaab',DAY))
+        self.assertNotIn('groups=',source_url('nba',DAY))
+        for league in SPORTS:
+            row=parse(fixture(league),league,DAY)[0]
+            self.assertEqual(row['eventId'],f'espn:{league}:401234567')
+            self.assertEqual(row['home'],'Ohio State Buckeyes')
+
+    def test_unverified_empty_wrong_league_and_duplicate_fail_closed(self):
+        for raw in ({'leagues':[{'slug':'mens-college-basketball'}],'events':[]}, json.loads(fixture('nba'))):
+            with self.assertRaises(ProviderError): parse(json.dumps(raw),'ncaab',DAY)
+        raw=json.loads(fixture());raw['events'].append(raw['events'][0])
+        with self.assertRaises(ProviderError): parse(json.dumps(raw),'ncaab',DAY)
+        raw=json.loads(fixture());raw['events']=[]
+        self.assertEqual(parse(json.dumps(raw),'ncaab',DAY),[])
+
+    def test_collection_rotates_days_and_never_spends_odds_credits(self):
+        calls=[]
+        def transport(url):
+            calls.append(url)
+            day=url.split('dates=')[1][:8]; day=f'{day[:4]}-{day[4:6]}-{day[6:]}'
+            return fixture(day=day),{}
+        client=Providers(self.db, transport=transport, clock=lambda:NOW)
+        self.assertEqual(collect_one(client,'ncaab')['day'],DAY)
+        self.assertEqual(collect_one(client,'ncaab')['day'],'2026-12-27')
+        self.assertEqual(len(calls),2)
+        self.assertEqual(self.db.usage('odds',NOW)['dailyReservedCredits'],0)
+
+    def test_schedule_only_and_exact_dedup_with_no_recommendation(self):
+        client=Providers(self.db, transport=lambda url:(fixture(),{}),clock=lambda:NOW)
+        collect_one(client,'ncaab')
+        rows,coverage=observed(self.db,'ncaab',NOW)
+        row=rows[0]
+        self.assertEqual((row['scheduleOnly'], row['offers'], row['publishPicks']),(True,[],False))
+        self.assertFalse(coverage['completeCoverageVerified'])
+        match={**row,'eventId':'odds-id','kickoff':'2026-12-26T21:05:00Z'}
+        rows,coverage=observed(self.db,'ncaab',NOW,[match]);self.assertEqual(rows,[]);self.assertEqual(coverage['matchedExisting'],1)
+        rows,_=observed(self.db,'ncaab',NOW,[{**match,'home':'Michigan Wolverines','away':'Ohio State Buckeyes'}]);self.assertEqual(len(rows),1)
+        self.assertEqual(observed(self.db,'ncaab',NOW+timedelta(hours=12))[0],[])
+
+    def test_slate_and_game_detail_show_independent_fixture_without_market(self):
+        from backend.research_view import slate, slate_summary, game
+        from unittest.mock import patch
+        client=Providers(self.db, transport=lambda url:(fixture(),{}),clock=lambda:NOW)
+        collect_one(client,'ncaab')
+        with patch.dict('os.environ',{'JUJU_SAMPLE_DATA':'0'}):
+            group=slate(self.db,'ncaab',NOW)['leagues']['ncaab']
+            row=group['games'][0]
+            detail=game(self.db,'ncaab',row['eventId'],NOW)
+        self.assertEqual(group['scheduleOnlyCount'],1)
+        self.assertEqual(group['scheduleCoverage']['observedDays'],[DAY])
+        self.assertEqual(row,detail)
+        compact = slate_summary(self.db,'ncaab',NOW)['leagues']['ncaab']
+        self.assertEqual(compact['games'][0]['eventId'],row['eventId'])
+        self.assertEqual(compact['scheduleCoverage']['observedDays'],[DAY])
+        self.assertFalse(detail['recommendationsEnabled'])
+        self.assertIsNone(self.db.latest('agent-decision','ncaab'))
+
+    def test_official_nba_source_reuses_existing_verified_snapshot(self):
+        from backend.schedule_feed import NBA_SOURCE
+        game={'gameId':'0022601216','home':'CHA','away':'NYK',
+              'tip':'2026-12-26T21:00:00+00:00','status':1}
+        self.db.save('nba-official-schedule',DAY,{'games':[game]},NOW)
+        rows,coverage=observed(self.db,'nba',NOW)
+        self.assertEqual(coverage['source'],NBA_SOURCE)
+        self.assertEqual(coverage['observedDays'],[DAY])
+        self.assertEqual(rows[0]['home'],'Charlotte Hornets')
+        self.assertEqual(rows[0]['away'],'New York Knicks')
+        self.assertTrue(rows[0]['scheduleOnly'])
+        client=Providers(self.db,transport=lambda _:self.fail('No network needed'),clock=lambda:NOW)
+        self.assertEqual(collect_one(client,'nba')['scheduled'],1)
+        market={**rows[0],'eventId':'odds-id'}
+        self.assertEqual(observed(self.db,'nba',NOW,[market])[0],[])
+
+    def test_diagnostics_distinguish_schema_and_http_without_leaking_url(self):
+        from backend.schedule_feed import failure_reason
+        with self.assertRaises(ProviderError) as caught:
+            parse(fixture('nba'),'ncaab',DAY)
+        self.assertEqual(failure_reason(caught.exception),'league_mismatch')
+        self.assertEqual(failure_reason(ProviderError('Provider returned HTTP 403; check access, plan coverage, and quota.')),'http_403')
+        self.assertEqual(failure_reason(ProviderError('https://example.com/?key=secret')),'transport_or_source_unavailable')
+
+    def test_failures_leave_old_observation_and_rotate(self):
+        def fail(_): raise ProviderError('offline')
+        client=Providers(self.db,transport=fail,clock=lambda:NOW)
+        with self.assertRaises(ProviderError):collect_one(client,'ncaab')
+        with self.assertRaises(ProviderError):collect_one(client,'ncaab')
+        self.assertTrue(self.db.latest(PROVIDER+'-attempt','ncaab:2026-12-27'))
+        self.assertEqual(observed(self.db,'ncaab',NOW)[1]['observedDays'],[])

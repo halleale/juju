@@ -17,16 +17,12 @@ def published_app():
 
 
 def hosted_worker_enabled():
-    flag = os.getenv('JUJU_HOSTED_WORKER', '').strip()
-    if flag == '0':
-        return False
-    if flag == '1':
-        return True
-    return published_app()
+    # The API process must never launch a collector. Run backend.worker separately.
+    return False
 
 
 def boot_store():
-    db = open_store()
+    db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') == 'web' else open_store()
     if sample_data_enabled():
         ensure_sample_data(db)
     return db

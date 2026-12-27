@@ -15,12 +15,13 @@ export function relativeAge(timestamp?: string | null, now = Date.now()): string
   return `${Math.floor(minutes / 1440)}d ago`;
 }
 export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info' | 'warning'; priority: number } {
+  if (game.scheduleOnly && !game.sample) return {label:'Research pending',tone:'neutral',priority:0};
   if (game.sample) return { label: 'Sample', tone: 'neutral', priority: 0 };
   if (game.nextCheck && game.nextCheck.status !== 'resolved' && game.nextCheck.status !== 'closed') return { label: 'Follow-up pending', tone: 'warning', priority: 3 };
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   if (market?.state === 'observed' && Math.abs(market.consensus?.lineMove ?? 0) > 0) return { label: 'Saved line movement', tone: 'info', priority: 2 };
-  return { label: game.researchStatus === 'sourced' ? 'Sourced context' : game.researchStatus === 'partial' ? 'Partial context' : 'Market only', tone: 'neutral', priority: 0 };
+  return { label: game.researchStatus === 'sourced' ? 'Research available' : game.researchStatus === 'partial' ? 'Partial research' : 'Market data only', tone: 'neutral', priority: 0 };
 }
 export function relevantGames(games: Game[], now: string): Game[] {
   const at = Date.parse(now);
@@ -35,3 +36,4 @@ export function bookLabel(book?: string): string {
   const names: Record<string,string> = { draftkings: 'DraftKings', fanduel: 'FanDuel', betmgm: 'BetMGM', caesars: 'Caesars', pinnacle: 'Pinnacle', betonlineag: 'BetOnline', espnbet: 'ESPN BET', fanatics: 'Fanatics', pointsbetus: 'PointsBet' };
   return book ? names[book] || book.replaceAll('_', ' ') : 'No saved book';
 }
+

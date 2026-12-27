@@ -464,6 +464,10 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .team-name > span:last-child { overflow-wrap: anywhere; min-width: 0; }
 }
 
+.schedule-coverage { margin: 0 0 10px; font-size: 12px; }
+.coverage-audit { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); }
+.coverage-audit h4 { margin: 0 0 10px; }
+
 /* Research-first consumer UI */
 :root { --bg: #0a131d; --panel: #122131; --panel-2: #1a2c3d; --bg-elev: #101c29; --line: #26394a; }
 .shell { max-width: 1160px; }
@@ -557,3 +561,46 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 
 .team-mark.team-logo { background:#1b2c3c; border-color:#2e4355; padding:4px; overflow:hidden; }
 .team-logo img { width:100%; height:100%; object-fit:contain; }
+
+
+/* Compact saved-slate experience; no client-side provider calls. */
+.sport-tabs,.slate-options {display:flex;gap:6px;align-items:center;margin:10px 0;overflow-x:auto;scrollbar-width:none}
+.sport-tabs .chip {flex:1;padding:8px;white-space:nowrap;text-align:center}
+.slate-controls {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0}
+.slate-controls input,.slate-controls select {min-width:0;width:100%;margin:0;border:1px solid var(--line-strong);background:var(--bg-elev);color:var(--ink);border-radius:10px;padding:10px;font-size:14px;min-height:44px}
+.slate-options .chip {font-size:12px;padding:7px 9px;min-height:40px;text-decoration:none;white-space:nowrap}
+.slate-options .meta {margin-left:auto;white-space:nowrap}
+.slate-overview {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 4px;margin:8px 0}
+.slate-overview div {text-align:center;border-right:1px solid var(--line);display:grid;gap:2px}
+.slate-overview div:last-child {border:0}
+.slate-overview strong {font-size:23px;font-variant-numeric:tabular-nums}
+.slate-overview span {font-size:11px;color:var(--body)}
+.slate-caption {display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--dim);margin:8px 0 16px}
+.slate-caption a {white-space:nowrap}
+.game-card-link {gap:7px}
+.game-card .team-mark {width:34px;height:34px;flex-basis:34px}
+.game-card .eyebrow,.game-card .saved-label {margin:0}
+.game-card .card-cta {font-size:12px}
+.watch-button,.icon-button {min-width:44px;min-height:44px}
+.chat-form {position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));background:var(--panel);padding:10px 0;z-index:3}
+.context-select input {width:100%;margin:6px 0 12px}
+@media(min-width:840px){.chat-form{bottom:0}.sport-tabs{max-width:520px}.slate-controls{max-width:520px}.slate-overview{max-width:720px}}
+@media(max-width:600px){.header-actions{gap:4px}.header-actions .session{max-width:30vw}.slate-overview span{font-size:10px}.slate-options .meta{display:none}.game-card .team-price{font-size:17px}}
+.research-factors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.research-factors div{background:var(--bg-elev);border-radius:10px;padding:9px;overflow-wrap:anywhere}
+.research-factors span{display:block;color:var(--dim);font-size:11px}
+.research-factors strong{font-size:12px;display:block;margin-top:5px}
+@media(max-width:600px){
+  .topbar:has(.login){flex-wrap:wrap;position:static;gap:8px}
+  .header-actions:has(.login){width:100%;flex-wrap:wrap}
+  .header-actions .login{flex:1 1 100%;min-width:0}
+  .header-actions .login input{width:100%;min-width:0}
+  .header-actions .login button{max-width:100%}
+}
+
+/* Keep the sign-out control fully reachable even at 320px. */
+.header-actions div.session{display:flex;align-items:center;gap:6px;overflow:visible;max-width:none}
+.header-actions div.session button{min-height:44px;min-width:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg-elev);color:var(--ink);padding:6px 10px;white-space:nowrap}
+@media(max-width:600px){
+  .header-actions div.session>span{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+}

@@ -16,7 +16,8 @@ def available_credits(client):
     key = os.getenv('ODDS_API_KEY')
     if not key:
         raise ProviderError('Odds credentials are not configured.')
-    _, headers = client.transport(FREE_STATUS, {'x-api-key': key})
+    from .collection_control import controlled_odds, quota_status_url
+    _, headers = controlled_odds(client, quota_status_url(key), 'quota-status', 0, {})
     headers = {k.lower(): v for k, v in headers.items()}
     try:
         remaining = int(headers['x-requests-remaining'])

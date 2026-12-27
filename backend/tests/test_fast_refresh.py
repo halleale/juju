@@ -52,7 +52,7 @@ class FastRefreshTests(TestCase):
         store = Store(str(Path(temp.name) / 'status.sqlite'))
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'test-openai', 'JUJU_SAMPLE_DATA': '0'}, clear=False):
             payload = slate(store, now=NOW)
-        self.assertEqual(payload['webResearch']['state'], 'ready')
+        self.assertEqual(payload['webResearch']['state'], 'unavailable')
         self.assertTrue(payload['webResearch']['configured'])
 
     def test_staged_refresh_routes(self):
@@ -69,10 +69,11 @@ class FastRefreshTests(TestCase):
             client = TestClient(app, client=('127.0.0.1', 1300))
             odds = client.post('/api/refresh?stage=odds')
             self.assertEqual(odds.status_code, 200)
-            self.assertEqual(odds.json()['reason'], 'odds_key_unset')
+            self.assertEqual(odds.json()['reason'], 'standalone_worker_owns_collection')
             research = client.post('/api/refresh?stage=research')
             self.assertEqual(research.status_code, 200)
             self.assertEqual(research.json()['stage'], 'research')
             self.assertIn(research.json()['webResearch']['state'], {'ready', 'unavailable', 'live'})
             again = client.post('/api/refresh?stage=research')
-            self.assertEqual(again.status_code, 429)
+            self.assertEqual(again.status_code, 200)
+            self.assertFalse(again.json()['ok'])

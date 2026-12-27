@@ -1,25 +1,55 @@
 """Append-only research store. SQLite is the zero-config default; DATABASE_URL enables PostgreSQL."""
 import json
+from copy import deepcopy
 import hashlib
 import fcntl
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from threading import BoundedSemaphore
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qsl
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
+_PRIVATE_CONNECTION_SLOTS = BoundedSemaphore(8)
+
+
+@contextmanager
+def _private_slot():
+    if not _PRIVATE_CONNECTION_SLOTS.acquire(timeout=5):
+        raise TimeoutError('Private database connection capacity reached.')
+    try:
+        yield
+    finally:
+        _PRIVATE_CONNECTION_SLOTS.release()
 
 SQLITE_SCHEMA = '''
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
+CREATE INDEX IF NOT EXISTS snapshots_provider_order ON snapshots(provider,id);
+CREATE INDEX IF NOT EXISTS usage_provider_at ON usage(provider,at);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -29,9 +59,26 @@ CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, appli
 CREATE TABLE IF NOT EXISTS usage (id SERIAL PRIMARY KEY, provider TEXT NOT NULL, at TEXT NOT NULL, credits INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshots (id SERIAL PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS snapshots_lookup ON snapshots(provider,target,id);
+CREATE INDEX IF NOT EXISTS snapshots_provider_order ON snapshots(provider,id);
+CREATE INDEX IF NOT EXISTS usage_provider_at ON usage(provider,at);
 CREATE TABLE IF NOT EXISTS pregame_briefings (
     snapshot_id INTEGER PRIMARY KEY, previous_snapshot_id INTEGER, observed_at TEXT NOT NULL, published_at TEXT NOT NULL,
     ruleset TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_control (
+    provider TEXT PRIMARY KEY, state TEXT NOT NULL, expected_used INTEGER NOT NULL, quota_limit INTEGER NOT NULL, period TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_claims (
+    claim_id TEXT PRIMARY KEY, provider TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL,
+    reserved INTEGER NOT NULL, state TEXT NOT NULL, actual INTEGER);
+CREATE TABLE IF NOT EXISTS ai_budget_control (
+ id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL, opening_micros INTEGER NOT NULL,
+ prepaid_remaining_micros INTEGER NOT NULL, cap_micros INTEGER NOT NULL,
+ checked_at TEXT NOT NULL, expires_at TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, model TEXT NOT NULL, pricing_url TEXT NOT NULL, tools_pricing_url TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_research_claims (
+ event_key TEXT PRIMARY KEY, league TEXT NOT NULL, event_id TEXT NOT NULL, kickoff TEXT NOT NULL,
+ claimed_at TEXT NOT NULL, model TEXT NOT NULL, request_sha TEXT NOT NULL, spend_proof_sha TEXT NOT NULL,
+ pricing_proof_sha TEXT NOT NULL, reserved_micros INTEGER NOT NULL, accounted_micros INTEGER NOT NULL,
+ state TEXT NOT NULL, receipt_sha TEXT, receipt_body TEXT, completed_at TEXT);
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 '''
@@ -44,6 +91,10 @@ class BudgetExceeded(Exception):
 class ResearchBusy(Exception):
     """Another process is already running the research cycle."""
     pass
+
+
+def advisory_lock_key(name):
+    return int.from_bytes(hashlib.sha256(f'juju:{name}'.encode()).digest()[:8], 'big', signed=True)
 
 
 def utcnow():
@@ -66,10 +117,15 @@ def _postgres_url(url):
 
 
 class Store:
-    def __init__(self, path=None, url=None):
+    def __init__(self, path=None, url=None, *, private_schema=None, isolated_test=False, initialize=True):
         chosen = (url or '').strip()
         if not chosen and path is None:
             chosen = database_url()
+        self.private_schema = private_schema
+        self.private_tls = not isolated_test or dict(parse_qsl(urlparse(chosen).query)).get('sslmode') != 'disable'
+        if private_schema:
+            from .private_database import scoped_url
+            chosen = scoped_url(chosen, private_schema, isolated_test=isolated_test)
         if chosen and is_postgres_url(chosen):
             self.backend = 'postgres'
             self.url = _postgres_url(chosen)
@@ -81,7 +137,11 @@ class Store:
             self.url = None
             self.path = str(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._read_connection = None
+        self._read_cache = None
+        self._opening_read = False
+        if initialize:
+            self._init_schema()
 
     def _sql(self, statement):
         return statement.replace('?', '%s') if self.backend == 'postgres' else statement
@@ -91,9 +151,15 @@ class Store:
             from .personalization import PERSONAL_SCHEMA
             script = (POSTGRES_SCHEMA if self.backend == 'postgres' else SQLITE_SCHEMA) + PERSONAL_SCHEMA
             if self.backend == 'postgres':
+                # Retain the main branch startup lock, then the standalone DDL lock.
+                # Provider controls use the former briefly; startup never initiates I/O.
                 db.execute('SELECT pg_advisory_xact_lock(87236402)')
+                db.execute('SELECT pg_advisory_xact_lock(87236404)')
                 for statement in [part.strip() for part in script.split(';') if part.strip()]:
                     db.execute(statement)
+                if getattr(self, 'private_schema', None):
+                    from .private_database import protect_tables
+                    protect_tables(db, self.private_schema)
             else:
                 db.executescript(script)
             row = db.execute(self._sql('SELECT COALESCE(MAX(version),0) FROM schema_migrations')).fetchone()
@@ -103,15 +169,49 @@ class Store:
                            (SCHEMA_VERSION, utcnow().isoformat()))
 
     @contextmanager
+    def read_scope(self):
+        """One read-only, request-local database session; no shared global cache."""
+        if self._read_connection is not None:
+            raise RuntimeError('Read scope already active.')
+        self._opening_read = True
+        try:
+            with self.connect() as conn:
+                if self.backend == 'sqlite':
+                    conn.execute('PRAGMA query_only = ON')
+                self._read_connection, self._read_cache = conn, {}
+                try:
+                    yield self
+                finally:
+                    self._read_connection = self._read_cache = None
+        finally:
+            self._opening_read = False
+
+    def cached_read(self, key, fetch):
+        if self._read_cache is None:
+            return fetch()
+        if key not in self._read_cache:
+            self._read_cache[key] = fetch()
+        return deepcopy(self._read_cache[key])
+
+    @contextmanager
     def connect(self):
+        if self._read_connection is not None:
+            yield self._read_connection
+            return
         if self.backend == 'postgres':
             import psycopg
-            db = psycopg.connect(self.url)
-            try:
-                with db:
-                    yield _PgAdapter(db)
-            finally:
-                db.close()
+            with (_private_slot() if self.private_schema else nullcontext()):
+                db = psycopg.connect(self.url)
+                try:
+                    with db:
+                        if self._opening_read:
+                            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                        if self.private_schema:
+                            from .private_database import configure_connection
+                            configure_connection(db, self.private_schema, tls_required=self.private_tls)
+                        yield _PgAdapter(db)
+                finally:
+                    db.close()
             return
         db = sqlite3.connect(self.path, timeout=30)
         try:
@@ -129,8 +229,11 @@ class Store:
         """
         if self.backend == 'postgres':
             import psycopg
-            key = int.from_bytes(hashlib.sha256(f'juju:{name}'.encode()).digest()[:8], 'big', signed=True)
-            with psycopg.connect(self.url, autocommit=True) as db:
+            key = advisory_lock_key(name)
+            with (_private_slot() if self.private_schema else nullcontext()), psycopg.connect(self.url, autocommit=True) as db:
+                if self.private_schema:
+                    from .private_database import configure_connection
+                    configure_connection(db, self.private_schema, tls_required=self.private_tls)
                 if not db.execute('SELECT pg_try_advisory_lock(%s)', (key,)).fetchone()[0]:
                     raise ResearchBusy('Research is already running.')
                 try:
@@ -185,6 +288,17 @@ class Store:
                                (provider, at[:7])).fetchone()[0]
         return {'dailyReservedCredits': day, 'monthlyReservedCredits': month}
 
+    def check_ready(self):
+        """Confirm exact schema version and RLS without DDL or sample writes."""
+        with self.connect() as conn:
+            if conn.execute('SELECT 1').fetchone()[0] != 1:
+                raise ValueError('Database unavailable.')
+            if conn.execute('SELECT COALESCE(MAX(version),0) FROM schema_migrations').fetchone()[0] != SCHEMA_VERSION:
+                raise ValueError('Database schema version does not match running code.')
+            if self.private_schema:
+                from .private_database import verify_tables
+                verify_tables(conn,self.private_schema)
+
     def save(self, provider, target, data, now):
         with self.connect() as db:
             db.execute(self._sql('INSERT INTO snapshots(provider,target,at,body) VALUES(?,?,?,?)'),
@@ -205,6 +319,9 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def recent(self, provider, target=None, limit=40):
+        return self.cached_read(('recent', provider, target, limit), lambda: self._recent(provider, target, limit))
+
+    def _recent(self, provider, target=None, limit=40):
         with self.connect() as db:
             if target is None:
                 rows = db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT ?'),
@@ -215,6 +332,61 @@ class Store:
         return [{'snapshotId': r[0], 'ingestedAt': r[1], 'data': json.loads(r[2])} for r in rows]
 
     def latest(self, provider, target=None):
+        return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
+
+    def event_odds_history(self, league, event_id, limit=80):
+        """Read only the event's quotes from the same bounded market history.
+
+        Index once per request instead of deep-copying and scanning every
+        game's odds history for every row. Preserve snapshot and quote order,
+        including duplicates, so market identity and freshness checks are unchanged.
+        """
+        key = ('event_odds_history', league, limit)
+
+        def index():
+            by_event = {}
+            for snap in self.recent('odds', f'{league}:spreads', limit):
+                grouped = {}
+                for quote in snap.get('data', {}).get('quotes', []):
+                    grouped.setdefault(quote.get('eventId'), []).append(quote)
+                for event, quotes in grouped.items():
+                    by_event.setdefault(event, []).append({
+                        'snapshotId': snap['snapshotId'], 'ingestedAt': snap['ingestedAt'],
+                        'data': {'quotes': quotes},
+                    })
+            return by_event
+
+        if self._read_cache is None:
+            return self.recent('odds', f'{league}:spreads', limit)
+        if key not in self._read_cache:
+            self._read_cache[key] = index()
+        return deepcopy(self._read_cache[key].get(event_id, []))
+
+    def prefetch_latest(self, provider, targets):
+        """Prime a request's latest-snapshot cache in bounded, indexed batches.
+
+        Missing targets are cached too. No shared cache or write-path behavior
+        changes; a new read scope always sees a new database snapshot.
+        """
+        if self._read_cache is None:
+            return
+        pending = sorted({target for target in targets
+                          if ('latest', provider, target) not in self._read_cache})
+        for offset in range(0, len(pending), 200):
+            batch = pending[offset:offset + 200]
+            marks = ','.join('(?)' for _ in batch)
+            with self.connect() as db:
+                rows = db.execute(self._sql(
+                    'WITH wanted(target) AS (VALUES ' + marks + ') '
+                    'SELECT s.target,s.id,s.at,s.body FROM wanted JOIN snapshots s ON s.id=('
+                    'SELECT id FROM snapshots WHERE provider=? AND target=wanted.target '
+                    'ORDER BY id DESC LIMIT 1)'), (*batch, provider)).fetchall()
+            found = {r[0]: {'snapshotId': r[1], 'ingestedAt': r[2], 'data': json.loads(r[3])}
+                     for r in rows}
+            for target in batch:
+                self._read_cache[('latest', provider, target)] = found.get(target)
+
+    def _latest(self, provider, target=None):
         with self.connect() as db:
             row = (db.execute(self._sql('SELECT id,at,body FROM snapshots WHERE provider=? ORDER BY id DESC LIMIT 1'),
                               (provider,)).fetchone() if target is None else
@@ -264,13 +436,23 @@ def published_runtime():
     return bool(os.getenv('CURSOR_APP_ID', '').strip()) and not building
 
 
-def open_store(path=None):
+def open_store(path=None, *, initialize=True):
     """Open PostgreSQL when DATABASE_URL is set; otherwise use the SQLite path."""
     url = database_url()
+    options = {} if initialize else {"initialize": False}
+    if os.getenv('JUJU_RUNTIME_ROLE') in {'web', 'worker'}:
+        if not url or not is_postgres_url(url) or path is not None:
+            raise ValueError('Standalone production requires DATABASE_URL PostgreSQL; no local fallback.')
+        schema = os.getenv('JUJU_DB_SCHEMA', '').strip()
+        if not schema:
+            raise ValueError('Standalone production requires an explicit private JUJU_DB_SCHEMA.')
+        from .runtime_policy import validate_acquisition_policy
+        validate_acquisition_policy(os.getenv('JUJU_RUNTIME_ROLE'), schema)
+        return Store(url=url, private_schema=schema, **options)
     if url and is_postgres_url(url) and path is None:
-        return Store(url=url)
+        return Store(url=url, **options)
     if published_runtime() and path is None:
         # Keep the published process alive if the platform database URL is not
         # present yet. Prefer Postgres whenever DATABASE_URL is set.
-        return Store(os.getenv('RESEARCH_DB_PATH', '/tmp/juju-research.sqlite'))
-    return Store(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'))
+        return Store(os.getenv('RESEARCH_DB_PATH', '/tmp/juju-research.sqlite'), **options)
+    return Store(path or os.getenv('RESEARCH_DB_PATH', '.data/research.sqlite'), **options)

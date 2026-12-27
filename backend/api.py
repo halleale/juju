@@ -1,17 +1,22 @@
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import os
+import logging
+from time import perf_counter
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password, local_auth_mode
+from backend import email_auth
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -19,12 +24,13 @@ from backend.nba_injuries import for_game as nba_injuries_for_game
 from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
-from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
+_SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
 
 
 @asynccontextmanager
@@ -42,13 +48,26 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
-PUBLIC_PATHS = {('/health', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
-                ('/api/cron/cycle', 'GET')}
+PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/health/worker', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
+                ('/api/cron/cycle', 'GET'), ('/api/auth/email/request', 'POST'),
+                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST')}
 
 
 class LoginBody(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)
+
+
+class EmailBody(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class EmailCodeBody(EmailBody):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class EmailLinkBody(BaseModel):
+    accessToken: str = Field(min_length=10, max_length=8192)
 
 
 class AskBody(BaseModel):
@@ -113,7 +132,7 @@ def is_public_ui(path, method):
         return True
     if path.startswith('/assets/'):
         return True
-    return not path.startswith(API_PREFIXES) and path not in {'/health'}
+    return not path.startswith(API_PREFIXES) and path not in {'/health', '/ready'}
 
 
 @app.middleware('http')
@@ -131,8 +150,16 @@ async def protect_research(request: Request, call_next):
         return JSONResponse({'detail': 'Authentication required.'}, 401,
                             headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
     request.state.auth = {'mode': mode, 'subject': subject}
+    started = perf_counter()
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store'
+    if method == 'GET' and path.startswith(('/api/', '/v1/')):
+        elapsed_ms = (perf_counter() - started) * 1000
+        response.headers['Server-Timing'] = f'app;dur={elapsed_ms:.1f}'
+        if elapsed_ms >= 1000:
+            route = getattr(request.scope.get('route'), 'path', 'unknown')
+            _SAVED_VIEW_LOG.warning('Slow saved read: route=%s status=%s elapsed_ms=%.0f',
+                                    route, response.status_code, elapsed_ms)
     return response
 
 
@@ -159,6 +186,13 @@ def _ensure_owner(db):
     return username
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith('/api/auth/'):
+        return JSONResponse({'detail': 'Invalid sign-in request.'}, 422, headers={'Cache-Control':'no-store'})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(RuntimeError)
 async def runtime_error(_request: Request, exc: RuntimeError):
     if str(exc) == 'Research store is unavailable.':
@@ -172,25 +206,56 @@ def health():
     return {'status': 'ok', 'recommendationsEnabled': False}
 
 
+@app.get('/ready')
+def ready():
+    # Health is process liveness; readiness also verifies the configured durable
+    # store. Never contact providers or initialize sample data here.
+    from .store import open_store
+    try:
+        db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') else open_store()
+        db.check_ready()
+    except Exception:
+        return JSONResponse({'status': 'unavailable'}, 503, headers={'Cache-Control': 'no-store'})
+    return {'status': 'ready'}
+
+
+@app.get('/health/worker')
+def worker_probe():
+    # Separate from deployment readiness; a failed worker cannot roll back or
+    # restart a healthy web service. Public output deliberately omits receipts.
+    from .store import open_store
+    from .operational_status import worker_health
+    try:
+        db = open_store(initialize=False)
+        state = worker_health(db,utcnow())
+        if state['healthy']:
+            return JSONResponse({'status':'ok'},headers={'Cache-Control':'no-store'})
+    except Exception:
+        pass
+    return JSONResponse({'status':'unavailable'},503,headers={'Cache-Control':'no-store'})
+
+
 @app.get('/api/auth/status')
 def auth_status(request: Request):
     from .cursor_identity import published_app
     hosted = published_app()
-    identify(request)
+    mode, subject = identify(request)
     identity = getattr(request.state, 'cursor_identity', None) or {}
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
-    return {'loginEnabled': password_login and not hosted,
-            'loopbackDev': os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
+    return {'loginEnabled': password_login and not hosted and not email_auth.mode(),
+            'emailLoginEnabled': bool(email_auth.mode() and email_auth.configuration()),
+            'emailLoginRequired': email_auth.mode(),
+            'loopbackDev': not local_auth_mode() and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
             'gatewayEnabled': gateway_enabled(),
             'hostedSignIn': hosted,
-            'viewerName': identity.get('name') if identity.get('verified') else None,
+            'viewerName': subject if mode == 'user' else identity.get('name') if identity.get('verified') else None,
             'viewerSimulated': bool(identity.get('simulated'))}
 
 
 @app.post('/api/auth/login')
 def login(body: LoginBody):
     from .cursor_identity import published_app
-    if published_app():
+    if published_app() or email_auth.mode():
         return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
     db = store()
     username = _ensure_owner(db)
@@ -203,6 +268,59 @@ def login(body: LoginBody):
     secure_cookie = os.getenv('JUJU_COOKIE_SECURE') == '1' or published_app()
     response.set_cookie(COOKIE, token, httponly=True, samesite='lax', secure=secure_cookie)
     response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _email_auth_config():
+    return email_auth.configuration() if email_auth.mode() else None
+
+
+@app.post('/api/auth/email/request')
+def email_request(body: EmailBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    # Never send to anyone except the pre-provisioned owner. Return the same
+    # answer for non-owner addresses to avoid revealing which account exists.
+    if body.email.strip().lower() != config[2]:
+        return {'ok': True}
+    if not email_auth.send_code(body.email, config):
+        return JSONResponse({'detail': 'Could not send a code. Please wait and try again.'}, 429)
+    return {'ok': True}
+
+
+@app.post('/api/auth/email/verify')
+def email_verify(body: EmailCodeBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    if not email_auth.verify_code(body.email, body.code, config):
+        return JSONResponse({'detail': 'Invalid or expired sign-in code.'}, 401)
+    return _email_session(config)
+
+
+@app.post('/api/auth/email/link')
+def email_link(body: EmailLinkBody):
+    config = _email_auth_config()
+    if not config:
+        return JSONResponse({'detail': 'Email sign-in is unavailable.'}, 503)
+    if not email_auth.verify_link(body.accessToken, config):
+        return JSONResponse({'detail': 'Invalid or expired sign-in link.'}, 401)
+    return _email_session(config)
+
+
+def _email_session(config):
+    token = issue_token(config[3], hours=12, method='supabase_otp')
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex')})
+    response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
+    return response
+
+
+@app.post('/api/auth/logout')
+def logout():
+    response = JSONResponse({'ok': True})
+    response.delete_cookie(COOKIE, secure=email_auth.mode() or os.getenv('JUJU_COOKIE_SECURE') == '1',
+                           httponly=True, samesite='lax')
     return response
 
 
@@ -297,14 +415,28 @@ def game_analysis(event: str, league: Literal['nfl', 'nba', 'ncaab'] = 'nfl',
     return {'league': league, 'market':market, 'eventId':event, 'recommendationsEnabled':False, **result}
 
 
+def read_saved_view(callback):
+    # Hosted database is provisioned by startup; do not rerun DDL for a view.
+    from .sample_data import sample_data_enabled
+    from .store import open_store
+    if sample_data_enabled():
+        return callback(store())
+    try:
+        db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') == 'web' and os.getenv('DATABASE_URL') else store()
+        with db.read_scope():
+            return callback(db)
+    except Exception as exc:
+        raise RuntimeError('Research store is unavailable.') from exc
+
+
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
-    return research_slate(store(), league)
+def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
 
 
 @app.get('/api/games/{league}/{event_id}')
 def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
-    row = research_game(store(), league, event_id)
+    row = read_saved_view(lambda db: research_game(db, league, event_id))
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
     return row
@@ -398,22 +530,22 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 @app.get('/api/performance')
 def api_performance():
-    return performance_payload(store())
+    return read_saved_view(performance_payload)
 
 
 @app.get('/api/ops')
 def api_ops():
-    return ops_health(store())
+    return read_saved_view(ops_health)
 
 
 @app.get('/api/feed')
 def api_feed():
-    return feed_payload(store())
+    return read_saved_view(feed_payload)
 
 
 @app.get('/api/learning')
 def api_learning():
-    return learning_payload(store(), utcnow())
+    return read_saved_view(lambda db: learning_payload(db, utcnow()))
 
 
 @app.post('/api/learning/promote')
@@ -432,8 +564,7 @@ def api_rollback(body: RollbackBody):
 
 @app.get('/api/bankroll')
 def api_bankroll():
-    db = store()
-    return {'settings': load_settings(db), 'recommendationsEnabled': False}
+    return read_saved_view(lambda db: {'settings': load_settings(db), 'recommendationsEnabled': False})
 
 
 @app.post('/api/bankroll')
@@ -464,61 +595,32 @@ def _cron_authorized(request: Request):
 def api_cron_cycle(request: Request):
     if not _cron_authorized(request):
         return JSONResponse({'detail': 'Authentication required.'}, 401, headers={'Cache-Control': 'no-store'})
-    from .providers import Providers
-    from .worker import cycle
-    db = boot_store()
-    collect = bool(os.getenv('ODDS_API_KEY', '').strip())
-    receipt = cycle(Providers(db), collect=collect)
+    # Cron endpoint retained for compatibility, never starts collection.
+    receipt = {'status': 'held', 'reason': 'standalone_worker_owns_collection'}
     return {'ok': receipt.get('status') == 'ok', 'receipt': receipt, 'recommendationsEnabled': False}
 
 
 @app.post('/api/refresh')
 def api_refresh(request: Request, stage: str | None = None):
-    from .providers import ProviderError, Providers
-    from .store import BudgetExceeded
-    from .worker import cycle
     db = boot_store()
     stage = stage or request.query_params.get('stage') or 'all'
     if stage not in {'all', 'odds', 'research'}:
         return JSONResponse({'detail': 'Unknown refresh stage.'}, 400)
-    marker = f'refresh-{stage}'
-    last = db.latest('manual-refresh', marker)
-    now = utcnow()
-    if last and (now - timestamp(last['ingestedAt'])).total_seconds() < 60:
-        return JSONResponse({
-            'detail': 'Refresh is limited to once a minute.',
-            'oddsQuota': research_slate(db).get('oddsQuota'),
-        }, 429)
-    db.save('manual-refresh', marker, {'status': 'started', 'stage': stage}, now)
-    if stage != 'research' and not os.getenv('ODDS_API_KEY', '').strip():
-        slate = research_slate(db)
-        return {'ok': False, 'reason': 'odds_key_unset', 'stage': stage, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
-                'recommendationsEnabled': False}
-    receipt = {'status': 'ok'}
-    try:
-        if stage in {'all', 'odds'}:
-            receipt = cycle(Providers(db), collect=True, research=False, include_context=stage == 'all')
-        if stage in {'all', 'research'} and receipt.get('status') == 'ok':
-            research_receipt = cycle(Providers(db), collect=False, research=True, include_context=False)
-            receipt = research_receipt if stage == 'research' or research_receipt.get('status') != 'ok' else {**receipt, 'researchStatus': research_receipt.get('status')}
-    except (ProviderError, BudgetExceeded) as exc:
-        return JSONResponse({'detail': str(exc)}, 503)
     slate = research_slate(db)
-    if receipt.get('status') == 'busy':
-        return {'ok': False, 'reason': 'Research is already running. Refresh the saved view shortly.', 'stage': stage, 'slate': slate, 'recommendationsEnabled': False}
-    return {'ok': receipt.get('status') == 'ok', 'stage': stage, 'receipt': {'status': receipt.get('status'),
-            'finishedAt': receipt.get('finishedAt')}, 'slate': slate, 'oddsQuota': slate.get('oddsQuota'),
-            'webResearch': slate.get('webResearch'), 'recommendationsEnabled': False}
+    return {'ok': False, 'reason': 'standalone_worker_owns_collection', 'stage': stage,
+            'slate': slate, 'oddsQuota': slate.get('oddsQuota'), 'webResearch': slate.get('webResearch'),
+            'recommendationsEnabled': False}
 
 
 @app.get('/api/session')
 def api_session(request: Request):
+    from .cursor_identity import published_app
     auth = getattr(request.state, 'auth', {}) or {}
     identity = getattr(request.state, 'cursor_identity', {}) or {}
     return {
         'mode': auth.get('mode'),
         'name': identity.get('name') or auth.get('subject'),
-        'hostedSignIn': bool(os.getenv('CURSOR_APP_ID', '').strip()),
+        'hostedSignIn': published_app(),
         'simulated': bool(identity.get('simulated')),
         'recommendationsEnabled': False,
     }
@@ -601,6 +703,7 @@ def spa_asset(asset_path: str):
 
 @app.api_route('/{full_path:path}', methods=['GET', 'HEAD'])
 def spa(full_path: str):
-    if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'docs', 'redoc', 'openapi.json'}:
+    if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'ready', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
     return html_index()
+

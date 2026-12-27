@@ -1,0 +1,109 @@
+"""CI service PostgreSQL only; no external network or real provider credentials."""
+from datetime import datetime, timedelta, timezone
+from unittest import TestCase, skipUnless
+from unittest.mock import patch, MagicMock
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+import os
+import uuid
+
+from backend.collection_control import worker_cycle, controlled_odds, period_contains
+from backend.providers import Providers
+from backend.store import Store, BudgetExceeded
+
+NOW = datetime(2026, 12, 25, 18, tzinfo=timezone.utc)
+PERIOD = '2026-12-13T00:00:00Z/2027-01-13T00:00:00Z'
+ENV = {'JUJU_RUNTIME_ROLE':'worker','JUJU_LIVE_COLLECTION':'1','ODDS_API_KEY':'fixture-only'}
+
+
+def response(used, debit):
+    cm = MagicMock()
+    cm.__enter__.return_value.read.return_value = b'[]'
+    cm.__enter__.return_value.headers = {
+        'x-requests-used':str(used),'x-requests-remaining':str(20000-used),
+        'x-requests-last':str(debit)}
+    return cm
+
+
+class PeriodTests(TestCase):
+    def test_provider_cycle_not_calendar_month(self):
+        self.assertTrue(period_contains(PERIOD,NOW))
+        self.assertTrue(period_contains(PERIOD,datetime(2027,1,2,tzinfo=timezone.utc)))
+        self.assertFalse(period_contains(PERIOD,datetime(2027,1,13,tzinfo=timezone.utc)))
+        self.assertFalse(period_contains('2026-12',NOW))
+
+
+@skipUnless(os.getenv('JUJU_TEST_DATABASE_URL'), 'Dedicated PostgreSQL CI URL not configured')
+class CollectionPostgresTests(TestCase):
+    def setUp(self):
+        import psycopg
+        from psycopg import sql
+        url=os.environ['JUJU_TEST_DATABASE_URL']
+        self.schema='juju_test_'+uuid.uuid4().hex
+        with psycopg.connect(url,autocommit=True) as conn:
+            conn.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(self.schema)))
+        def cleanup():
+            with psycopg.connect(url,autocommit=True) as conn:
+                conn.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(self.schema)))
+        self.addCleanup(cleanup)
+        parts=urlsplit(url)
+        query=parse_qsl(parts.query)+[('options','-csearch_path='+self.schema)]
+        self.url=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(query),parts.fragment))
+        self.db=Store(url=self.url)
+        with self.db.connect() as db:
+            db.execute("INSERT INTO provider_control(provider,state,expected_used,quota_limit,period) VALUES(%s,%s,%s,%s,%s)",
+                       ('odds','enabled',100,20000,PERIOD))
+
+    def test_exclusive_owner_and_persisted_claim(self):
+        second=Store(url=self.url)
+        with patch.dict(os.environ,ENV,clear=True), patch('backend.providers.urllib.request.urlopen',side_effect=[response(100,0),response(101,1)]) as net:
+            client=Providers(self.db,clock=lambda:NOW)
+            with worker_cycle(self.db):
+                with self.assertRaises(BudgetExceeded):
+                    with worker_cycle(second):
+                        self.fail('second worker acquired exclusive lock')
+                controlled_odds(client,'https://api.the-odds-api.com/v4/sports/fixture/odds','nba:spreads',1)
+                with self.assertRaises(BudgetExceeded):
+                    controlled_odds(client,'https://api.the-odds-api.com/v4/sports/fixture/odds','nba:spreads',1)
+            self.assertEqual(net.call_count,2)
+        with self.db.connect() as db:
+            self.assertEqual(db.execute("SELECT expected_used FROM provider_control WHERE provider='odds'").fetchone()[0],101)
+            self.assertEqual(db.execute("SELECT state,actual FROM provider_claims").fetchone(),('complete',1))
+
+    def test_drift_before_paid_call_blocks_after_restart(self):
+        with patch.dict(os.environ,ENV,clear=True), patch('backend.providers.urllib.request.urlopen',return_value=response(101,0)) as net:
+            client=Providers(self.db,clock=lambda:NOW)
+            with worker_cycle(self.db), self.assertRaises(BudgetExceeded):
+                controlled_odds(client,'https://api.the-odds-api.com/v4/sports/fixture/odds','nba:spreads',1)
+            self.assertEqual(net.call_count,1)
+            restarted=Store(url=self.url)
+            with worker_cycle(restarted), self.assertRaises(BudgetExceeded):
+                controlled_odds(Providers(restarted,clock=lambda:NOW),
+                                'https://api.the-odds-api.com/v4/sports/fixture/odds','nfl:spreads',1)
+            self.assertEqual(net.call_count,1)
+        with self.db.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM provider_claims").fetchone()[0],'pending')
+
+
+    def test_ai_budget_durable_claim_on_postgres(self):
+        from backend.ai_budget import execute, ResearchHeld, MODEL, PRICING_URL, TOOLS_PRICING_URL
+        from backend.tests.test_ai_budget import receipt
+        now=datetime.now(timezone.utc)
+        deadline=now+timedelta(hours=12)
+        game={'league':'nba','eventId':'ci-fixture','kickoff':(now+timedelta(minutes=60)).isoformat()}
+        with self.db.connect() as db:
+            db.execute('INSERT INTO ai_budget_control VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                       (1,'enabled',1_000_000,3_000_000,4_000_000,now.isoformat(),deadline.isoformat(),
+                        'a'*64,'b'*64,MODEL,PRICING_URL,TOOLS_PRICING_URL))
+        env={**ENV,'JUJU_LIVE_AI_RESEARCH':'1','JUJU_AI_OPENING_FLOOR_MICROS':'1000000',
+             'JUJU_AI_AUTHORIZED_UNTIL':deadline.isoformat()}
+        with patch.dict(os.environ,env,clear=True), patch('backend.ai_budget._post',return_value=receipt()) as net:
+            with worker_cycle(self.db):
+                self.assertEqual(execute(self.db,game,'fixture prompt',now,'fake-only')[1],'complete')
+            restarted=Store(url=self.url)
+            with worker_cycle(restarted), self.assertRaises(ResearchHeld):
+                execute(restarted,game,'fixture prompt',now,'fake-only')
+            self.assertEqual(net.call_count,1)
+        with self.db.connect() as db:
+            row=db.execute('SELECT state,receipt_sha FROM ai_research_claims').fetchone()
+            self.assertEqual(row[0],'complete')
+            self.assertEqual(len(row[1]),64)

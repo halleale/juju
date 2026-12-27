@@ -14,9 +14,9 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const path = event.notification.data?.path;
   const target = new URL(typeof path === 'string' && /^\/games\/(nfl|nba|ncaab)\/[A-Za-z0-9_-]+$/.test(path) ? path : '/feed', self.location.origin);
-  event.waitUntil(clients.matchAll({type: 'window', includeUncontrolled: true}).then(async (windows) => {
+  event.waitUntil(self.clients.matchAll({type: 'window', includeUncontrolled: true}).then(async (windows) => {
     const existing = windows.find(w => new URL(w.url).origin === target.origin);
     if (existing) { await existing.navigate(target.href); return existing.focus(); }
-    return clients.openWindow(target.href);
+    return self.clients.openWindow(target.href);
   }));
 });
