@@ -76,6 +76,24 @@ class CoverageModelTests(TestCase):
         self.assertEqual(result['validationRegistrations'], 1)
         self.assertEqual(self.db.usage('odds', self.now)['dailyReservedCredits'], 0)
 
+    def test_live_budget_block_persists_validation_and_dedup_incident(self):
+        from backend.worker import _cycle
+        from backend.store import BudgetExceeded
+        self.listing([self.fixture])
+        diagnostic = {'claimId':'test-claim','status':'mismatch','observedDebit':0}
+        with patch.dict('os.environ', {'JUJU_PUBLIC_SCHEDULE':'0','JUJU_ALERT_WEBHOOK':''}), \
+                patch('backend.worker.run',side_effect=BudgetExceeded('usage differs')), \
+                patch('backend.collection_control.diagnose_held_quota',return_value=diagnostic):
+            result = _cycle(Providers(self.db,clock=lambda:self.now), True, False,
+                            False, False, 1800, 'cron')
+        self.assertEqual(result['status'],'budget_blocked')
+        self.assertEqual(result['validationStatus'],'ok')
+        self.assertEqual(result['validationRegistrations'],1)
+        self.assertEqual(result['alerts'][0]['kind'],'odds_quota_mismatch')
+        self.assertEqual(len(result['alerts'][0]['incidentId']),64)
+        self.assertEqual(self.db.latest('scheduler-receipt','worker')['data'],result)
+        self.assertEqual(self.db.usage('odds',self.now)['dailyReservedCredits'],0)
+
     def test_asof_history_joins_multiple_receipts_and_excludes_conflicts(self):
         def final(i, **changes):
             start = self.now-timedelta(days=i+1)
@@ -112,6 +130,12 @@ class CoverageModelTests(TestCase):
         self.assertEqual(claim_batch(self.db,[alert,scheduled,change],self.now),[alert,change])
         self.assertEqual(claim_batch(self.db,[alert,change],self.now+timedelta(minutes=5)),[])
         self.assertEqual(claim_batch(self.db,[alert,change],self.now+timedelta(hours=2)),[alert])
+
+    def test_quota_mismatch_alert_only_once_per_incident(self):
+        alert = {'kind':'odds_quota_mismatch','incidentId':'a','detail':'Held'}
+        other = {**alert,'incidentId':'b'}
+        self.assertEqual(claim_batch(self.db,[alert],self.now),[alert])
+        self.assertEqual(claim_batch(self.db,[alert,other],self.now+timedelta(hours=4)),[other])
 
     def test_nfl_dated_artifact_requires_frozen_training_and_source_capture(self):
         row = dict(self.fixture, league='nfl', decisionKey='d1', savedAt=self.now.isoformat())

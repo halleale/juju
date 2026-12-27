@@ -32,8 +32,9 @@ def worker_health(db, now):
         state = 'cadence_unverified'
     elif data.get('status')=='ok':
         state = 'running'
-    elif (data.get('status')=='held' and data.get('mode')=='provider_held'
-          and data.get('validationStatus')=='ok'):
+    elif (data.get('validationStatus')=='ok' and (
+          (data.get('status')=='held' and data.get('mode')=='provider_held')
+          or (data.get('status')=='budget_blocked' and data.get('mode')=='live'))):
         state = 'running_collection_held'
     else:
         state = 'failed'

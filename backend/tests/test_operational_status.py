@@ -33,6 +33,17 @@ class OperationsTests(TestCase):
         self.receipt(self.now,mode='saved_replay')
         self.assertTrue(worker_health(self.db,self.now)['collectionHeld'])
 
+    def test_budget_blocked_cron_reports_healthy_worker_not_live_collection(self):
+        self.receipt(self.now, mode='live', status='budget_blocked',
+                     executionMode='cron', intervalHintSeconds=1800, validationStatus='ok')
+        health=worker_health(self.db,self.now)
+        self.assertEqual(health['state'],'running_collection_held')
+        self.assertTrue(health['healthy'])
+        self.assertTrue(health['collectionHeld'])
+        self.receipt(self.now, mode='live', status='budget_blocked',
+                     executionMode='cron', intervalHintSeconds=1800, validationStatus='failed')
+        self.assertFalse(worker_health(self.db,self.now)['healthy'])
+
     def test_one_shot_or_unknown_cadence_is_not_a_healthy_worker(self):
         for interval, state in ((0,'one_shot'), (None,'cadence_unverified'), (10,'cadence_unverified'),
                                 ('300','cadence_unverified'), (True,'cadence_unverified')):

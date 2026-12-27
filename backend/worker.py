@@ -1,6 +1,7 @@
 """Hosted research worker: bounded cycles, receipts, and missed-window logs."""
 import argparse
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -105,6 +106,13 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
             diagnostic = diagnose_held_quota(client)
             if diagnostic:
                 receipt['oddsQuotaDiagnostic'] = diagnostic
+                claim = diagnostic.get('claimId')
+                if diagnostic.get('status') in ('mismatch', 'unexpected_debit') and claim:
+                    receipt['alerts'].append({
+                        'kind': 'odds_quota_mismatch',
+                        'incidentId': sha256(claim.encode()).hexdigest(),
+                        'detail': 'Odds provider usage does not match the ledger. Live collection remains held pending reconciliation.',
+                    })
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
@@ -283,8 +291,12 @@ def main(argv=None):
             print(json.dumps({"status":"failed","category":type(exc).__name__}),flush=True)
             if interval <= 0:
                 raise SystemExit(1)
-        if execution == 'cron' and receipt.get('status') not in ('ok','held'):
-            # A one-shot cron run must tell the scheduler when it failed.
+        if execution == 'cron' and not (
+                receipt.get('status') in ('ok', 'held', 'budget_blocked')
+                and receipt.get('validationStatus') == 'ok'):
+            # Completed, persisted holds are operationally healthy but do not
+            # mark odds fresh or lift acquisition controls. Genuine failures,
+            # skipped/unpersisted holds and unsuccessful grading still fail.
             raise SystemExit(1)
         if interval <= 0:
             break
