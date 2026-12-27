@@ -24,6 +24,7 @@ from backend.nba_injuries import for_game as nba_injuries_for_game
 from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
+from backend.team_history import team_history
 from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
@@ -475,7 +476,12 @@ def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = 
 
 @app.get('/api/games/{league}/{event_id}')
 def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Request):
-    row = read_saved_view(lambda db: research_game(db, league, event_id))
+    def detail(db):
+        row = research_game(db, league, event_id)
+        if row:
+            row = {**row, 'teamHistory': team_history(db, row, utcnow())}
+        return row
+    row = read_saved_view(detail)
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
     return _research_reader_view(request, row)

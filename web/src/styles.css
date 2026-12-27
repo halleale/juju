@@ -643,3 +643,22 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .metric-track { position:relative; height:6px; border-radius:4px; background:var(--bg); overflow:hidden; }
 .metric-track::after { content:""; position:absolute; left:50%; height:100%; width:1px; background:var(--dim); }
 .metric-fill { position:absolute; height:100%; background:var(--accent); border-radius:3px; }
+
+.history-period,.history-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; }
+.history-period .chip { min-height:44px; font-size:12px; }
+.history-legend span { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--body); }
+.history-legend i { display:inline-block; width:12px; height:6px; border-radius:3px; }
+.history-grid { display:grid; gap:14px; }
+.history-team { min-width:0; }
+.history-team h4 { margin:8px 0; }
+.history-games { display:grid; gap:8px; padding:0; list-style:none; margin:0; }
+.history-games li { background:var(--bg-elev); border:1px solid var(--line); border-radius:10px; padding:9px; min-width:0; }
+.history-opponent { display:flex; align-items:start; justify-content:space-between; gap:8px; font-size:13px; font-weight:600; overflow-wrap:anywhere; }
+.history-opponent small { color:var(--dim); white-space:nowrap; }
+.history-bar-row { display:grid; grid-template-columns:50px minmax(0,1fr) 30px; align-items:center; gap:6px; font-size:11px; color:var(--body); }
+.history-bar-row strong { text-align:right; color:var(--ink); font-variant-numeric:tabular-nums; }
+.history-track { height:7px; background:var(--bg); border-radius:4px; overflow:hidden; }
+.history-track i { display:block; height:100%; border-radius:4px; }
+.history-scored { background:#a3f6ca; }
+.history-allowed { background:#83add3; }
+@media(min-width:650px){.history-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}

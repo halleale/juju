@@ -77,7 +77,15 @@ export type Sizing = {
   correlatedWarning?: string | null;
 };
 
+export type TeamResult = {eventId:string;kickoff:string;opponent:string;points:number;allowed:number};
+export type TeamHistory = {
+  state:'available'|'unavailable';season?:number;source?:string;sourceUrl?:string;
+  observedAt?:string|null;coverageComplete:false;
+  teams?: Record<'away'|'home',{name:string;totalSaved:number;games:TeamResult[]}>;
+};
+
 export type Game = {
+  teamHistory?: TeamHistory;
   decisionKey: string;
   sample?: boolean;
   eventId: string;
