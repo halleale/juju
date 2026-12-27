@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password, local_auth_mode
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, is_operator, issue_token, verify_password, local_auth_mode
 from backend import email_auth
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
@@ -31,6 +31,10 @@ from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
+# These routes expose operational data or mutate shared state. Until settings
+# are account-scoped, even reading them is restricted to the operator.
+OPERATOR_PATHS = frozenset({'/api/ops', '/api/learning/promote',
+                            '/api/learning/rollback', '/api/bankroll'})
 
 
 @asynccontextmanager
@@ -149,6 +153,9 @@ async def protect_research(request: Request, call_next):
                                 headers={'Cache-Control': 'no-store'})
         return JSONResponse({'detail': 'Authentication required.'}, 401,
                             headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
+    if path.rstrip('/') in OPERATOR_PATHS and not is_operator(mode, subject):
+        return JSONResponse({'detail': 'Operator access required.'}, 403,
+                            headers={'Cache-Control': 'no-store'})
     request.state.auth = {'mode': mode, 'subject': subject}
     started = perf_counter()
     response = await call_next(request)
@@ -311,7 +318,7 @@ def email_link(body: EmailLinkBody):
 
 def _email_session(config):
     token = issue_token(config[3], hours=12, method='supabase_otp')
-    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex')})
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'})
     response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
     return response
 
@@ -429,17 +436,49 @@ def read_saved_view(callback):
         raise RuntimeError('Research store is unavailable.') from exc
 
 
+def _research_reader_view(request, payload):
+    """Remove owner-specific settings and control-plane data from research DTOs.
+
+    Owner access is unchanged. This is a transitional restriction, not a
+    substitute for a dedicated public response contract before public release.
+    """
+    auth = getattr(request.state, 'auth', {}) or {}
+    if is_operator(auth.get('mode'), auth.get('subject')):
+        return payload
+
+    def clean(value):
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
+                   'oddsConfigured', 'budgetHealth', 'providerClaims'}
+        result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
+        if 'ops' in value and isinstance(value['ops'], dict):
+            # Keep the public availability indication without operational
+            # receipts, budget data, or provider error details.
+            result['ops'] = {
+                'healthy': value['ops'].get('healthy') is True,
+                'alerts': [] if value['ops'].get('healthy') is True else
+                          [{'kind': 'coverage', 'detail': 'Research coverage gaps remain.'}],
+                'worker': {'status': 'not disclosed'},
+            }
+        return result
+    return clean(payload)
+
+
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
-    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    payload = read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+    return _research_reader_view(request, payload)
 
 
 @app.get('/api/games/{league}/{event_id}')
-def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
+def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Request):
     row = read_saved_view(lambda db: research_game(db, league, event_id))
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
-    return row
+    return _research_reader_view(request, row)
 
 
 def _personal_owner(request):
@@ -529,8 +568,8 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 
 @app.get('/api/performance')
-def api_performance():
-    return read_saved_view(performance_payload)
+def api_performance(request: Request):
+    return _research_reader_view(request, read_saved_view(performance_payload))
 
 
 @app.get('/api/ops')
@@ -539,13 +578,13 @@ def api_ops():
 
 
 @app.get('/api/feed')
-def api_feed():
-    return read_saved_view(feed_payload)
+def api_feed(request: Request):
+    return _research_reader_view(request, read_saved_view(feed_payload))
 
 
 @app.get('/api/learning')
-def api_learning():
-    return read_saved_view(lambda db: learning_payload(db, utcnow()))
+def api_learning(request: Request):
+    return _research_reader_view(request, read_saved_view(lambda db: learning_payload(db, utcnow())))
 
 
 @app.post('/api/learning/promote')
