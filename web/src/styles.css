@@ -634,3 +634,12 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .comparison-row small { display:block; font-size:11px; margin-top:4px; color:var(--dim); }
 .saved-book-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,.8fr); align-items:center; gap:6px; padding:12px 8px; border-bottom:1px solid var(--line); font-size:13px; overflow-wrap:anywhere; }
 .saved-book-row:first-child { background:var(--bg-elev); font-weight:650; }
+
+.discover-page .page-copy { margin:0 0 12px; }
+.discover-page .discover-heading { align-items:center; margin:14px 0 8px; }
+.discover-heading h3 { margin:0; }
+.discover-page .slate-caption + .meta { margin:8px 0 4px; }
+.comparison-value { min-width:0; display:grid; gap:5px; }
+.metric-track { position:relative; height:6px; border-radius:4px; background:var(--bg); overflow:hidden; }
+.metric-track::after { content:""; position:absolute; left:50%; height:100%; width:1px; background:var(--dim); }
+.metric-fill { position:absolute; height:100%; background:var(--accent); border-radius:3px; }

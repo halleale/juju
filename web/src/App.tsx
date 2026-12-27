@@ -339,7 +339,7 @@ function DiscoverPage() {
   const slateLink=league==='all'?'/':'/?league='+league;
   return <section className="discover-page">
     <div className="page-heading"><h2 className="page-title">Discover</h2><button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':<><Icon name="refresh"/> Refresh</>}</button></div>
-    <p className="page-copy">Explore today's saved matchup research. Followed games and sourced context appear first, not predicted winners.</p>
+    <p className="page-copy">Today's saved research · followed games first.</p>
     <div className="sport-tabs" aria-label="Filter discovery by sport">{LEAGUES.map(item=><button key={item} className={'chip '+(league===item?'active':'')} aria-pressed={league===item} onClick={()=>setParams(item==='all'?{}:{league:item},{replace:true})}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
     {error&&<div className="notice warn" role="alert">{data?'Showing previously loaded research. ':''}{error} <button className="chip" onClick={reload}>Retry</button></div>}
     {!data&&!error&&<Skeleton/>}
@@ -347,27 +347,31 @@ function DiscoverPage() {
       {data.demoFixtures&&<div className="notice warn">Sample games are excluded from discovery.</div>}
       <section className="slate-overview discover-overview" aria-label="Today's research coverage"><div><strong>{todayGames.length}</strong><span>Upcoming today</span></div><div><strong>{withContext}</strong><span>With context</span></div><div><strong>{pendingCount}</strong><span>Scheduled only</span></div></section>
       <div className="slate-caption"><span>Saved data · Loaded {relativeAge(data.generatedAt)}</span><Link to={slateLink}>All games →</Link></div>
-      <p className="meta">Schedule completeness is unconfirmed unless independently verified. Saved quotes may have changed.</p>
+      <p className="meta">Coverage unconfirmed · Saved quotes may have changed.</p>
       {groups.some(g=>g.marketSnapshotStatus==='stale'||g.coverage.marketSnapshotStatus==='stale')&&<p className="notice warn">Some saved market data is stale.</p>}
-      <div className="page-heading"><h3>Matchups to explore</h3><span className="meta">{research.length} shown</span></div>
+      <div className="page-heading discover-heading"><h3>Matchups to explore</h3><span className="meta">{research.length} shown</span></div>
       {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result"><p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p><GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
       <section className="panel discover-more"><h3>More research</h3><p>Explore upcoming games, followed matchups and saved updates.</p><div className="discover-links"><Link className="chip" to={league==='all'?'/?when=upcoming':`/?when=upcoming&league=${league}`}>Upcoming games</Link><Link className="chip" to="/watchlist">Watchlist</Link><Link className="chip" to="/feed">Research updates</Link></div></section>
     </>}
   </section>;
 }
 
+function MetricValue({value,scale,decimals,suffix}: {value:number;scale:number;decimals:number;suffix?:string}) {
+  const width=scale>0?Math.min(50,Math.abs(value)/scale*50):0;
+  return <div role="cell" className="comparison-value"><strong>{value.toFixed(decimals)}{suffix}</strong><span className="metric-track" aria-hidden="true"><span className="metric-fill" style={{left:`${value<0?50-width:50}%`,width:`${width}%`}}/></span></div>;
+}
 function MatchupComparison({game}: {game:Game}) {
   const rows=matchupComparisons(game);
   return <section className="panel matchup-comparison">
     <h3>Team comparison</h3>
     {!rows.length?<p className="empty">No comparable sourced team metrics are saved for this matchup. Missing statistics are not treated as average performance.</p>:<>
-      <p className="meta">Saved source metrics · descriptive context, not predicted outcomes.</p>
+      <p className="meta">Saved source metrics · shared zero baseline per row. Not predicted outcomes.</p>
       <div className="comparison-table" role="table" aria-label="Saved team statistics">
         <div className="comparison-row comparison-head" role="row"><span role="columnheader">{game.away}</span><span role="columnheader">Metric</span><span role="columnheader">{game.home}</span></div>
         {rows.map(r=><div key={r.label} className="comparison-row" role="row">
-          <strong role="cell">{r.away.toFixed(r.decimals)}{r.suffix}</strong>
+          <MetricValue value={r.away} scale={Math.max(Math.abs(r.away),Math.abs(r.home))} decimals={r.decimals} suffix={r.suffix}/>
           <span role="cell">{r.label}<small title={formatKickoff(r.observedAt)}>{relativeAge(r.observedAt)} · <a href={r.sourceUrl} target="_blank" rel="noreferrer">Source</a></small></span>
-          <strong role="cell">{r.home.toFixed(r.decimals)}{r.suffix}</strong>
+          <MetricValue value={r.home} scale={Math.max(Math.abs(r.away),Math.abs(r.home))} decimals={r.decimals} suffix={r.suffix}/>
         </div>)}
       </div>
     </>}

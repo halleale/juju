@@ -199,9 +199,10 @@ def no_overflow(page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Horizontal overflow"
 
 
-def snapshot(page, name):
+def snapshot(page, name, reset_scroll=True):
     # Use fixed fixture time, viewport, timezone, font loading and a pinned CI browser.
-    page.evaluate("window.scrollTo(0,0)")
+    if reset_scroll:
+        page.evaluate("window.scrollTo(0,0)")
     page.evaluate("document.fonts.ready")
     page.mouse.move(1, 1)
     actual = OUT / f"{name}.png"
@@ -231,6 +232,7 @@ def visual(browser):
     for width, height in [(390, 844), (1280, 900)]:
         ctx, page, f = make_page(browser, width=width, height=height)
         try:
+            f.data["leagues"]["nfl"]["games"][0]["matchupDepth"] = {"factors": [{"id":"nfl_matchup_efficiency","status":"verified","detail":"Synthetic source metrics","sourceUrl":"https://example.invalid/stats","observedAt":AT,"values":{"away":{"passOff":0.1,"passAllowed":-0.1,"games":8},"home":{"passOff":-0.2,"passAllowed":0.2,"games":9}}}]}
             page.goto(ORIGIN)
             expect(page.get_by_role("region", name="Research overview")).to_be_visible()
             expect(page.locator(".game-card")).to_have_count(6)
@@ -239,6 +241,8 @@ def visual(browser):
             page.locator(".game-card-link").first.click()
             expect(page.get_by_role("heading", name="Saved market observation for nfl-0.")).to_be_visible()
             snapshot(page, f"matchup-{width}")
+            page.locator(".matchup-comparison").scroll_into_view_if_needed()
+            snapshot(page, f"comparison-{width}", reset_scroll=False)
             no_overflow(page)
             page.goto(ORIGIN + "/discover")
             expect(page.locator(".discover-result")).to_have_count(3)
