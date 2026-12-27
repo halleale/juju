@@ -378,6 +378,43 @@ function MatchupComparison({game}: {game:Game}) {
   </section>;
 }
 
+
+function TeamHistoryPanel({game}: {game:Game}) {
+  const [period,setPeriod]=useState<'5'|'10'|'season'>('5');
+  const history=game.teamHistory;
+  if(game.sample)return null;
+  const groups=history?.teams;
+  const getRows=(side:'away'|'home')=>(groups?.[side]?.games || []).filter(r=>Number.isFinite(r.points)&&Number.isFinite(r.allowed)&&r.points>=0&&r.allowed>=0);
+  const filtered=(side:'away'|'home')=>getRows(side).slice(0,period==='season'?undefined:Number(period));
+  const away=filtered('away'),home=filtered('home');
+  const max=Math.max(1,...[...away,...home].flatMap(r=>[r.points,r.allowed]));
+  const formatAverage=(rows:typeof away,key:'points'|'allowed')=>rows.length?(rows.reduce((total,r)=>total+r[key],0)/rows.length).toFixed(1):'—';
+  return <section className="panel history-panel" aria-label="Recent team results">
+    <h3>Recent team results</h3>
+    {history?.state!=='available'||!groups?<p className="empty">No verified saved results are available for these teams. Historical coverage is still being built.</p>:<>
+      <p className="meta">{game.league==='nfl'?history.season:`${history.season}–${(history.season||0)+1}`} season · {history.source} · {history.observedAt?relativeAge(history.observedAt):'Observation time unavailable'}. Saved results only; schedule completeness is unconfirmed.</p>
+      <div className="history-period" aria-label="History timeframe">{(['5','10','season'] as const).map(p=><button key={p} type="button" className={'chip '+(p===period?'active':'')} aria-pressed={period===p} onClick={()=>setPeriod(p)}>{p==='season'?'Season saved':'Last '+p+' saved'}</button>)}</div>
+      <div className="comparison-table history-summary" role="table" aria-label="Saved scoring averages">
+        <div className="comparison-row comparison-head" role="row"><span role="columnheader">{game.away}</span><span role="columnheader">Metric</span><span role="columnheader">{game.home}</span></div>
+        <div className="comparison-row" role="row"><strong role="cell">{away.length}</strong><span role="cell">Games shown</span><strong role="cell">{home.length}</strong></div>
+        <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'points')}</strong><span role="cell">Points scored / game</span><strong role="cell">{formatAverage(home,'points')}</strong></div>
+        <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'allowed')}</strong><span role="cell">Points allowed / game</span><strong role="cell">{formatAverage(home,'allowed')}</strong></div>
+      </div>
+      <p className="meta">Descriptive score history, not cover probability. {period==='season'?'Chart shows the latest 10 saved games; averages use all returned season results.':''}</p>
+      <div className="history-legend"><span><i className="history-scored"/> Scored</span><span><i className="history-allowed"/> Allowed</span></div>
+      <div className="history-grid">{(['away','home'] as const).map(side=>{
+        const rows=side==='away'?away:home;
+        return <section key={side} className="history-team"><h4>{game[side]}</h4>{!rows.length?<p className="empty">No matching saved results.</p>:<ul className="history-games">{rows.slice(0,10).map(r=><li key={r.eventId}>
+          <div className="history-opponent"><span>{r.opponent}</span><small>{new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'}).format(new Date(r.kickoff))}</small></div>
+          <div className="history-bar-row"><span>Scored</span><div className="history-track" aria-hidden="true"><i className="history-scored" style={{width:`${r.points/max*100}%`}}/></div><strong>{r.points}</strong></div>
+          <div className="history-bar-row"><span>Allowed</span><div className="history-track" aria-hidden="true"><i className="history-allowed" style={{width:`${r.allowed/max*100}%`}}/></div><strong>{r.allowed}</strong></div>
+        </li>)}</ul>}</section>;
+      })}</div>
+      {history.sourceUrl?.startsWith('https://')&&<Sources urls={[history.sourceUrl]}/>}
+    </>}
+  </section>;
+}
+
 function SavedBookComparison({market, team}: {market:MarketAnalysis; team:string}) {
   const rows=Object.entries(market.books||{}).filter(([,info])=>typeof info.latestSaved?.line==='number'&&Number.isFinite(info.latestSaved.line)&&typeof info.latestSaved.odds==='number'&&Number.isFinite(info.latestSaved.odds)&&Math.abs(info.latestSaved.odds)>=100&&Number.isFinite(Date.parse(info.latestSaved.observedAt||'')));
   return <section className="panel"><h3>Saved sportsbook comparison</h3><p className="meta">{team} spread · observations may differ in time. Different lines are not directly comparable prices.</p>
@@ -461,6 +498,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
     </section>
+    <TeamHistoryPanel game={game}/>
   </article>;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
@@ -490,6 +528,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
         <section className="panel"><h3>What could change</h3><p>{game.reasoning?.countercase || game.thesis?.bear || 'No verified countercase is stored yet.'}</p><p className="muted">{game.nextCheck?.detail || 'No further check is stored.'}</p>{game.latestReeval?.trigger && <p className="meta">Rechecked: {game.latestReeval.trigger.replaceAll('_', ' ')}{game.latestReeval.at ? ` · ${formatKickoff(game.latestReeval.at)}` : ''}</p>}</section>
         <section className="panel"><h3>Research activity</h3><ol className="activity-list"><li><strong>Brief saved</strong><small>{formatKickoff(game.savedAt)} · {coverageLabel(game)}</small></li>{game.latestReeval?.at && <li><strong>Research rechecked</strong><small>{formatKickoff(game.latestReeval.at)} · {game.latestReeval.trigger?.replaceAll('_',' ') || 'Saved recheck'}</small></li>}{game.nextCheck?.detail && <li><strong>{game.nextCheck.status === 'resolved' ? 'Follow-up resolved' : 'Research follow-up'}</strong><small>{game.nextCheck.detail}</small></li>}</ol></section>
         <section className="panel"><h3>Player availability</h3>{availability.length ? <ul className="evidence-list">{availability.map((item,i) => <li key={i}>{String(item.detail || item.kind)}<Sources urls={typeof item.sourceUrl === 'string' ? [item.sourceUrl] : []}/></li>)}</ul> : <p className="empty">No verified player availability in the saved briefing. Missing reports do not mean healthy.</p>}{!!game.latestReeval?.availability?.length && <><h4>At last recheck</h4><p className="meta">Saved update, not a current status guarantee.</p><ul className="evidence-list">{game.latestReeval.availability.map((item,i) => <li key={i}>{item.detail}<Sources urls={item.sourceUrl ? [item.sourceUrl] : []}/></li>)}</ul></>}</section>
+        <TeamHistoryPanel game={game}/>
         <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
       </div>}
       {tab === 'market' && <div className="stack">

@@ -495,6 +495,30 @@ def discovery_and_comparison(browser):
         ctx.close()
 
 
+
+def history_charts(browser):
+    ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
+    try:
+        game=f.data["leagues"]["nfl"]["games"][0]
+        def team(side):
+            return {"name":game[side],"totalSaved":12,"games":[{"eventId":f"{side}-{i}","kickoff":(NOW-timedelta(days=i+1)).isoformat(),"opponent":f"Opponent {i}","points":20+i,"allowed":15+i} for i in range(12)]}
+        game["teamHistory"]={"state":"available","season":2026,"source":"Fixture historical source","sourceUrl":"https://example.invalid/history","observedAt":AT,"coverageComplete":False,"teams":{"home":team("home"),"away":team("away")}}
+        page.goto(ORIGIN+"/games/nfl/nfl-0")
+        panel=page.get_by_role("region",name="Recent team results")
+        expect(panel).to_be_visible()
+        expect(panel.locator(".history-games li")).to_have_count(10)
+        expect(panel.get_by_role("cell",name="22.0")).to_have_count(2)
+        panel.get_by_role("button",name="Last 10 saved").click()
+        expect(panel.locator(".history-games li")).to_have_count(20)
+        expect(panel.get_by_role("cell",name="24.5")).to_have_count(2)
+        panel.get_by_role("button",name="Season saved").click()
+        expect(panel.get_by_role("cell",name="12",exact=True)).to_have_count(2)
+        expect(panel.get_by_role("cell",name="25.5")).to_have_count(2)
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
 def auth_and_accessibility(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True, private=True)
     try:
@@ -572,6 +596,7 @@ def main():
                 pick_presentation(browser)
                 chat(browser)
                 discovery_and_comparison(browser)
+                history_charts(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)
             finally:
