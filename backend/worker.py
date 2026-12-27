@@ -67,6 +67,12 @@ def _cycle(client, collect, college_official_notes, research, include_context):
         report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
+        if collect and client.transport is request:
+            from .collection_control import diagnose_held_quota
+            diagnostic = diagnose_held_quota(client)
+            if diagnostic:
+                receipt['oddsQuotaDiagnostic'] = diagnostic
+                receipt['finishedAt'] = client.clock().isoformat()
         client.store.save('scheduler-receipt', 'worker', receipt, client.clock())
         return receipt
     except (ProviderError, OSError, ValueError) as exc:
