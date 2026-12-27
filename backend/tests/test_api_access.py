@@ -95,3 +95,30 @@ class OperatorAccessTests(TestCase):
             self.assertEqual(client.get('/api/bankroll',headers=owner).status_code,200)
             self.assertEqual(client.post('/api/bankroll',headers=owner,json={'bankroll':500}).status_code,200)
             self.assertEqual(client.post('/api/learning/rollback',headers=owner,json={'confirm':False}).status_code,409)
+
+
+    def test_research_views_omit_nested_operator_data_for_nonowner(self):
+        from backend.auth import issue_token
+        env = {'RESEARCH_DB_PATH': self.path, 'JUJU_AUTH_SECRET': 's'*32,
+               'JUJU_OWNER_USER': 'owner'}
+        payload = {'games': [{'eventId': 'game', 'bankroll': {'bankroll': 999},
+                              'pick': {'sizing': {'settings': {'bankroll': 999}}}}],
+                   'exposure': {'settings': {'bankroll': 999}},
+                   'oddsQuota': {'remaining': 123},
+                   'ops': {'healthy': False, 'worker': {'releaseSha': 'private-commit'},
+                           'alerts': [{'detail': 'private-provider-error'}],
+                           'budgetHealth': {'odds': {'reconciledUsed': 123}}}}
+        with patch.dict('os.environ', env, clear=True), patch('backend.api.read_saved_view', return_value=payload):
+            client = TestClient(app)
+            viewer = {'Authorization': 'Bearer '+issue_token('viewer')}
+            owner = {'Authorization': 'Bearer '+issue_token('owner')}
+            for path in ('/api/slate', '/api/games/nfl/game', '/api/performance', '/api/feed', '/api/learning'):
+                response = client.get(path, headers=viewer)
+                self.assertEqual(response.status_code, 200)
+                row = response.json()
+                self.assertEqual(row['games'][0]['eventId'], 'game')
+                self.assertFalse(row['ops']['healthy'])
+                for secret in ('999', '123', 'private-commit', 'private-provider-error'):
+                    self.assertNotIn(secret, response.text)
+                self.assertEqual(client.get(path, headers=owner).json(), payload)
+            self.assertEqual(payload['games'][0]['bankroll']['bankroll'], 999)

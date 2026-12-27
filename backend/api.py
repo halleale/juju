@@ -436,17 +436,49 @@ def read_saved_view(callback):
         raise RuntimeError('Research store is unavailable.') from exc
 
 
+def _research_reader_view(request, payload):
+    """Remove owner-specific settings and control-plane data from research DTOs.
+
+    Owner access is unchanged. This is a transitional restriction, not a
+    substitute for a dedicated public response contract before public release.
+    """
+    auth = getattr(request.state, 'auth', {}) or {}
+    if is_operator(auth.get('mode'), auth.get('subject')):
+        return payload
+
+    def clean(value):
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
+                   'oddsConfigured', 'budgetHealth', 'providerClaims'}
+        result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
+        if 'ops' in value and isinstance(value['ops'], dict):
+            # Keep the public availability indication without operational
+            # receipts, budget data, or provider error details.
+            result['ops'] = {
+                'healthy': value['ops'].get('healthy') is True,
+                'alerts': [] if value['ops'].get('healthy') is True else
+                          [{'kind': 'coverage', 'detail': 'Research coverage gaps remain.'}],
+                'worker': {'status': 'not disclosed'},
+            }
+        return result
+    return clean(payload)
+
+
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
-    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    payload = read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+    return _research_reader_view(request, payload)
 
 
 @app.get('/api/games/{league}/{event_id}')
-def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
+def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Request):
     row = read_saved_view(lambda db: research_game(db, league, event_id))
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
-    return row
+    return _research_reader_view(request, row)
 
 
 def _personal_owner(request):
@@ -536,8 +568,8 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 
 @app.get('/api/performance')
-def api_performance():
-    return read_saved_view(performance_payload)
+def api_performance(request: Request):
+    return _research_reader_view(request, read_saved_view(performance_payload))
 
 
 @app.get('/api/ops')
@@ -546,13 +578,13 @@ def api_ops():
 
 
 @app.get('/api/feed')
-def api_feed():
-    return read_saved_view(feed_payload)
+def api_feed(request: Request):
+    return _research_reader_view(request, read_saved_view(feed_payload))
 
 
 @app.get('/api/learning')
-def api_learning():
-    return read_saved_view(lambda db: learning_payload(db, utcnow()))
+def api_learning(request: Request):
+    return _research_reader_view(request, read_saved_view(lambda db: learning_payload(db, utcnow())))
 
 
 @app.post('/api/learning/promote')
