@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import timedelta
 from math import isfinite, log
+import json
 
 from .providers import timestamp
 from .shadow_cycle import WINDOW, _basketball, _nfl
@@ -19,36 +20,54 @@ def register_due(db, now):
     separate contemporaneous offer, or the explicit reason for not forecasting.
     The worker holds the shared cycle lock while registering.
     """
-    from .agent_cycle import saved_upcoming, event_identity
+    from .agent_cycle import event_identity
+    from .fixture_coverage import known_rows, observe, conflicting, identity
+    from .pregame_features import Reader
     created = []
     for league in ('nfl', 'nba', 'ncaab'):
         provider = f'agent-validation-{league}'
         snapshot = db.latest('odds', f'{league}:spreads')
         captured = timestamp((snapshot or {}).get('ingestedAt'))
-        for row in saved_upcoming(db, league, now):
+        history_cache = {}
+        feature_reader = Reader(db,league)
+        rows = known_rows(db, league, now)
+        observe(db, rows, now)
+        ambiguous = conflicting(rows)
+        for row in rows:
             tip = timestamp(row.get('researchCutoff') or row.get('kickoff'))
-            if row.get('sample') or not tip or not timedelta(0) < tip - now <= WINDOW[1]:
+            if identity(row) in ambiguous or not tip or not timedelta(0) < tip - now <= WINDOW[1]:
                 continue
             event = row['eventId']
             if db.latest(provider, event):
                 continue
             record = {k: row[k] for k in ('league', 'eventId', 'home', 'away', 'kickoff')}
             record.update(protocol=PROTOCOL, registeredAt=now.isoformat(),
-                          originalDecisionKey=row['decisionKey'], status='not_evaluated',
+                          originalDecisionKey=None if row.get('scheduleOnly') else row['decisionKey'],
+                          fixtureSource=row['fixtureSource'], status='not_evaluated',
                           reason='cutoff_window_missed', recommendationsEnabled=False)
             if tip - now >= WINDOW[0]:
-                record['reason'] = 'no_current_cutoff_offer'
-                if (captured and captured <= now and WINDOW[0] <= tip - captured <= WINDOW[1]
+                record['reason'] = 'no_saved_brief' if row.get('scheduleOnly') else 'no_current_cutoff_offer'
+                feature_cutoff, feature_snapshot, offers = now, None, []
+                if (not row.get('scheduleOnly') and captured and captured <= now and WINDOW[0] <= tip - captured <= WINDOW[1]
                         and not snapshot['data'].get('sample')):
                     offers = [{**q, 'capturedAt': snapshot['ingestedAt']}
                               for q in active_quotes(snapshot, now).values()
                               if q.get('market') == 'Spread' and event_identity(q) == event_identity(row)]
                     if offers:
+                        feature_cutoff, feature_snapshot = captured, snapshot
                         view = {**row, 'offers': offers, 'savedAt': snapshot['ingestedAt']}
                         record['snapshotId'] = snapshot['snapshotId']
                         record['offers'] = offers
-                        result = _nfl(db, view, now) if league == 'nfl' else _basketball(db, view, now)
+                        result = _nfl(db, view, now) if league == 'nfl' else _basketball(db, view, now, history_cache=history_cache)
                         record.update(result)
+                try:
+                    record['pregameFeatures'] = feature_reader.freeze(
+                        row,now,feature_cutoff,snapshot=feature_snapshot,offers=offers,
+                        evaluated=(record.get('evaluation') or {}).get('evaluatedOffer'))
+                except (ValueError,KeyError,TypeError,AttributeError,OverflowError):
+                    # A malformed optional source must not erase the primary
+                    # prospective registration or create a default feature.
+                    record['pregameFeatureError'] = 'source_validation_failed'
             db.save(provider, event, record, now)
             created.append(record)
     return created
@@ -57,96 +76,229 @@ def register_due(db, now):
 def grade_due(db, now):
     """Only grade on an independently saved, identity-matched postgame result."""
     from .agent_cycle import settle
+    from .pregame_features import verified_packet, market_label_offer
     for league in ('nfl', 'nba', 'ncaab'):
-        snapshot = db.latest('odds-finals', league)
-        at = timestamp((snapshot or {}).get('ingestedAt'))
-        if not at or at > now or snapshot['data'].get('sample'):
-            continue
-        finals = snapshot['data'].get('results') or []
-        counts = Counter(f.get('eventId') for f in finals)
-        by_id = {f['eventId']: f for f in finals if f.get('eventId') and counts[f['eventId']] == 1}
-        for item in db.recent(f'agent-validation-{league}', limit=10000):
+        registrations = db.recent(f'agent-validation-{league}', limit=10000)
+        completed = {r['data'].get('eventId') for r in db.recent(f'agent-validation-grade-{league}', limit=10000)}
+        waiting = {}
+        for item in reversed(registrations):
             row = item['data']
-            event = row.get('eventId')
-            if (event not in by_id or row.get('protocol') != PROTOCOL or row.get('status') not in EVALUATED
-                    or db.latest(f'agent-validation-grade-{league}', event)):
+            event, tip = row.get('eventId'), timestamp(row.get('kickoff'))
+            if (event and event not in completed and tip and timedelta(0) < now - tip <= timedelta(days=28)
+                    and row.get('protocol') == PROTOCOL and (
+                        row.get('status') in EVALUATED or market_label_offer(row,verified_packet(row,timestamp(item['ingestedAt']))))):
+                waiting.setdefault(event, item)
+        if not waiting:
+            continue
+        # A later scan may no longer contain a verified final after a worker restart.
+        # Recover from archived receipts but never use an older contradictory result
+        # when a newer receipt explicitly contains that same event.
+        for snapshot in db.recent('odds-finals', league, 512):
+            at = timestamp(snapshot.get('ingestedAt'))
+            if not at or at > now or snapshot['data'].get('sample'):
                 continue
-            tip = timestamp(row.get('kickoff'))
-            frozen = timestamp(item['ingestedAt'])
-            final = by_id.get(event)
-            updated = timestamp((final or {}).get('providerUpdatedAt'))
-            if not (tip and frozen and final and updated and frozen < tip < updated <= at
-                    and all(type(final.get(k)) is int and 0 <= final[k] <= 250 for k in ('homeScore', 'awayScore'))):
-                continue
-            evaluated = (row.get('evaluation') or {}).get('evaluatedOffer') or {}
-            if not all(evaluated.get(k) is not None for k in OFFER_KEYS):
-                continue
-            offers = [q for q in row.get('offers', []) if all(q.get(k) == evaluated[k] for k in OFFER_KEYS)]
-            if len(offers) != 1:
-                continue
-            grades = settle(offers, final)
-            if len(grades) != 1:
-                continue
-            db.save(f'agent-validation-grade-{league}', event, {
-                'eventId': event, 'protocol': PROTOCOL, 'registrationId': item['snapshotId'],
-                'offer': grades[0], 'finalSnapshotId': snapshot['snapshotId'],
-            }, now)
+            finals = [f for f in snapshot['data'].get('results') or [] if isinstance(f, dict)]
+            counts = Counter(f.get('eventId') for f in finals)
+            for final in finals:
+                event = final.get('eventId')
+                item = waiting.pop(event, None)
+                if not item or counts[event] != 1:
+                    continue
+                row = item['data']
+                tip, frozen = timestamp(row.get('kickoff')), timestamp(item['ingestedAt'])
+                updated = timestamp(final.get('providerUpdatedAt'))
+                if not (tip and frozen and updated and frozen < tip < updated <= at
+                        and all(type(final.get(k)) is int and 0 <= final[k] <= 250 for k in ('homeScore', 'awayScore'))):
+                    continue
+                evaluated = ((row.get('evaluation') or {}).get('evaluatedOffer') or {}
+                             if row.get('status') in EVALUATED else market_label_offer(row,verified_packet(row,frozen)) or {})
+                if not all(evaluated.get(k) is not None for k in OFFER_KEYS):
+                    continue
+                offers = [q for q in row.get('offers', []) if all(q.get(k) == evaluated[k] for k in OFFER_KEYS)]
+                if len(offers) != 1:
+                    continue
+                grades = settle(offers, final)
+                if len(grades) == 1:
+                    db.save(f'agent-validation-grade-{league}', event, {
+                        'eventId': event, 'protocol': PROTOCOL, 'registrationId': item['snapshotId'],
+                        'offer': grades[0], 'finalSnapshotId': snapshot['snapshotId'],
+                    }, now)
+            if not waiting:
+                break
 
 
-def report(db, league, now, days=28):
+def _final_receipts(db, league, ids):
+    """Load referenced receipts by ID (not latest), in bounded DB batches."""
+    ids = sorted({i for i in ids if type(i) is int and i > 0})
+    results = {}
+    if not ids:
+        return results
+    with db.connect() as conn:
+        for offset in range(0,len(ids),300):
+            chunk = ids[offset:offset+300]
+            statement = ('SELECT id,at,body FROM snapshots WHERE provider=? AND target=? '
+                         'AND id IN (' + ','.join('?' for _ in chunk) + ')')
+            for key, at, body in conn.execute(db._sql(statement), ('odds-finals',league,*chunk)).fetchall():
+                data = json.loads(body)
+                if data.get('sample'):
+                    continue
+                rows = {}
+                counts = Counter()
+                for row in data.get('results') or []:
+                    if isinstance(row,dict) and isinstance(row.get('eventId'),str):
+                        counts[row['eventId']] += 1
+                        rows[row['eventId']] = row
+                results[key] = (timestamp(at), {k:v for k,v in rows.items() if counts[k] == 1})
+    return results
+
+
+def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=False):
     """Coverage and paired scores on prospective games, including abstentions."""
-    rows = {}
-    for item in reversed(db.recent(f'agent-validation-{league}', limit=10000)):
+    from .fixture_coverage import conflicting, identity
+    registrations = db.recent(f'agent-validation-{league}', limit=10000)
+    candidates = []
+    for item in reversed(registrations):
         row = item['data']
         tip, registered = timestamp(row.get('kickoff')), timestamp(item['ingestedAt'])
-        if (row.get('protocol') == PROTOCOL and tip and registered and
-                now - timedelta(days=days) <= tip <= now and registered < tip and
-                timestamp(row.get('registeredAt')) == registered):
-            rows.setdefault(row['eventId'], item)
-    grades = {}
-    for item in reversed(db.recent(f'agent-validation-grade-{league}', limit=10000)):
+        if (row.get('protocol') == PROTOCOL and row.get('league') == league and not row.get('sample')
+                and isinstance(row.get('eventId'), str) and row['eventId'] and identity(row)
+                and tip and registered and now - timedelta(days=days) <= tip <= now
+                and registered < tip and timestamp(row.get('registeredAt')) == registered):
+            candidates.append(item)
+    conflicting_identities = conflicting([item['data'] for item in candidates])
+    counts = Counter(item['data']['eventId'] for item in candidates)
+    ambiguous_registrations = sum(counts[item['data']['eventId']] != 1 or identity(item['data']) in conflicting_identities
+                                  for item in candidates)
+    rows = {item['data']['eventId']: item for item in candidates
+            if counts[item['data']['eventId']] == 1 and identity(item['data']) not in conflicting_identities}
+    grades, grade_counts = {}, Counter()
+    grade_receipts = db.recent(f'agent-validation-grade-{league}', limit=10000)
+    for item in reversed(grade_receipts):
         row = item['data']
         registered = rows.get(row.get('eventId'))
         at = timestamp(item['ingestedAt'])
         if (registered and row.get('protocol') == PROTOCOL
                 and row.get('registrationId') == registered['snapshotId']
-                and at and timestamp(registered['data']['kickoff']) < at <= now):
-            grades.setdefault(row['eventId'], row['offer'])
+                and at and timestamp(registered['data']['kickoff']) < at <= now
+                and isinstance(row.get('offer'), dict)):
+            grade_counts[row['eventId']] += 1
+            grades.setdefault(row['eventId'], (row['offer'], at, row.get('finalSnapshotId')))
+    grades = {event: grade for event, grade in grades.items() if grade_counts[event] == 1}
+    final_receipts = _final_receipts(db,league,(g[2] for g in grades.values()))
     abstentions = Counter()
     rows_by_version = {}
-    forecasted = pending = pushes = 0
+    push_by_version = {}
+    forecasted = pending = pushes = invalid_grades = 0
+    experiment_pairs = []
+    experiment_frozen = 0
+    from .model_experiments import verified_comparison
+    from .pregame_features import verified_packet, market_label_offer, FACTORS
+    from .feature_dataset import DatasetAudit
+    feature_audit = DatasetAudit(FACTORS,include_feature_rows)
     for event, item in rows.items():
         row = item['data']
-        if row.get('status') not in EVALUATED:
+        packet = verified_packet(row,timestamp(item['ingestedAt']))
+        feature_audit.observe(row,packet)
+        forecast = row.get('status') in EVALUATED
+        if not forecast:
             abstentions[row.get('reason') or 'unknown'] += 1
+            if not market_label_offer(row,packet):
+                continue
+        else:
+            forecasted += 1
+        frozen_at = timestamp(item['ingestedAt'])
+        if forecast and verified_comparison(row, frozen_at) and WINDOW[0] <= timestamp(row['kickoff'])-frozen_at <= WINDOW[1]:
+            experiment_frozen += 1
+        grade = grades.get(event)
+        if not grade:
+            pending += int(forecast)
             continue
-        forecasted += 1
-        offer = grades.get(event)
-        if not offer:
-            pending += 1
-            continue
-        if offer.get('settlement') == 'push':
-            pushes += 1
-            continue
-        evaluated = (row.get('evaluation') or {}).get('evaluatedOffer') or {}
+        offer, graded_at, final_id = grade
+        evaluated = ((row.get('evaluation') or {}).get('evaluatedOffer') or {}
+                     if forecast else market_label_offer(row,packet) or {})
         p, baseline = [evaluated.get(key) for key in ('modelCoverGivenNoPush', 'marketCoverGivenNoPush')]
-        if (offer.get('settlement') not in {'cover', 'loss'}
-                or not all(offer.get(k) == evaluated.get(k) for k in OFFER_KEYS)
-                or not all(type(v) in (float, int) and isfinite(v) and 0 <= v <= 1 for v in (p, baseline))):
-            pending += 1
+        # Verify the recorded offer, actual cutoff, identity and outcome arithmetic.
+        from .agent_cycle import event_identity, settle
+        frozen = timestamp(item['ingestedAt'])
+        tip, captured = timestamp(row['kickoff']), timestamp(offer.get('capturedAt'))
+        matches = [q for q in row.get('offers', []) if all(q.get(k) == offer.get(k) for k in OFFER_KEYS)
+                   and event_identity(q) == event_identity(row)]
+        updated = timestamp(offer.get('resultUpdatedAt'))
+        valid_scores = all(type(offer.get(k)) is int and 0 <= offer[k] <= 250 for k in ('homeScore','awayScore'))
+        receipt_at, finals = final_receipts.get(final_id,(None,{})) if type(final_id) is int else (None,{})
+        source = finals.get(event,{})
+        source_matches = (
+            receipt_at and updated and updated <= receipt_at <= graded_at
+            and event_identity(source) == event_identity(row)
+            and source.get('league',league) == league
+            and source.get('providerUpdatedAt') == offer.get('resultUpdatedAt')
+            and all(source.get(k) == offer.get(k) for k in ('homeScore','awayScore'))
+        )
+        if (not (frozen and tip and captured and WINDOW[0] <= tip-frozen <= tip-captured <= WINDOW[1]
+                 and captured <= frozen < tip and updated and tip < updated <= graded_at)
+                or not source_matches or len(matches) != 1 or event_identity(offer) != event_identity(row) or not valid_scores
+                or type(offer.get('line')) not in (float,int) or not isfinite(offer['line'])
+                or offer['line'] % .5 or type(offer.get('odds')) is not int):
+            pending += int(forecast)
+            invalid_grades += 1
+            continue
+        final = {**{k: offer[k] for k in ('eventId','home','away','kickoff','homeScore','awayScore')},
+                 'providerUpdatedAt': offer['resultUpdatedAt']}
+        derived = settle(matches, final)
+        if (len(derived) != 1 or derived[0]['settlement'] != offer.get('settlement')
+                or offer.get('settlement') not in {'cover', 'loss', 'push'}
+                or not all(evaluated.get(k) is not None and offer.get(k) == evaluated[k] for k in OFFER_KEYS)
+                or not all(type(v) in (float, int) and isfinite(v) and 0 <= v <= 1 for v in ((p, baseline) if forecast else (baseline,)))):
+            pending += int(forecast)
+            invalid_grades += 1
+            continue
+        feature_audit.grade(row,packet,offer,final_id,graded_at,evaluated,forecast)
+        if not forecast:
+            continue
+        version = row.get('modelVersion') or 'unknown'
+        fingerprint = row.get('modelFingerprint')
+        model_key = (version, fingerprint if isinstance(fingerprint,str) and len(fingerprint) == 64 else '')
+        experiment_pairs.append((row, frozen, offer))
+        push_p = (row.get('evaluation') or {}).get('modelPush')
+        if type(push_p) in (float, int) and isfinite(push_p) and 0 <= push_p <= 1:
+            actual_push = int(offer['settlement'] == 'push')
+            push_by_version.setdefault(model_key, []).append((push_p, actual_push))
+        if offer['settlement'] == 'push':
+            pushes += 1
             continue
         y = int(offer['settlement'] == 'cover')
         def loss(prob):
             prob = min(1 - 1e-12, max(1e-12, prob))
             return -log(prob if y else 1-prob)
-        rows_by_version.setdefault(row.get('modelVersion') or 'unknown', []).append(
-            ((p-y)**2, (baseline-y)**2, loss(p), loss(baseline)))
+        rows_by_version.setdefault(model_key, []).append({
+            'tip': timestamp(row['kickoff']), 'probability': p, 'outcome': y,
+            'brier': (p-y)**2, 'marketBrier': (baseline-y)**2,
+            'logLoss': loss(p), 'marketLogLoss': loss(baseline),
+        })
+    from .validation_metrics import score_summary
     metrics = []
-    for version, terms in sorted(rows_by_version.items()):
-        averages = [sum(t[i] for t in terms) / len(terms) for i in range(4)]
-        metrics.append(dict(modelVersion=version, samples=len(terms), brier=averages[0],
-                            marketBrier=averages[1], logLoss=averages[2], marketLogLoss=averages[3]))
+    for (version, fingerprint), terms in sorted(rows_by_version.items()):
+        metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
+    push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),
+                         expectedRate=sum(p for p, _ in terms)/len(terms),
+                         observedRate=sum(y for _, y in terms)/len(terms),
+                         brier=sum((p-y)**2 for p, y in terms)/len(terms))
+                    for (version, fingerprint), terms in sorted(push_by_version.items())]
+    from .model_experiments import summarize
+    experiments = summarize(experiment_pairs)
+    if pilot_effect is not None:
+        from .validation_metrics import pilot_size
+        planning = [dict(modelVersion=version, modelFingerprint=fingerprint or None, **pilot_size(terms, pilot_effect))
+                    for (version, fingerprint), terms in sorted(rows_by_version.items()) if fingerprint]
+    else:
+        planning = None
+    from .fixture_coverage import report as coverage_report
     return dict(protocol=PROTOCOL, registeredGames=len(rows), forecastedGames=forecasted,
                 abstainedGames=sum(abstentions.values()), pendingGrades=pending, pushes=pushes,
-                abstentionReasons=dict(abstentions), models=metrics,
+                abstentionReasons=dict(abstentions), models=metrics, pushDiagnostics=push_metrics,
+                fixtureCoverage=coverage_report(db, league, now, days), ambiguousRegistrations=ambiguous_registrations,
+                invalidGrades=invalid_grades, duplicateGrades=sum(n for n in grade_counts.values() if n > 1),
+                validationHistoryLimited=max(len(registrations),len(grade_receipts)) == 10000,
+                experiments=experiments, experimentFrozenGames=experiment_frozen, pilotSizing=planning,
+                featureDataset=feature_audit.summary(),
                 validationStatus='collecting', recommendationsEnabled=False)

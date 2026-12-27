@@ -31,3 +31,31 @@ The current pass is a conservative, testable increment. Source-URL provenance an
 - Cross-host PostgreSQL advisory locks and local SQLite file locks serialize the entire worker cycle; a busy cycle does not overwrite operational health or initiate new provider calls. A partial scan may resume unprocessed games. Recovery after a crash between multiple append-only writes remains to be tested.
 - Web research cache now checks the full matchup identity and provenance; cached current research does not consume the six-game refresh batch. Failed research observes a short retry cooldown; samples never trigger AI research.
 - Remaining: verified and sufficiently deep history and context, real production-provider receipts, independent holdout protocol with sample-size calculation and uncertainty, and model approval. The NFL model artifact and verified basketball site/history are inputs, not fabricated defaults. No recommendations or automated promotion were enabled.
+
+## Coverage and model evidence pass
+
+See [VALIDATION_PROTOCOL.md](VALIDATION_PROTOCOL.md). Saved-data tracking now captures observed schedule-only fixtures and missed windows independently of whether the worker can forecast. The provider schedule is not an official complete denominator. As-of historical basketball results aggregate verified archived receipts, NFL dated artifacts require prior-season training and exact source capture, and the track record includes paired improvement, exploratory slate-day uncertainty, calibration and push diagnostics. Provider holds do not block saved-data validation. Routine scheduled checks do not trigger the operator webhook unless the stance changed; repeated ops notifications are throttled. No production activation, new subscription, public pick, stake, or model promotion is included.
+
+## Continuous learning: same-offer model experiments
+
+Frozen shadow alternatives now test the basketball team-only/market-only
+structures and NFL passing/pressure removals, with comparable exact-offer
+scores, model identity and pilot-size planning. The main model remains
+research-only. The Track record reports exploratory evidence and data
+integrity exclusions; no outcome-based refits, retroactive alternatives,
+model promotion or paid acquisition were enabled. Next: accumulate actual
+pilot data, agree on effect/coverage targets, lock an independent future
+cohort, and verify final results against a trusted second source.
+
+## Point-in-time feature collection
+
+Cutoff registrations now freeze source-backed availability, efficiency,
+observed turnaround and exact market context, with explicit missing or
+partial values. Graded market-only observations remain separate from model
+scores and provide additional prospective outcome labels. A private
+saved-data export and coverage summary support future experiments without
+backfilling or changing weights. Next: observe real provider coverage,
+establish independently verified results, complete structured college
+availability, rating/minutes collectors and schedule/travel sources, then
+test new inputs on a predeclared independent cohort. No new paid collection,
+training, recommendations or deployment are included in this pass.

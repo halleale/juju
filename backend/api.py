@@ -24,9 +24,10 @@ from backend.nba_injuries import for_game as nba_injuries_for_game
 from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
-from backend.research_view import ops_health, performance_payload, slate as research_slate
+from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
+from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
@@ -36,11 +37,6 @@ _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
 async def lifespan(_app):
     import traceback
     from .sample_data import sample_data_enabled
-    # Initialize the standalone database once at startup, never on a normal read.
-    # Fail startup rather than serving requests against a missing schema.
-    if os.getenv('JUJU_RUNTIME_ROLE') == 'web':
-        from .store import open_store
-        open_store()
     try:
         if sample_data_enabled():
             boot_store()
@@ -52,7 +48,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
-PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
+PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/health/worker', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
                 ('/api/cron/cycle', 'GET'), ('/api/auth/email/request', 'POST'),
                 ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST')}
 
@@ -78,6 +74,26 @@ class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     league: Literal['nfl', 'nba', 'ncaab'] | None = None
     eventId: str | None = None
+    remember: bool = False
+
+
+class ContextBody(BaseModel):
+    league: Literal['nfl', 'nba', 'ncaab'] | None = None
+    eventId: str | None = None
+
+
+class PushBody(BaseModel):
+    subscription: dict
+    watched: list[str] = Field(default_factory=list, max_length=100)
+
+
+class PushWatchBody(BaseModel):
+    endpoint: str = Field(max_length=2048)
+    watched: list[str] = Field(default_factory=list, max_length=100)
+
+
+class PushRemoveBody(BaseModel):
+    endpoint: str = Field(max_length=2048)
 
 
 class BankrollBody(BaseModel):
@@ -194,20 +210,29 @@ def health():
 def ready():
     # Health is process liveness; readiness also verifies the configured durable
     # store. Never contact providers or initialize sample data here.
-    from .store import open_store, SCHEMA_VERSION
+    from .store import open_store
     try:
-        standalone = os.getenv('JUJU_RUNTIME_ROLE') == 'web'
-        db = open_store(initialize=False) if standalone else open_store()
-        with db.connect() as conn:
-            if standalone:
-                version = conn.execute('SELECT COALESCE(MAX(version),0) FROM schema_migrations').fetchone()[0]
-                if version < SCHEMA_VERSION:
-                    raise RuntimeError('database schema unavailable')
-            elif conn.execute('SELECT 1').fetchone()[0] != 1:
-                raise RuntimeError('database unavailable')
+        db = open_store(initialize=False) if os.getenv('JUJU_RUNTIME_ROLE') else open_store()
+        db.check_ready()
     except Exception:
         return JSONResponse({'status': 'unavailable'}, 503, headers={'Cache-Control': 'no-store'})
     return {'status': 'ready'}
+
+
+@app.get('/health/worker')
+def worker_probe():
+    # Separate from deployment readiness; a failed worker cannot roll back or
+    # restart a healthy web service. Public output deliberately omits receipts.
+    from .store import open_store
+    from .operational_status import worker_health
+    try:
+        db = open_store(initialize=False)
+        state = worker_health(db,utcnow())
+        if state['healthy']:
+            return JSONResponse({'status':'ok'},headers={'Cache-Control':'no-store'})
+    except Exception:
+        pass
+    return JSONResponse({'status':'unavailable'},503,headers={'Cache-Control':'no-store'})
 
 
 @app.get('/api/auth/status')
@@ -405,8 +430,8 @@ def read_saved_view(callback):
 
 
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None):
-    return read_saved_view(lambda db: research_slate(db, league))
+def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
 
 
 @app.get('/api/games/{league}/{event_id}')
@@ -417,9 +442,90 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
     return row
 
 
+def _personal_owner(request):
+    return personal.owner_key(getattr(request.state, 'auth', {}) or {},
+                              getattr(request.state, 'cursor_identity', {}) or {})
+
+
 @app.post('/api/ask')
-def api_ask(body: AskBody):
-    return ask_juju(store(), body.question, body.league, body.eventId)
+def api_ask(body: AskBody, request: Request):
+    db = store()
+    owner = _personal_owner(request) if body.remember else None
+    if not owner:
+        return {**ask_juju(db, body.question, body.league, body.eventId), 'memoryEnabled': False}
+    try:
+        context = personal.context_key(body.league, body.eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    prior = personal.history(db, owner, context)
+    reply = ask_juju(db, body.question, body.league, body.eventId, history=prior)
+    turns = personal.append_turn(db, owner, context, body.question, reply)
+    return {**reply, 'memoryEnabled': True, 'turns': turns}
+
+
+@app.get('/api/ask/history')
+def api_ask_history(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, eventId: str | None = None):
+    owner = _personal_owner(request)
+    if not owner:
+        return {'memoryEnabled': False, 'turns': []}
+    try:
+        context = personal.context_key(league, eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'memoryEnabled': True, 'turns': personal.history(store(), owner, context)}
+
+
+@app.post('/api/ask/clear')
+def api_ask_clear(body: ContextBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return {'memoryEnabled': False, 'turns': []}
+    try:
+        context = personal.context_key(body.league, body.eventId)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    personal.clear_history(store(), owner, context)
+    return {'memoryEnabled': True, 'turns': []}
+
+
+@app.get('/api/push/config')
+def api_push_config(request: Request):
+    return personal.push_config() if _personal_owner(request) else {'enabled': False, 'publicKey': None}
+
+
+@app.post('/api/push/subscribe')
+def api_push_subscribe(body: PushBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    if not personal.push_config()['enabled']:
+        return JSONResponse({'detail': 'Push is not configured on the server.'}, 503)
+    try:
+        personal.save_subscription(store(), owner, body.subscription, body.watched)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'ok': True}
+
+
+@app.post('/api/push/watches')
+def api_push_watches(body: PushWatchBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    try:
+        updated = personal.update_watches(store(), owner, body.endpoint, body.watched)
+    except ValueError as exc:
+        return JSONResponse({'detail': str(exc)}, 400)
+    return {'ok': updated}
+
+
+@app.post('/api/push/unsubscribe')
+def api_push_unsubscribe(body: PushRemoveBody, request: Request):
+    owner = _personal_owner(request)
+    if not owner:
+        return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
+    personal.remove_subscription(store(), owner, body.endpoint)
+    return {'ok': True}
 
 
 @app.get('/api/performance')
@@ -576,6 +682,16 @@ def favicon():
     return JSONResponse({'detail': 'Not Found'}, 404)
 
 
+@app.api_route('/sw.js', methods=['GET', 'HEAD'])
+@app.api_route('/manifest.webmanifest', methods=['GET', 'HEAD'])
+def pwa_file(request: Request):
+    path = web_dist() / request.url.path.lstrip('/')
+    if not path.is_file():
+        return JSONResponse({'detail': 'Not Found'}, 404)
+    media = 'application/manifest+json' if path.suffix == '.webmanifest' else 'application/javascript; charset=utf-8'
+    return Response(path.read_bytes(), media_type=media, headers={'Service-Worker-Allowed': '/'})
+
+
 @app.api_route('/assets/{asset_path:path}', methods=['GET', 'HEAD'])
 def spa_asset(asset_path: str):
     path = (web_dist() / 'assets' / asset_path).resolve()
@@ -590,3 +706,4 @@ def spa(full_path: str):
     if full_path.startswith(('api/', 'v1/', 'assets/')) or full_path in {'health', 'ready', 'docs', 'redoc', 'openapi.json'}:
         return JSONResponse({'detail': 'Not Found'}, 404)
     return html_index()
+

@@ -94,9 +94,15 @@ class MarginModel:
         raw = [w*v for w,v in zip(self.weights,x)]
         scale = min(1., 2./abs(sum(raw))) if sum(raw) else 1.
         deltas = [d*scale for d in raw]
+        # Remove one input at a time with the same fixed cap and distribution.
+        # No refitting, outcome-based selection, or different offer.
+        def without(index):
+            shift = sum(v for i,v in enumerate(raw) if i != index)
+            return outcomes(self.distribution(market+max(-2., min(2., shift))),line)
         return {'market':outcomes(self.distribution(market),line),
                 'model':outcomes(self.distribution(market+sum(deltas)),line),
-                'marginAdjustments':dict(zip(FEATURES,deltas))}
+                'marginAdjustments':dict(zip(FEATURES,deltas)),
+                'modelVariants':{'without_passing':without(0),'without_pressure':without(1)}}
 
 
 def outcomes(pmf, home_line):

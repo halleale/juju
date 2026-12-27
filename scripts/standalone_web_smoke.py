@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -47,8 +48,8 @@ def main():
             else:
                 raise AssertionError('Local smoke API unavailable')
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch()
-                context = browser.new_context(**playwright.devices['iPhone 13'])
+                browser = playwright.chromium.launch(executable_path=os.getenv('JUJU_BROWSER_EXECUTABLE') or None)
+                context = browser.new_context(**playwright.devices['iPhone 13'],service_workers='block')
                 page = context.new_page()
                 external, mutating, errors = [], [], []
                 def guard(route):
@@ -65,26 +66,28 @@ def main():
                 page.route('**/*',guard)
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto(origin)
+                assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Sign-in layout overflow'
                 page.get_by_label('Username').fill('fixture')
                 page.get_by_label('Password').fill('test-only-password')
                 page.get_by_role('button',name='Sign in').click()
-                page.get_by_text('Offline sample data',exact=False).wait_for()
+                page.get_by_text('Sample data',exact=False).wait_for()
                 page.get_by_role('button',name='NBA',exact=True).click()
+                page.get_by_label('Game date (ET)').select_option('')
                 page.get_by_text('Sample Lakes',exact=True).wait_for()
-                page.locator('a.game-card').first.click()
+                page.locator('a.game-card-link').first.click()
                 page.get_by_role('tab',name='Market',exact=True).click()
                 page.get_by_role('heading',name='Saved line movement').wait_for()
                 page.get_by_role('tab',name='Evidence',exact=True).click()
                 page.get_by_role('heading',name='Research coverage').wait_for()
-                page.locator('.bottom-nav').get_by_role('link',name='Today',exact=True).click()
+                page.locator('.bottom-nav').get_by_role('link',name='Games',exact=True).click()
                 page.get_by_role('button',name='NBA',exact=True).click()
-                page.locator('[aria-label="Game dates"] button').last.click()
+                page.get_by_label('Game date (ET)').select_option((now+timedelta(days=2)).astimezone(ZoneInfo('America/New_York')).date().isoformat())
                 page.get_by_text('Fixture Away',exact=True).wait_for()
-                page.locator('a.game-card').first.click()
-                page.get_by_text('Current odds and analysis are not available yet.',exact=False).wait_for()
+                page.locator('a.game-card-link').first.click()
+                page.get_by_text('No verified matchup briefing or current quote is shown yet.',exact=False).wait_for()
                 page.get_by_role('link',name='Upcoming games',exact=False).click()
-                page.get_by_role('button',name='Refresh view',exact=False).click()
-                page.get_by_role('button',name='Refresh view',exact=False).wait_for()
+                page.get_by_role('button',name='Refresh',exact=False).click()
+                page.get_by_role('button',name='Refresh',exact=False).wait_for()
                 page.locator('.bottom-nav').get_by_role('link',name='Results',exact=True).click()
                 page.get_by_role('heading',name='Track record').wait_for()
                 assert not external and not mutating and not errors,(external,mutating,errors)
@@ -99,3 +102,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

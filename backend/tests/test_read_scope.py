@@ -114,30 +114,6 @@ class ReadScopeTests(TestCase):
             self.assertIsNone(db.latest('agent-champion'))
             self.assertIsNone(db.latest('agent-challenger'))
 
-    def test_standalone_startup_initializes_once_and_ready_is_read_only(self):
-        from fastapi.testclient import TestClient
-        from backend.api import app
-        from backend.hosted import boot_store
-        with TemporaryDirectory() as tmp:
-            db = Store(Path(tmp) / 'startup.sqlite')
-            env = {'JUJU_RUNTIME_ROLE': 'web', 'JUJU_SAMPLE_DATA': '0'}
-            with patch.dict('os.environ', env, clear=True), \
-                 patch('backend.store.open_store', return_value=db) as open_db, \
-                 patch('backend.hosted.open_store', return_value=db) as hosted_db:
-                with TestClient(app) as client:
-                    open_db.assert_called_once_with()
-                    open_db.reset_mock()
-                    self.assertEqual(client.get('/ready').status_code, 200)
-                    self.assertEqual(client.get('/ready').status_code, 200)
-                    self.assertEqual(open_db.call_count, 2)
-                    for call in open_db.call_args_list:
-                        self.assertEqual(call.kwargs, {'initialize': False})
-                    self.assertIs(boot_store(), db)
-                    hosted_db.assert_called_once_with(initialize=False)
-                    with db.connect() as conn:
-                        conn.execute('DELETE FROM schema_migrations')
-                    self.assertEqual(client.get('/ready').status_code, 503)
-
 # Disposable CI schema only, not the managed staging database.
 import os
 from unittest import skipUnless

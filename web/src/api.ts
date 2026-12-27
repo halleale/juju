@@ -13,7 +13,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     });
     const detail = await response.text();
-    if (!response.ok) throw new Error(readableError(detail, response.status));
+    if (!response.ok) throw Object.assign(new Error(readableError(detail, response.status)), {status:response.status});
     try {
       return JSON.parse(detail) as T;
     } catch {
@@ -32,14 +32,18 @@ export function loadSlate(league?: League): Promise<SlateResponse> {
   return request<SlateResponse>(`/api/slate${query}`);
 }
 
+export function loadSlateSummary(): Promise<SlateResponse> {
+  return request<SlateResponse>('/api/slate?summary=1');
+}
+
 export function loadGame(league: League, eventId: string): Promise<Game> {
   return request<Game>(`/api/games/${league}/${encodeURIComponent(eventId)}`);
 }
 
-export function askJuju(question: string, league?: League, eventId?: string): Promise<AskResponse> {
-  return request<AskResponse>('/api/ask', {
+export function askJuju(question: string, league?: League, eventId?: string): Promise<AskResponse & Partial<ChatHistory>> {
+  return request<AskResponse & Partial<ChatHistory>>('/api/ask', {
     method: 'POST',
-    body: JSON.stringify({ question, league, eventId }),
+    body: JSON.stringify({ question, league, eventId, remember: true }),
   });
 }
 
@@ -120,3 +124,27 @@ export function readableError(detail: string, status: number): string {
   }
   return detail || `Request failed (${status})`;
 }
+
+export type ChatHistory = { memoryEnabled: boolean; turns: Array<{question:string; reply:AskResponse}> };
+export function loadChat(league?: League, eventId?: string): Promise<ChatHistory> {
+  const params = new URLSearchParams();
+  if (league) params.set('league',league);
+  if (eventId) params.set('eventId',eventId);
+  return request('/api/ask/history?'+params);
+}
+export function clearChat(league?: League,eventId?: string): Promise<ChatHistory> {
+  return request('/api/ask/clear',{method:'POST',body:JSON.stringify({league,eventId})});
+}
+export function loadPushConfig(): Promise<{enabled:boolean;publicKey:string|null}> {
+  return request('/api/push/config');
+}
+export function subscribePush(subscription: PushSubscriptionJSON, watched: string[]): Promise<{ok:boolean}> {
+  return request('/api/push/subscribe',{method:'POST',body:JSON.stringify({subscription,watched})});
+}
+export function syncPush(endpoint:string, watched:string[]): Promise<{ok:boolean}> {
+  return request('/api/push/watches',{method:'POST',body:JSON.stringify({endpoint,watched})});
+}
+export function unsubscribePush(endpoint:string): Promise<{ok:boolean}> {
+  return request('/api/push/unsubscribe',{method:'POST',body:JSON.stringify({endpoint})});
+}
+

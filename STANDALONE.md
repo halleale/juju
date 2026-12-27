@@ -101,6 +101,123 @@ historical odds/result training mappings; connect real pregame evidence to
 sport-specific prospectively graded models; verify the cumulative AI budget
 guard and actual provider pricing/receipts. Activate none of these paid paths on the basis of local tests alone.
 
+## Hosted private database and service startup
+
+Juju's web client uses its authenticated FastAPI, not the Supabase Data API.
+The standalone web and worker now require **the same explicitly selected,
+pre-existing private schema**, plus a direct or session-mode PostgreSQL TCP
+connection with `sslmode=verify-full`. Use the provider's CA certificate in
+`sslrootcert` (or its documented trusted root path); do not use
+`sslmode=require` or a transaction pooler. The standard transaction-pooler
+port 6543 and DSN search-path overrides are refused. Each actual connection
+sets and checks its private schema, rejects public/API role access, and avoids
+public-schema fallback. Juju enables RLS on its own application tables; it creates no
+client policies, since only the backend database owner should read them.
+Never add the schema to Supabase's exposed schemas. Confirm that the startup
+role owns the tables, and keep its password in the host secret manager.
+
+The existing Juju Staging project has an isolated `juju_staging_v1` schema.
+After selecting that target, initialize with the same Docker image for both
+services. The image's default command runs a redacted startup preflight and
+dispatches according to the explicit role; do not override the image command
+with an unguarded web/worker start.
+
+| Runtime configuration | Web | Worker |
+| --- | --- | --- |
+| `JUJU_RUNTIME_ROLE` | `web` | `worker` |
+| `DATABASE_URL` / `JUJU_DB_SCHEMA` | Same private database / `juju_staging_v1` | Same private database / `juju_staging_v1` |
+| `JUJU_AUTH_MODE` / `JUJU_COOKIE_SECURE` | `supabase_otp` / `1` (or local for isolated testing) | `local` / `1` |
+| `JUJU_LIVE_COLLECTION` / `JUJU_LIVE_AI_RESEARCH` | `0` / `0` | `0` / `0` |
+| `JUJU_OWNER_PASSWORD` / `JUJU_AUTH_SECRET` | Password only for local mode; session secret required | Absent |
+| `ODDS_API_KEY` / `OPENAI_API_KEY` | Absent | Leave absent for initial staging |
+| `JUJU_SAMPLE_DATA` / `JUJU_HOSTED_WORKER` / `JUJU_TRUSTED_GATEWAY` / `RESEARCH_ALLOW_LOOPBACK_DEV` | All `0` | All `0` |
+| `JUJU_WORKER_INTERVAL` | Not needed | `300` |
+
+The hosted web service should route only its HTTPS frontend to the container's
+`PORT` (default 8000), use `/ready` for a database-aware health check, and set
+`RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
+domain or inbound port. Use the same code revision on both services. A
+staging schema defaults to held collection and never enables paid AI research.
+The explicitly authorized existing odds-only cron pilot described below is the only
+exception; it retains its existing cadence and credit ceilings. Production uses a separately provisioned
+`juju_prod_*` schema and all the cutover gates above; no automatic table
+move, copy, or credential rotation is performed.
+
+First startup creates tables only after the target and grants are verified.
+The standalone image is intentionally built without local environment files,
+dependencies, generated builds, database files or test fixtures in its
+build context. Running the preflight never contacts a sports/AI provider;
+`/health` is liveness, while `/ready` confirms the database. After deploying
+to a real staging host also verify the actual TLS chain, worker receipts,
+auth and no-provider-call behavior with a restored archive. A healthy
+Supabase project alone does not establish that the Railway app is running.
+
+## Deployment reliability and staging recovery
+
+Release the same reviewed Git revision to both Railway services. Startup is the
+only place that creates/migrates application tables in standalone mode; /ready
+checks the exact schema version and all twelve owner-owned RLS tables without
+repairing them. Startup refuses unexpected table ownership, forced RLS and
+public/API grants. Existing staging tables are owned by the application role;
+the Supabase control-plane migration account may not have permission to
+alter them. Run the image's guarded owner-role startup (not a privileged
+password reset) and confirm the checks. Existing tables and source archive
+are retained. No API-role policies are needed for the private owner-only
+backend, and the archive staging table is left alone.
+
+Keep the owner-auth and paid-provider credentials split between services.
+Prospective least-privilege database login roles are a separate change: web
+must still write user/login/chat/watch settings; worker must write receipts,
+settlement, validation and notification deliveries. Do not switch either
+service to a non-owner login until an explicit per-operation grant/policy
+matrix and migration-role bootstrap have passed real PostgreSQL integration
+tests. Never use an admin/service-role key in the client.
+
+**Railway configuration (operator):** web: set deployment healthcheck to
+`/ready` and use restart-on-failure; worker: no public port, one replica and
+continuous mode by default, or the explicitly configured external cron mode below. When collection is held, the worker runs saved-data replay
+on the configured interval rather than initiating paid acquisition. Check
+`/health/worker` separately from web readiness using an independent uptime
+monitor every 5 minutes. A missing, failed, future or stale receipt returns
+503; successful saved replay/explicit verified hold is healthy as a process,
+not evidence of live feed freshness. Default heartbeat deadline is 15 minutes
+(or three configured intervals if longer). Do not wire the worker probe to the
+web rollout healthcheck: disabling an unhealthy worker must not take web down.
+Point alerts to the owner's chosen verified destination; verify alert delivery
+and recovery. The independent read-only command is:
+
+```sh
+python -m backend.check_operations --inventory
+```
+
+It returns 0 on a recent healthy cycle, 2 on an unhealthy worker, 1 for database
+or schema failure. The authenticated ops view also reports budget ledgers,
+missing pregame quotes and injury receipts, and missed registrations for
+observed fixtures. Local credit reservations are not provider invoices.
+Missing ledgers and unconnected Railway/Supabase billing remain unknown,
+not zero. Review platform spend caps and invoices separately before activation.
+
+The PostgreSQL connection path now bounds connections per process (eight),
+connection setup, queries and lock acquisition, and adds indexes for
+provider-wide receipt ordering and provider usage. No transaction-mode pooler
+or connection pool replaces session-pinned advisory locks. Benchmark actual
+latency and connection pressure before configuring a reusable session pool.
+
+**Backup policy:** verify the Supabase project's actual backup/PITR availability;
+set a daily backup and retention target (initial proposal: 7 daily copies and a
+weekly restore exercise) in a private backup destination with encryption and
+restricted access. For a manual backup use the verified session/direct DSN
+from the secret manager; never put it in command arguments or logs. Run
+`pg_dump --format=custom --schema=juju_staging_v1 --file=PRIVATE_FILE` with
+libpq connection environment variables, then restore with `pg_restore
+--exit-on-error --no-owner --no-acl --dbname=ISOLATED_RESTORE_DB PRIVATE_FILE`
+into an approved, isolated staging restore database. Check the owner-role
+preflight, exact counts and representative source digests, zero new paid
+claims, RLS, login and saved reads. CI now tests a disposable database's
+private-schema backup and restore, not a managed-host recovery. Never restore
+over the live database. Do not publish a backup, database URL or archive.
+Verify costs, storage, retention and actual recovery with the hosting agent.
+
 ### Owner-only hosted email sign-in
 
 For an owner-only staging site, enable email sign-in in Supabase Auth, create
@@ -147,3 +264,96 @@ target is warm slate API p95 under 500 ms and no schema DDL in page requests.
 These are targets, not claims from local SQLite tests. Do not enable paid
 collection to run the benchmark. If latency remains high, profile the SQL
 and payload size before adding cross-request connection or response pooling.
+
+## Read-only release acceptance
+
+Before a **saved-data-only staging** rollout, record a UTC cutoff and the full
+reviewed Git commit SHA. Railway GitHub-triggered deployments supply
+`RAILWAY_GIT_COMMIT_SHA`; for a non-Git deployment use `JUJU_RELEASE_SHA`
+set to the actual artifact's Git revision on both services. Conflicting or
+missing values cannot certify a release. Do not override the Railway SHA
+to make a mismatch pass. The worker stamps its completed receipt with the
+revision and the two acquisition flags; legacy receipts cannot pass the
+new release check.
+
+After both deploy and the worker completes two consecutive cycles, run from
+the **deployed web service's environment** (substitute the actual reviewed SHA
+and cutoff taken before the rollout):
+
+```sh
+python -m backend.check_operations --release REVIEWED_FULL_GIT_SHA --since UTC_ROLLOUT_TIMESTAMP
+```
+
+The command uses one read-only PostgreSQL transaction: it checks private
+schema/RLS readiness, matching web and worker revisions, two healthy validated
+saved-data cycles begun after the cutoff and separated by the configured
+recurring interval, both worker paid flags disabled,
+zero post-cutoff paid claim/positive usage rows, and no pending claims.
+It returns 0 on pass, 2 on failed checks, or 1 when configuration/database
+verification is unavailable. It does not migrate, run a worker cycle,
+access any provider, print connection details or activate paid collection.
+A failed check blocks acceptance; do not replace old receipts or reset
+ledgers to make it green.
+
+For an independent frequent worker health check use the cheaper
+`python -m backend.check_operations --probe` (schema readiness and heartbeat
+only). A recent one-shot receipt is not a healthy worker: the standalone
+worker defaults to 300 seconds, refuses `--once` and intervals outside
+30–3600 seconds, and records the actual CLI interval rather than an environment
+hint. Local one-shot commands remain available and are explicitly reported as
+zero interval. Unexpected worker-cycle exceptions now also attempt to write a
+redacted failure receipt while holding the worker lock; a busy worker never
+overwrites another worker's heartbeat. Keep `--inventory` for fuller
+diagnostics rather than frequent polling.
+
+This gate is for a held staging rollout only, not live collection.
+It cannot prove replica count, invoice totals, actual hosted backup/restore,
+email delivery or phone UX. The operator must still confirm one worker,
+stop the old deployment's acquisition paths before rollout, validate the
+real login/slate on a phone, check actual provider invoices and quotas, and
+verify backups independently. Existing provider claims are retained and
+only new claims at or after the cutoff block the rollout, while pending
+claims from any period block acceptance.
+
+### Existing bounded odds-only cron pilot
+
+The current Railway staging worker is externally scheduled every 30 minutes,
+not a continuous five-minute collector. Preserve its schedule and existing
+credit ceiling rather than starting a second collector. The owner explicitly
+approved preserving this live odds pilot; default staging remains held.
+
+Worker environment (retain existing private DATABASE_URL and Odds API secret):
+
+```sh
+JUJU_RUNTIME_ROLE=worker
+JUJU_DB_SCHEMA=juju_staging_v1
+JUJU_WORKER_EXECUTION=cron
+JUJU_WORKER_INTERVAL=1800
+JUJU_STAGING_ODDS_PILOT=1
+JUJU_LIVE_COLLECTION=1
+JUJU_LIVE_AI_RESEARCH=0
+ODDS_DAILY_CREDIT_LIMIT=240
+ODDS_MONTHLY_CREDIT_LIMIT=19000
+```
+
+Keep the existing Railway cron schedule `*/30 * * * *` and one replica.
+The image's guarded entry point runs one cycle; the older Railway custom
+start command may still run `backend.worker --collect --once` because the
+worker validates the explicit role/mode and private schema before opening it.
+Web never receives provider credentials and never enables the pilot. If required
+by the existing database URL, retain the verified TLS CA bootstrap before either
+entry point. The web startup script now runs the owner migration even when
+directly invoked by that custom command. All migrations are additive; verify
+actual owner access and RLS after startup, not just CI.
+
+To verify this specific existing pilot (not the held staging mode), run the
+same read-only release verifier with `--odds-pilot`. Wait for two ordinary
+scheduled runs; do not trigger extra paid runs just to pass the test. The
+check requires matching revisions and two successful validated cron receipts
+with the bounded credits, no new AI claims and no pending odds claims.
+An already-pending AI claim remains held and visible; this does not certify AI
+research, release its reservation, or authorize more spending. The provider
+quota reconciliation and worker locks still apply to every real request.
+The operator must separately verify the Railway schedule and actual external
+provider usage. Do not enable a second worker, change the billing ceilings or
+enable paid AI on this staging schema.

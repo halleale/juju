@@ -20,4 +20,9 @@ if [[ ! -x "$PYTHON" ]]; then
   PYTHON="python3"
 fi
 
+# The existing Railway custom command calls this script directly. Enforce
+# the owner startup migration and private readiness even on that path.
+if [[ "${JUJU_RUNTIME_ROLE:-}" == "web" ]]; then
+  "$PYTHON" -m backend.runtime_preflight
+fi
 exec "$PYTHON" -m uvicorn backend.api:app --host 0.0.0.0 --port "$PORT"

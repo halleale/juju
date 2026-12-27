@@ -67,7 +67,7 @@ class ScheduleFeedTests(TestCase):
         self.assertEqual(observed(self.db,'ncaab',NOW+timedelta(hours=12))[0],[])
 
     def test_slate_and_game_detail_show_independent_fixture_without_market(self):
-        from backend.research_view import slate, game
+        from backend.research_view import slate, slate_summary, game
         from unittest.mock import patch
         client=Providers(self.db, transport=lambda url:(fixture(),{}),clock=lambda:NOW)
         collect_one(client,'ncaab')
@@ -78,6 +78,9 @@ class ScheduleFeedTests(TestCase):
         self.assertEqual(group['scheduleOnlyCount'],1)
         self.assertEqual(group['scheduleCoverage']['observedDays'],[DAY])
         self.assertEqual(row,detail)
+        compact = slate_summary(self.db,'ncaab',NOW)['leagues']['ncaab']
+        self.assertEqual(compact['games'][0]['eventId'],row['eventId'])
+        self.assertEqual(compact['scheduleCoverage']['observedDays'],[DAY])
         self.assertFalse(detail['recommendationsEnabled'])
         self.assertIsNone(self.db.latest('agent-decision','ncaab'))
 

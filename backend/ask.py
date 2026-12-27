@@ -13,7 +13,7 @@ from .thesis import scenario_stress
 LINE_ASK = re.compile(r'(?:spread|line|moves? to|what if).*?([+-]?\d+(?:\.\d+)?)', re.I)
 
 
-def answer(db, question, league=None, event_id=None, now=None, transport=None):
+def answer(db, question, league=None, event_id=None, now=None, transport=None, history=None):
     now = now or utcnow()
     text = (question or '').strip()
     if not text:
@@ -26,14 +26,22 @@ def answer(db, question, league=None, event_id=None, now=None, transport=None):
         row = game(db, league, event_id, now)
         if not row:
             return _reply('No frozen research is saved for that game. Juju does not invent a briefing.', [], now)
-        return _maybe_llm(row, text, now, transport) or _game_answer(row, text, now)
+        return _maybe_llm(row, text, now, transport, history) or _game_answer(row, text, now)
     if re.search(r'\b(how has|record|done on|performance|clv|calibrat)', lowered):
         return _performance_answer(db, lowered, now)
     board = slate(db, league if league in LEAGUES else None, now)
     games = [g for group in board['leagues'].values() for g in group['games']]
     mentioned = _match_game(games, lowered)
+    if not mentioned and history and re.search(r'\b(they|their|that|this|those|same|it|what about|why|more|follow up)\b', lowered):
+        # Resolve follow-ups to a previous identified game, not to previous
+        # answers as evidence. Current saved research remains authoritative.
+        for turn in reversed(history):
+            prior = (turn.get('reply') or {}).get('game') or {}
+            if prior.get('eventId') and prior.get('league'):
+                mentioned = next((g for g in games if g.get('eventId') == prior['eventId'] and g.get('league') == prior['league']), None)
+                break
     if mentioned:
-        return _maybe_llm(mentioned, text, now, transport) or _game_answer(mentioned, text, now)
+        return _maybe_llm(mentioned, text, now, transport, history) or _game_answer(mentioned, text, now)
     if re.search(r'why this side|this side', lowered) and not mentioned:
         return _reply('Name a saved matchup so Juju can explain that frozen offer. A slate-wide answer would invent a side.',
                       [], now)
@@ -82,7 +90,7 @@ def _game_answer(row, question, now):
         sizing = row.get('sizing') or {}
         text = (f"Suggested research size is {sizing.get('units', 0)} units. "
                 f"{sizing.get('detail') or sizing.get('note') or 'Uncalibrated edge sizes to zero.'}")
-    elif re.search(r'what if|sit|out|questionable', lowered):
+    elif re.search(r'what if|sit|out|questionable|injur|availability|missing', lowered):
         follow = row.get('nextCheck') or {}
         text = (f"Open follow-up: {follow.get('detail') or 'No unresolved official question is stored.'} "
                 'Juju will not invent a lineup or a new price for a hypothetical sit.')
@@ -122,12 +130,13 @@ def _market_text(row, market):
             f"{(market.get('reverseLineMovement') or {}).get('detail')}")
 
 
-def _maybe_llm(row, question, now, transport):
+def _maybe_llm(row, question, now, transport, history=None):
     if not llm_configured() and transport is None:
         return None
     packet = {
         **frozen_packet(row),
         'question': question,
+        'priorQuestionsForContextOnly': [t.get('question', '')[:500] for t in (history or [])[-4:]],
         'researchTrace': row.get('researchTrace'),
         'thesis': row.get('thesis'),
         'marketAnalysis': row.get('marketAnalysis'),

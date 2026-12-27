@@ -25,7 +25,9 @@ class ProspectiveTests(TestCase):
         self.row = dict(league='ncaab', eventId='game', decisionKey='early:k',
                         home='Home', away='Away', kickoff=self.tip.isoformat(),
                         savedAt=(self.now-timedelta(hours=2)).isoformat(),
-                        basketballResearch={'neutralSite': {'status':'verified', 'site':'home'}})
+                        basketballResearch={'neutralSite': {'status':'verified', 'site':'home',
+                              'sourceUrl':'https://example.com/venue',
+                              'observedAt':(self.now-timedelta(hours=2)).isoformat()}})
 
     def quotes(self, at):
         q = dict(eventId='game', home='Home', away='Away', league='ncaab',
@@ -44,7 +46,7 @@ class ProspectiveTests(TestCase):
                 tip = self.now-timedelta(days=i+1)
                 finals.append(dict(eventId=f'history{i}', home='Home', away='Away', league='ncaab',
                                    kickoff=tip.isoformat(), providerUpdatedAt=(tip+timedelta(hours=2)).isoformat(),
-                                   homeScore=80+i%4, awayScore=70+i%3, neutral=False))
+                                   homeScore=80+i%4, awayScore=70+i%3, neutral=False, neutralSourceUrl='https://example.com/venue'))
             self.db.save('odds-finals','ncaab',{'results':finals},
                          self.now+timedelta(minutes=1) if future_history else self.now-timedelta(hours=1))
 
@@ -61,6 +63,7 @@ class ProspectiveTests(TestCase):
         grade_due(self.db, later)
         self.assertEqual(report(self.db,'ncaab',later)['pendingGrades'],1)
         self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        self.db.save('odds-finals','ncaab',{'results':[]},later)
         grade_due(self.db, later)
         grade_due(self.db, later)
         result = report(self.db,'ncaab',later)
@@ -69,6 +72,88 @@ class ProspectiveTests(TestCase):
         self.assertEqual(result['models'][0]['samples'],1)
         self.assertEqual(result['models'][0]['marketBrier'],.25)
         self.assertEqual(len(self.db.recent('agent-validation-grade-ncaab','game')),1)
+
+    def test_same_offer_experiments_are_frozen_before_outcomes(self):
+        self.setup_game()
+        frozen = register_due(self.db, self.now)[0]
+        c = frozen['modelComparison']
+        self.assertEqual(set(c['alternativeProbabilities']), {'team_only','market_margin_only'})
+        self.assertEqual(c['frozenAt'], self.now.isoformat())
+        self.assertEqual(len(frozen['modelFingerprint']),64)
+        self.assertEqual(c['offer']['capturedAt'],self.now.isoformat())
+        later = self.tip+timedelta(hours=3)
+        self.db.save('odds-finals','ncaab',{'results':[dict(self.row, homeScore=90, awayScore=70,
+                     providerUpdatedAt=later.isoformat())]},later)
+        grade_due(self.db,later)
+        scored = report(self.db,'ncaab',later)
+        self.assertEqual(scored['experimentFrozenGames'],1)
+        self.assertEqual(len(scored['experiments']),2)
+        for alternative in scored['experiments']:
+            self.assertEqual(alternative['games'],1)
+            self.assertEqual(alternative['primaryBrier'],scored['models'][0]['brier'])
+            self.assertEqual(alternative['sportsbookBrier'],scored['models'][0]['marketBrier'])
+            self.assertFalse(alternative['promotionEligible'])
+        # A report before kickoff must not see any future grade.
+        self.assertFalse(report(self.db,'ncaab',self.now)['experiments'])
+
+    def test_duplicate_registration_and_grade_are_not_double_counted(self):
+        self.setup_game()
+        original = register_due(self.db,self.now)[0]
+        later = self.tip+timedelta(hours=3)
+        self.db.save('odds-finals','ncaab',{'results':[dict(self.row,homeScore=90,awayScore=70,
+                     providerUpdatedAt=later.isoformat())]},later)
+        grade_due(self.db,later)
+        provider='agent-validation-grade-ncaab'
+        grade=self.db.latest(provider,'game')['data']
+        self.db.save(provider,'game',grade,later)
+        result=report(self.db,'ncaab',later)
+        self.assertEqual(result['duplicateGrades'],2)
+        self.assertEqual(result['pendingGrades'],1)
+        self.assertEqual(result['experiments'],[])
+        self.db.save('agent-validation-ncaab','game',original,self.now)
+        result=report(self.db,'ncaab',later)
+        self.assertEqual(result['ambiguousRegistrations'],2)
+        self.assertEqual(result['registeredGames'],0)
+
+    def test_tampered_settlement_rejected(self):
+        self.setup_game()
+        register_due(self.db,self.now)
+        later=self.tip+timedelta(hours=3)
+        from backend.agent_cycle import settle
+        snap=self.db.latest('agent-validation-ncaab','game')
+        row=snap['data']
+        evaluated=row['evaluation']['evaluatedOffer']
+        match=[q for q in row['offers'] if q['selection']==evaluated['selection']]
+        grade=settle(match,dict(self.row,homeScore=90,awayScore=70,providerUpdatedAt=later.isoformat()))[0]
+        self.db.save('odds-finals','ncaab',{'results':[dict(self.row,homeScore=90,awayScore=70,
+                     providerUpdatedAt=later.isoformat())]},later)
+        final_id=self.db.latest('odds-finals','ncaab')['snapshotId']
+        grade['settlement']='loss' if grade['settlement']=='cover' else 'cover'
+        self.db.save('agent-validation-grade-ncaab','game',dict(eventId='game',protocol='cutoff-v1',
+                      registrationId=snap['snapshotId'],offer=grade,finalSnapshotId=final_id),later)
+        result=report(self.db,'ncaab',later)
+        self.assertEqual(result['invalidGrades'],1)
+        self.assertFalse(result['models'])
+        self.assertFalse(result['experiments'])
+
+    def test_grade_arithmetic_without_matching_source_receipt_is_not_enough(self):
+        self.setup_game()
+        register_due(self.db,self.now)
+        later=self.tip+timedelta(hours=3)
+        from backend.agent_cycle import settle
+        snap=self.db.latest('agent-validation-ncaab','game')
+        row=snap['data']
+        match=[q for q in row['offers'] if q['selection']==row['evaluation']['evaluatedOffer']['selection']]
+        grade=settle(match,dict(self.row,homeScore=90,awayScore=70,providerUpdatedAt=later.isoformat()))[0]
+        # The saved final has different scores, even though the claimed grade's arithmetic is valid.
+        self.db.save('odds-finals','ncaab',{'results':[dict(self.row,homeScore=91,awayScore=70,
+                     providerUpdatedAt=later.isoformat())]},later)
+        final_id=self.db.latest('odds-finals','ncaab')['snapshotId']
+        self.db.save('agent-validation-grade-ncaab','game',dict(eventId='game',protocol='cutoff-v1',
+                     registrationId=snap['snapshotId'],offer=grade,finalSnapshotId=final_id),later)
+        result=report(self.db,'ncaab',later)
+        self.assertEqual(result['invalidGrades'],1)
+        self.assertFalse(result['experiments'])
 
     def test_late_arriving_training_data_is_not_backfilled(self):
         self.setup_game(future_history=True)
@@ -101,7 +186,7 @@ class ProspectiveTests(TestCase):
     def test_stale_worker_receipt_is_not_healthy(self):
         self.db.save('scheduler-receipt','worker',{'status':'ok',
                     'finishedAt':(self.now-timedelta(hours=2)).isoformat()},self.now-timedelta(hours=2))
-        self.assertTrue(any('30 minutes' in a['detail'] for a in ops_health(self.db,self.now)['alerts']))
+        self.assertTrue(any('15 minutes' in a['detail'] for a in ops_health(self.db,self.now)['alerts']))
 
     def test_research_batch_advances_past_cached_games_and_checks_identity(self):
         games = [{**self.row,'eventId':str(i),'line':-3.5} for i in range(8)]

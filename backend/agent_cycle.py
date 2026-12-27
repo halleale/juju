@@ -264,7 +264,8 @@ def saved_upcoming(db, league, now):
         row=item['data']
         saved=timestamp(row.get('savedAt'))
         start=timestamp(row.get('researchCutoff') or row.get('kickoff'))
-        if saved and start and saved <= now < start <= saved+CAPTURE_WINDOW:
+        ingested = timestamp(item.get('ingestedAt'))
+        if saved and ingested and start and saved <= ingested <= now < start <= saved+CAPTURE_WINDOW:
             rows.setdefault(row['eventId'],row)
     return list(rows.values())
 
