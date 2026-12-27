@@ -6,8 +6,8 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 import os
 import uuid
 
-from backend.collection_control import worker_cycle, controlled_odds, period_contains
-from backend.providers import Providers
+from backend.collection_control import worker_cycle, controlled_odds, period_contains, diagnose_held_quota
+from backend.providers import Providers, request
 from backend.store import Store, BudgetExceeded
 
 NOW = datetime(2026, 12, 25, 18, tzinfo=timezone.utc)
@@ -30,6 +30,35 @@ class PeriodTests(TestCase):
         self.assertTrue(period_contains(PERIOD,datetime(2027,1,2,tzinfo=timezone.utc)))
         self.assertFalse(period_contains(PERIOD,datetime(2027,1,13,tzinfo=timezone.utc)))
         self.assertFalse(period_contains('2026-12',NOW))
+
+
+class QuotaDiagnosticTests(TestCase):
+    def test_observed_zero_debit_and_malformed_headers(self):
+        store = MagicMock(backend='postgres')
+        db = store.connect.return_value.__enter__.return_value
+        db.execute.return_value.fetchone.return_value = ('enabled',100,20000,PERIOD)
+        db.execute.return_value.fetchall.return_value = [('held-zero','quota-status',0)]
+        store.latest.return_value = None
+        client = MagicMock(store=store,transport=request,clock=lambda:NOW)
+        with patch.dict(os.environ,ENV,clear=True), patch('backend.collection_control.worker_owns_cycle',return_value=True), \
+                patch('backend.providers.urllib.request.urlopen',return_value=response(100,0)) as net:
+            observed=diagnose_held_quota(client)
+            self.assertEqual(observed['status'],'matches_ledger')
+            self.assertTrue(observed['paidCollectionHeld'])
+            self.assertEqual(net.call_count,1)
+            self.assertEqual(urlsplit(net.call_args.args[0].full_url).path,'/v4/sports/')
+            store.save.assert_called_once()
+            net.return_value.__enter__.return_value.headers={}
+            self.assertEqual(diagnose_held_quota(client)['status'],'unverified')
+            net.return_value=response(101,1)
+            charged=diagnose_held_quota(client)
+            self.assertEqual(charged['status'],'unexpected_debit')
+            store.latest.return_value={'ingestedAt':NOW.isoformat(),'data':charged}
+            self.assertEqual(diagnose_held_quota(client),charged)
+            self.assertEqual(net.call_count,3)
+            db.execute.return_value.fetchall.return_value=[('held-paid','nba:spreads',1)]
+            self.assertIsNone(diagnose_held_quota(client))
+            self.assertEqual(net.call_count,3)
 
 
 @skipUnless(os.getenv('JUJU_TEST_DATABASE_URL'), 'Dedicated PostgreSQL CI URL not configured')
@@ -83,6 +112,38 @@ class CollectionPostgresTests(TestCase):
         with self.db.connect() as db:
             self.assertEqual(db.execute("SELECT state FROM provider_claims").fetchone()[0],'pending')
 
+
+    def test_held_zero_quota_claim_has_bounded_read_only_diagnostic(self):
+        with self.db.connect() as db:
+            db.execute("INSERT INTO provider_claims(claim_id,provider,target,at,reserved,state) VALUES(%s,%s,%s,%s,%s,%s)",
+                       ('held-zero', 'odds', 'quota-status', NOW.isoformat(), 0, 'pending'))
+        with patch.dict(os.environ,ENV,clear=True), patch('backend.providers.urllib.request.urlopen',return_value=response(104,0)) as net:
+            client=Providers(self.db,clock=lambda:NOW)
+            self.assertIsNone(diagnose_held_quota(client))
+            with worker_cycle(self.db):
+                observed=diagnose_held_quota(client)
+                self.assertEqual(observed['status'],'mismatch')
+                self.assertEqual(observed['expectedUsed'],100)
+                self.assertEqual(observed['observedUsed'],104)
+                self.assertTrue(observed['paidCollectionHeld'])
+                self.assertEqual(diagnose_held_quota(client),observed)
+                with self.assertRaises(BudgetExceeded):
+                    controlled_odds(client,'https://api.the-odds-api.com/v4/sports/fixture/odds','nba:spreads',1)
+            self.assertEqual(net.call_count,1)
+            self.assertEqual(urlsplit(net.call_args.args[0].full_url).path,'/v4/sports/')
+        with self.db.connect() as db:
+            self.assertEqual(db.execute("SELECT expected_used FROM provider_control WHERE provider='odds'").fetchone()[0],100)
+            self.assertEqual(db.execute("SELECT state,actual FROM provider_claims").fetchone(),('pending',None))
+        self.assertEqual(self.db.latest('provider-quota-diagnostic','held-zero')['data'],observed)
+
+    def test_paid_pending_claim_never_probes(self):
+        with self.db.connect() as db:
+            db.execute("INSERT INTO provider_claims(claim_id,provider,target,at,reserved,state) VALUES(%s,%s,%s,%s,%s,%s)",
+                       ('held-paid', 'odds', 'nba:spreads', NOW.isoformat(), 1, 'pending'))
+        with patch.dict(os.environ,ENV,clear=True), patch('backend.providers.urllib.request.urlopen') as net:
+            with worker_cycle(self.db):
+                self.assertIsNone(diagnose_held_quota(Providers(self.db,clock=lambda:NOW)))
+            net.assert_not_called()
 
     def test_ai_budget_durable_claim_on_postgres(self):
         from backend.ai_budget import execute, ResearchHeld, MODEL, PRICING_URL, TOOLS_PRICING_URL

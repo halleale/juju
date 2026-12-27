@@ -100,6 +100,11 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
+        if collect and client.transport is request:
+            from .collection_control import diagnose_held_quota
+            diagnostic = diagnose_held_quota(client)
+            if diagnostic:
+                receipt['oddsQuotaDiagnostic'] = diagnostic
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
