@@ -81,6 +81,30 @@ class ScheduleFeedTests(TestCase):
         self.assertFalse(detail['recommendationsEnabled'])
         self.assertIsNone(self.db.latest('agent-decision','ncaab'))
 
+    def test_official_nba_source_reuses_existing_verified_snapshot(self):
+        from backend.schedule_feed import NBA_SOURCE
+        game={'gameId':'0022601216','home':'CHA','away':'NYK',
+              'tip':'2026-12-26T21:00:00+00:00','status':1}
+        self.db.save('nba-official-schedule',DAY,{'games':[game]},NOW)
+        rows,coverage=observed(self.db,'nba',NOW)
+        self.assertEqual(coverage['source'],NBA_SOURCE)
+        self.assertEqual(coverage['observedDays'],[DAY])
+        self.assertEqual(rows[0]['home'],'Charlotte Hornets')
+        self.assertEqual(rows[0]['away'],'New York Knicks')
+        self.assertTrue(rows[0]['scheduleOnly'])
+        client=Providers(self.db,transport=lambda _:self.fail('No network needed'),clock=lambda:NOW)
+        self.assertEqual(collect_one(client,'nba')['scheduled'],1)
+        market={**rows[0],'eventId':'odds-id'}
+        self.assertEqual(observed(self.db,'nba',NOW,[market])[0],[])
+
+    def test_diagnostics_distinguish_schema_and_http_without_leaking_url(self):
+        from backend.schedule_feed import failure_reason
+        with self.assertRaises(ProviderError) as caught:
+            parse(fixture('nba'),'ncaab',DAY)
+        self.assertEqual(failure_reason(caught.exception),'league_mismatch')
+        self.assertEqual(failure_reason(ProviderError('Provider returned HTTP 403; check access, plan coverage, and quota.')),'http_403')
+        self.assertEqual(failure_reason(ProviderError('https://example.com/?key=secret')),'transport_or_source_unavailable')
+
     def test_failures_leave_old_observation_and_rotate(self):
         def fail(_): raise ProviderError('offline')
         client=Providers(self.db,transport=fail,clock=lambda:NOW)
