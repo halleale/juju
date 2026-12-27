@@ -123,8 +123,11 @@ class Fixture:
                                "viewerName": "Fixture owner" if self.private and self.signed_in else ""})
             return
         if path == "auth/google/start":
-            # Simulate canceled OAuth without reaching the real identity provider.
-            route.fulfill(status=303, headers={"Location": ORIGIN + "/?signin=google_failed"}, body="")
+            # WebKit cannot fulfill intercepted requests with a redirect status.
+            # A fixture-local page simulates the provider returning after cancellation.
+            # The actual HTTP 303 and callback security are covered by backend tests.
+            route.fulfill(status=200, content_type="text/html",
+                          body="<script>window.location.replace(\'/?signin=google_failed\')</script>")
             return
         if path == "auth/email/request":
             assert req.post_data_json["email"] == "fixture@example.invalid"
