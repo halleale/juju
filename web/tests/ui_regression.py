@@ -119,7 +119,12 @@ class Fixture:
         if path == "auth/status":
             self.reply(route, {"loginEnabled": self.private, "loopbackDev": not self.private,
                                "emailLoginEnabled": self.private, "emailLoginRequired": self.private,
+                               "googleLoginEnabled": self.private,
                                "viewerName": "Fixture owner" if self.private and self.signed_in else ""})
+            return
+        if path == "auth/google/start":
+            # Simulate canceled OAuth without reaching the real identity provider.
+            route.fulfill(status=303, headers={"Location": ORIGIN + "/?signin=google_failed"}, body="")
             return
         if path == "auth/email/request":
             assert req.post_data_json["email"] == "fixture@example.invalid"
@@ -458,7 +463,13 @@ def auth_and_accessibility(browser):
     try:
         page.goto(ORIGIN)
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
+        google = page.get_by_role("button", name="Sign in with Google")
+        expect(google).to_be_visible()
+        assert google.bounding_box()["height"] >= 44
         no_overflow(page)
+        google.click()
+        expect(page.get_by_text("Google sign-in did not complete. Try again or use your email.")).to_be_visible()
+        assert f.hits["auth/google/start"] == 1 and "google_failed" not in page.url
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
         page.get_by_role("button", name="Email me a sign-in link").click()
         expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()

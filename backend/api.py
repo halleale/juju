@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
@@ -54,7 +54,8 @@ async def lifespan(_app):
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
 PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/health/worker', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
                 ('/api/cron/cycle', 'GET'), ('/api/auth/email/request', 'POST'),
-                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST')}
+                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST'),
+                ('/api/auth/google/start', 'GET'), ('/api/auth/google/callback', 'GET')}
 
 
 class LoginBody(BaseModel):
@@ -251,6 +252,7 @@ def auth_status(request: Request):
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
     return {'loginEnabled': password_login and not hosted and not email_auth.mode(),
             'emailLoginEnabled': bool(email_auth.mode() and email_auth.configuration()),
+            'googleLoginEnabled': bool(email_auth.google_redirect()),
             'emailLoginRequired': email_auth.mode(),
             'loopbackDev': not local_auth_mode() and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
             'gatewayEnabled': gateway_enabled(),
@@ -316,10 +318,43 @@ def email_link(body: EmailLinkBody):
     return _email_session(config)
 
 
-def _email_session(config):
+@app.get('/api/auth/google/start')
+def google_start():
+    redirect = email_auth.google_redirect()
+    config = _email_auth_config()
+    if not redirect or not config:
+        return RedirectResponse('/?signin=google_failed', status_code=303)
+    location, verifier = email_auth.google_authorize(config, redirect)
+    response = RedirectResponse(location, status_code=303, headers={'Referrer-Policy':'no-referrer'})
+    response.set_cookie(email_auth.GOOGLE_COOKIE, verifier, httponly=True, secure=True,
+                        samesite='lax', path='/', max_age=email_auth.GOOGLE_TTL)
+    return response
+
+
+@app.get('/api/auth/google/callback')
+def google_callback(request: Request):
+    config = _email_auth_config()
+    verifier = request.cookies.get(email_auth.GOOGLE_COOKIE, '')
+    code = request.query_params.get('code', '')
+    accepted = bool(email_auth.google_redirect() and config and not request.query_params.get('error')
+                    and email_auth.verify_google(code, verifier, config))
+    response = RedirectResponse('/' if accepted else '/?signin=google_failed',
+                                status_code=303, headers={'Referrer-Policy':'no-referrer'})
+    response.delete_cookie(email_auth.GOOGLE_COOKIE, httponly=True, secure=True,
+                           samesite='lax', path='/')
+    if accepted:
+        _set_owner_cookie(response, config)
+    return response
+
+
+def _set_owner_cookie(response, config):
     token = issue_token(config[3], hours=12, method='supabase_otp')
-    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'})
     response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
+
+
+def _email_session(config):
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'})
+    _set_owner_cookie(response, config)
     return response
 
 
@@ -328,6 +363,7 @@ def logout():
     response = JSONResponse({'ok': True})
     response.delete_cookie(COOKIE, secure=email_auth.mode() or os.getenv('JUJU_COOKIE_SECURE') == '1',
                            httponly=True, samesite='lax')
+    response.delete_cookie(email_auth.GOOGLE_COOKIE, httponly=True, secure=True, samesite='lax', path='/')
     return response
 
 

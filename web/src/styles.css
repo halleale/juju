@@ -617,3 +617,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .pick-play .pick-title{color:var(--accent)}
 .pick-lean{border-color:#886a42;background:#30291d}
 .pick-lean .pick-title{color:var(--lean)}
+
+.login button.google-signin { background:#fff; color:#1f1f1f; border:1px solid #747775; font-weight:600; }
+.login button.google-signin:focus-visible { outline:2px solid #4285f4; outline-offset:2px; }
+.signin-divider { color:var(--muted); font-size:12px; }
