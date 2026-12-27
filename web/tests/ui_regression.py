@@ -362,7 +362,7 @@ def coverage_and_watch(browser):
         expect(search).to_have_value("NFL Fixture Away 99")
         pending_card = page.locator(".game-card")
         expect(pending_card).to_have_count(1)
-        expect(pending_card.get_by_text("Research pending")).to_be_visible()
+        expect(pending_card.locator(".pick-title")).to_have_text("Research pending")
         expect(pending_card.locator(".team-price")).to_have_count(0)
         pending_card.get_by_role("button", name="Add matchup to watchlist").click()
         page.get_by_role("link", name="Watchlist (1)").click()
@@ -371,6 +371,7 @@ def coverage_and_watch(browser):
         expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_be_visible()
         page.locator(".game-card-link").click()
         expect(page.get_by_text("No verified matchup briefing or current quote is shown yet.", exact=False)).to_be_visible()
+        expect(page.locator(".pick-title")).to_have_text("Research pending")
         page.get_by_role("button", name="Remove matchup from watchlist").click()
         page.get_by_role("link", name="Upcoming games").click()
         expect(page.get_by_text("No followed games match these filters.", exact=False)).to_be_visible()
@@ -380,6 +381,37 @@ def coverage_and_watch(browser):
         print("FAILED coverage_and_watch:", page.url, page.locator("body").inner_text()[:1800], flush=True)
         page.screenshot(path=str(OUT / "coverage_and_watch-failure.png"), animations="disabled")
         raise
+    finally:
+        ctx.close()
+
+
+def pick_presentation(browser):
+    ctx, page, f = make_page(browser, width=390, mobile=True)
+    try:
+        f.data["recommendationsEnabled"] = True
+        game_row = f.data["leagues"]["nfl"]["games"][0]
+        game_row.update(publishPicks=True, recommendationsEnabled=True, pick={
+            "tier": "PLAY", "label": "PLAY", "market": "Spread", "modelValidated": True,
+            "recommendationsEnabled": True, "selection": game_row["away"], "line": 3.5,
+            "odds": -110, "bookKey": "fanduel", "why": "Synthetic validated pick fixture only."
+        })
+        # A stored draft must never surface just because odds and a PLAY tier exist.
+        other = f.data["leagues"]["nba"]["games"][0]
+        other.update(publishPicks=False, recommendationsEnabled=False, pick=deepcopy(game_row["pick"]))
+        page.goto(ORIGIN)
+        expect(page.locator(".game-card .pick-title").first).to_have_text("NFL Fixture Away 00 +3.5")
+        expect(page.locator(".game-card .pick-price").first).to_have_text("Pick · Spread · -110 · FanDuel")
+        expect(page.locator(".game-card .pick-play")).to_have_count(1)
+        expect(page.get_by_text("No published pick", exact=True)).to_have_count(2)
+        page.locator(".game-card-link").first.click()
+        expect(page.locator(".hero .pick-title")).to_have_text("NFL Fixture Away 00 +3.5")
+        expect(page.get_by_text("Synthetic validated pick fixture only.", exact=False)).to_be_visible()
+        no_overflow(page)
+        # A direct link must respect the same gate, even if a draft has a PLAY tier.
+        page.goto(ORIGIN + "/games/nba/nba-0")
+        expect(page.locator(".hero .pick-title")).to_have_text("No published pick")
+        expect(page.locator(".hero .pick-price")).to_have_count(0)
+        f.check()
     finally:
         ctx.close()
 
@@ -450,7 +482,7 @@ def auth_and_accessibility(browser):
           const luminance = rgb => rgb.slice(0,3).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4})
             .reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
           const parts = value => (value.match(/[\d.]+/g)||[]).map(Number);
-          return ['.game-card .team-name > span:last-child','.game-card .badge','.game-card .saved-label','.slate-caption span']
+          return ['.game-card .team-name > span:last-child','.game-card .badge','.game-card .saved-label','.game-card .pick-title','.game-card .pick-label','.slate-caption span']
             .map(selector=>{
               const el=document.querySelector(selector), foreground=parts(getComputedStyle(el).color);
               let node=el, background=[];
@@ -495,6 +527,7 @@ def main():
                 large_slate(browser, name)
                 failures(browser, name)
                 coverage_and_watch(browser)
+                pick_presentation(browser)
                 chat(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)

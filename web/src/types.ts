@@ -90,6 +90,8 @@ export type Game = {
   savedAt: string;
   sourceUrl?: string;
   verdictLabel: string;
+  recommendationsEnabled?: boolean;
+  publishPicks?: boolean;
   researchStatus: string;
   featuredOffer?: Offer | null;
   offers: Offer[];
@@ -134,6 +136,9 @@ export type Game = {
   };
   pick?: {
     tier: 'PLAY' | 'LEAN' | 'PASS' | 'NOT_EVALUATED';
+    market?: string;
+    modelValidated?: boolean;
+    recommendationsEnabled?: boolean;
     label: string;
     selection?: string;
     line?: number | null;

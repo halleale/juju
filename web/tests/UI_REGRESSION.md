@@ -7,6 +7,7 @@ The `ui-regression` GitHub Actions job runs every pull request and main push usi
 - 66 matchups across NFL, NBA and men's college basketball; search, sport/date handling, lazy detail and cached navigation.
 - Empty official versus unverified schedules, stale observations, pending game detail, watchlist save/remove and reload.
 - Network disconnection, 503, invalid JSON, a simulated 25-second request timeout, expired session, and matchup retry.
+- Explicit pick status on card and detail: draft/unpublished picks are blocked, validated synthetic picks show exact selection, line, odds and sportsbook, schedule-only games stay pending.
 - Exact matchup identity and scoped conversation history, failed chat send and retry, long responses and clear.
 - Mocked owner email link request/exchange, credential fragment removal and sign-out; narrow layout, keyboard interaction, named controls, 44px icon targets, and 4.5:1 contrast for selected primary card labels.
 - Checked-in Chromium image baselines at phone and desktop viewport sizes. A failed run uploads actual images and pixel diffs.
