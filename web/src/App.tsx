@@ -1,5 +1,5 @@
 import { createContext, FormEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router-dom';
 import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, loadSlateSummary, login,
   promoteChallenger, rollbackChampion, saveBankroll, loadChat, clearChat, requestEmailCode, exchangeEmailLink, logout,
@@ -218,7 +218,12 @@ function SlatePage({watched=false}: {watched?:boolean}) {
   const {ids} = useContext(WatchContext);
   const [error,setError] = useState('');
   const [refreshing,setRefreshing] = useState(false);
-  const search = params.get('q') || '';
+  // Keep the text input synchronous while router transitions update the shareable URL.
+  const [search,setSearch] = useState(() => params.get('q') || '');
+  const navigationType = useNavigationType();
+  useEffect(()=>{
+    if(navigationType!=='REPLACE')setSearch(params.get('q') || '');
+  },[navigationType,params]);
   const active = useRef(false);
   const inFlight = useRef(false);
   const watchOnly = watched || params.get('watch') === '1';
@@ -226,8 +231,13 @@ function SlatePage({watched=false}: {watched?:boolean}) {
   const today = dateKey(new Date().toISOString());
   const requestedDate = params.get('date') || '';
   const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)&&Number.isFinite(Date.parse(requestedDate)) ? requestedDate : (params.get('when')==='upcoming' || watchOnly ? '' : today);
-  function filter(key:string,value?:string) {
+  function currentParams() {
     const next = new URLSearchParams(params);
+    if(search)next.set('q',search);else next.delete('q');
+    return next;
+  }
+  function filter(key:string,value?:string) {
+    const next = currentParams();
     if(value) next.set(key,value); else next.delete(key);
     setParams(next,{replace:true});
   }
@@ -264,7 +274,7 @@ function SlatePage({watched=false}: {watched?:boolean}) {
   return <section>
     <div className="page-heading"><h2 className="page-title">{watchOnly?'Watchlist':'Games'}</h2><button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':<><Icon name="refresh"/> Refresh</>}</button></div>
     <div className="sport-tabs" aria-label="Filter by sport">{LEAGUES.map(item=><button key={item} className={'chip '+((!league&&item==='all')||league===item?'active':'')} aria-pressed={(!league&&item==='all')||league===item} onClick={()=>filter('league',item==='all'?undefined:item)}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
-    <div className="slate-controls"><label className="sr-only" htmlFor="game-search">Find a team</label><input id="game-search" type="search" placeholder="Find a team" value={search} onChange={e=>filter('q',e.target.value)}/><label className="sr-only" htmlFor="game-date">Game date (ET)</label><select id="game-date" value={selectedDate} onChange={e=>{const next=new URLSearchParams(params);if(e.target.value){next.set('date',e.target.value);next.delete('when');}else{next.delete('date');next.set('when','upcoming');}setParams(next,{replace:true});}}><option value="">All upcoming</option>{[...new Set([...dates, ...(selectedDate?[selectedDate]:[])])].sort().map(date=><option key={date} value={date}>{date===today?'Today · ':''}{new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'))}</option>)}</select></div>
+    <div className="slate-controls"><label className="sr-only" htmlFor="game-search">Find a team</label><input id="game-search" type="search" placeholder="Find a team" value={search} onChange={e=>{setSearch(e.target.value);filter('q',e.target.value);}}/><label className="sr-only" htmlFor="game-date">Game date (ET)</label><select id="game-date" value={selectedDate} onChange={e=>{const next=currentParams();if(e.target.value){next.set('date',e.target.value);next.delete('when');}else{next.delete('date');next.set('when','upcoming');}setParams(next,{replace:true});}}><option value="">All upcoming</option>{[...new Set([...dates, ...(selectedDate?[selectedDate]:[])])].sort().map(date=><option key={date} value={date}>{date===today?'Today · ':''}{new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'))}</option>)}</select></div>
     <div className="slate-options"><button className={'chip '+(onlyResearch?'active':'')} aria-pressed={onlyResearch} onClick={()=>filter('research',onlyResearch?undefined:'1')}>Research available</button>{!watchOnly&&<Link className="chip" to="/watchlist">Watchlist ({ids.length})</Link>}<span className="meta">Dates ET</span></div>
     {error&&<div className="notice warn" role="alert">{data?'Showing previously loaded games. ':''}{error} <button className="chip" onClick={reload}>Retry</button></div>}
     {!data&&!error&&<Skeleton/>}
