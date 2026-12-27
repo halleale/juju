@@ -93,9 +93,9 @@ img, svg { max-width: 100%; }
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
   background: #0e1b28;
   border-top: 1px solid var(--line);
 }
@@ -617,3 +617,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .pick-play .pick-title{color:var(--accent)}
 .pick-lean{border-color:#886a42;background:#30291d}
 .pick-lean .pick-title{color:var(--lean)}
+
+/* Discover and matchup research use the existing Juju palette and card system. */
+.discover-page .page-copy { max-width: 52rem; }
+.discover-overview { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.discover-result { min-width:0; }
+.discover-reason { margin: 0 0 5px; }
+.discover-more { margin-top: 18px; }
+.discover-links { display:flex; flex-wrap:wrap; gap:8px; }
+.comparison-table,.saved-books { display:grid; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.comparison-row { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr); gap:8px; align-items:center; text-align:center; padding:12px 8px; border-bottom:1px solid var(--line); }
+.comparison-row:last-child,.saved-book-row:last-child { border-bottom:0; }
+.comparison-row strong { font-size:clamp(16px,2.5vw,22px); font-variant-numeric:tabular-nums; }
+.comparison-head { background:var(--bg-elev); font-weight:650; font-size:12px; overflow-wrap:anywhere; }
+.comparison-row span { min-width:0; overflow-wrap:anywhere; }
+.comparison-row small { display:block; font-size:11px; margin-top:4px; color:var(--dim); }
+.saved-book-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,.8fr); align-items:center; gap:6px; padding:12px 8px; border-bottom:1px solid var(--line); font-size:13px; overflow-wrap:anywhere; }
+.saved-book-row:first-child { background:var(--bg-elev); font-weight:650; }

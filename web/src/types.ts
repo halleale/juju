@@ -118,7 +118,7 @@ export type Game = {
     bestUsOffer?: { bookKey?: string; selection?: string; line?: number; odds?: number } | null;
     edgeVsSharp?: number | null;
   };
-  matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string }> };
+  matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string; sourceUrl?: string; observedAt?: string; values?: Record<string, unknown> }> };
   sizing?: Sizing;
   latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string; at?: string; availability?: Array<{detail: string; sourceUrl?: string}> };
   lessons?: Array<{ classification: string; subtype: string; lesson: string }>;

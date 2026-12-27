@@ -61,3 +61,55 @@ export function pickSummary(game: Game, enabled = true, now = Date.now()): PickS
     status: pick.tier === 'PLAY' ? 'play' : 'lean',
   };
 }
+
+
+/** Curate saved research, never infer a recommendation from a quote or a missing report. */
+export function discoverResearch(games: Game[], watched: string[], now: number, day: string, limit = 12): Game[] {
+  if (!Number.isFinite(now)) return [];
+  const date = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+  const dayAt = (at:number) => {const p=date.formatToParts(at);return ['year','month','day'].map(k=>p.find(part=>part.type===k)?.value).join('-');};
+  const score = (g: Game) => g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' ? 1 : 0;
+  const unique = new Map<string,Game>();
+  for (const g of games) {
+    const start = Date.parse(g.kickoff);
+    if (g.sample || g.scheduleOnly || !score(g) || !Number.isFinite(start) || start <= now || dayAt(start) !== day) continue;
+    const key = watchId(g.league,g.eventId);
+    const prior = unique.get(key);
+    if (!prior || score(g)>score(prior) || (score(g)===score(prior) && Date.parse(g.savedAt)>Date.parse(prior.savedAt))) unique.set(key,g);
+  }
+  return [...unique.values()].sort((a,b) =>
+    Number(watched.includes(watchId(b.league,b.eventId)))-Number(watched.includes(watchId(a.league,a.eventId))) ||
+    score(b)-score(a) || Date.parse(a.kickoff)-Date.parse(b.kickoff) || a.eventId.localeCompare(b.eventId)
+  ).slice(0,limit);
+}
+
+export type ComparisonMetric = { label:string; away:number; home:number; decimals:number; suffix?:string; sourceUrl:string; observedAt:string };
+const finite = (v:unknown): v is number => typeof v==='number' && Number.isFinite(v);
+const record = (v:unknown): Record<string,unknown> => v && typeof v==='object' && !Array.isArray(v) ? v as Record<string,unknown> : {};
+/** Only compare explicitly sourced, paired values from the same stored factor. */
+export function matchupComparisons(game:Game, now=Date.now()):ComparisonMetric[] {
+  if(game.sample || game.scheduleOnly || !Number.isFinite(Date.parse(game.kickoff))) return [];
+  const metrics:ComparisonMetric[]=[];
+  for(const f of game.matchupDepth?.factors || []) {
+    const observed=Date.parse(f.observedAt || '');
+    if(f.status!=='verified' || !f.sourceUrl?.startsWith('https://') || !Number.isFinite(observed) || observed>now || observed>=Date.parse(game.kickoff)) continue;
+    const v=record(f.values), home=record(v.home), away=record(v.away);
+    const add=(label:string,a:unknown,h:unknown,decimals=1,suffix?:string,multiplier=1)=>{
+      if(finite(a)&&finite(h)) metrics.push({label,away:a*multiplier,home:h*multiplier,decimals,suffix,sourceUrl:f.sourceUrl!,observedAt:f.observedAt!});
+    };
+    if(game.league==='nfl' && f.id==='nfl_matchup_efficiency'){
+      add('Adjusted passing EPA / dropback',away.passOff,home.passOff,3);
+      add('Adjusted passing EPA allowed',away.passAllowed,home.passAllowed,3);
+      add('Sack rate taken',away.sackTakenRate,home.sackTakenRate,1,'%',100);
+      add('Sack rate made',away.sackMadeRate,home.sackMadeRate,1,'%',100);
+      add('Games in sample',away.games,home.games,0);
+    }
+    if(game.league==='nba' && f.id==='nba_pace_net'){
+      add('Pace',away.pace,home.pace);
+      add('Net rating',away.netRating,home.netRating);
+    }
+    if(game.league==='ncaab' && f.id==='ncaab_efficiency')add('Adjusted efficiency margin',v.away,v.home);
+    if(game.league==='ncaab' && f.id==='ncaab_tempo')add('Adjusted tempo',v.away,v.home);
+  }
+  return metrics;
+}

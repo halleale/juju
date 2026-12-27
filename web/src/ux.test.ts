@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
@@ -44,5 +44,32 @@ describe('pick presentation', () => {
     expect(pickSummary({...published,pick:{...published.pick!,tier:'PASS'}},true,now).title).toBe('Pass · no bet');
     expect(pickSummary({...published,scheduleOnly:true},true,now).status).toBe('pending');
     expect(pickSummary({...published,sample:true},true,now).title).toBe('Sample only');
+  });
+});
+
+describe('discovery and sourced comparisons',()=>{
+  const now=Date.parse('2026-12-26T12:00:00Z');
+  it('ranks followed games then sourced context, excludes past, pending, future-date and samples',()=>{
+    const partial={...base,eventId:'partial',researchStatus:'partial'};
+    const items=[base,partial,{...base,eventId:'sample',sample:true},{...base,eventId:'pending',scheduleOnly:true},
+      {...base,eventId:'past',kickoff:'2026-12-26T11:00:00Z'},{...base,eventId:'tomorrow',kickoff:'2026-12-27T06:00:00Z'},
+      {...base,eventId:'market',researchStatus:'market_only'},base];
+    expect(discoverResearch(items,['nfl:partial'],now,'2026-12-26').map(g=>g.eventId)).toEqual(['partial','x']);
+    expect(discoverResearch(items,[],now,'2026-12-26',1)).toEqual([base]);
+  });
+  it('only shows verified numeric pairs with pregame source timestamps',()=>{
+    const factor={id:'nfl_matchup_efficiency',status:'verified',detail:'Saved',sourceUrl:'https://example.invalid',observedAt:'2026-12-26T10:00:00Z',
+      values:{away:{passOff:0.1,passAllowed:-0.2,sackTakenRate:0.05},home:{passOff:0.2,passAllowed:0.3,sackTakenRate:0.1}}};
+    const game={...base,matchupDepth:{factors:[factor]}};
+    expect(matchupComparisons(game,now)).toMatchObject([{label:'Adjusted passing EPA / dropback',away:0.1,home:0.2},{label:'Adjusted passing EPA allowed',away:-0.2,home:0.3},{label:'Sack rate taken',away:5,home:10}]);
+    for(const bad of [{status:'partial'},{sourceUrl:''},{observedAt:'2026-12-26T13:00:00Z'},{values:{away:{passOff:0.1},home:{}}}]){
+      expect(matchupComparisons({...game,matchupDepth:{factors:[{...factor,...bad}]}},now)).toEqual([]);
+    }
+    expect(matchupComparisons({...game,sample:true},now)).toEqual([]);
+  });
+  it('handles sourced basketball metrics without inventing missing values',()=>{
+    const shared={status:'verified',detail:'Saved',sourceUrl:'https://example.invalid',observedAt:'2026-12-26T10:00:00Z'};
+    expect(matchupComparisons({...base,league:'nba',matchupDepth:{factors:[{...shared,id:'nba_pace_net',values:{away:{pace:99,netRating:-3},home:{pace:101,netRating:5}}}]}},now)).toMatchObject([{label:'Pace',away:99,home:101},{label:'Net rating',away:-3,home:5}]);
+    expect(matchupComparisons({...base,league:'ncaab',matchupDepth:{factors:[{...shared,id:'ncaab_efficiency',values:{away:3,home:9}}]}},now)).toMatchObject([{label:'Adjusted efficiency margin',away:3,home:9}]);
   });
 });

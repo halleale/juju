@@ -240,6 +240,10 @@ def visual(browser):
             expect(page.get_by_role("heading", name="Saved market observation for nfl-0.")).to_be_visible()
             snapshot(page, f"matchup-{width}")
             no_overflow(page)
+            page.goto(ORIGIN + "/discover")
+            expect(page.locator(".discover-result")).to_have_count(3)
+            snapshot(page, f"discover-{width}")
+            no_overflow(page)
             f.check()
         finally:
             ctx.close()
@@ -453,6 +457,40 @@ def chat(browser):
         ctx.close()
 
 
+
+def discovery_and_comparison(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
+    try:
+        row = f.data["leagues"]["nfl"]["games"][0]
+        row["matchupDepth"] = {"factors": [{"id": "nfl_matchup_efficiency", "status": "verified",
+            "detail": "Fixture paired metrics", "sourceUrl": "https://example.invalid/stats", "observedAt": AT,
+            "values": {"away": {"passOff": 0.1}, "home": {"passOff": -0.2}}}]}
+        f.data["leagues"]["nfl"]["games"].append({**game("nfl", 88), "sample": True})
+        page.goto(ORIGIN + "/discover")
+        expect(page.locator(".discover-result")).to_have_count(3)
+        assert f.hits["slate"] == 1 and not any(k.startswith("games/") for k in f.hits), f.hits
+        page.get_by_role("button", name="NFL", exact=True).click()
+        expect(page.locator(".discover-result")).to_have_count(1)
+        page.locator(".discover-result .game-card-link").click()
+        expect(page.get_by_role("table", name="Saved team statistics")).to_be_visible()
+        expect(page.get_by_role("cell", name="0.100", exact=True)).to_be_visible()
+        expect(page.get_by_role("cell", name="-0.200", exact=True)).to_be_visible()
+        no_overflow(page)
+        page.get_by_role("tab", name="Market").click()
+        expect(page.get_by_role("table", name="Saved sportsbook quotes")).to_be_visible()
+        expect(page.get_by_role("cell", name="-3.5 · -110")).to_be_visible()
+        page.get_by_role("link", name="Slate", exact=False).click()
+        expect(page.get_by_role("button", name="NFL", exact=True)).to_have_attribute("aria-pressed","true")
+        expect(page.locator(".discover-result")).to_have_count(1)
+        f.failures["slate"] = 401
+        page.get_by_role("button", name="Refresh").click()
+        expect(page.get_by_role("alert")).to_contain_text("Session expired")
+        expect(page.locator(".discover-result")).to_have_count(0)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def auth_and_accessibility(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True, private=True)
     try:
@@ -529,6 +567,7 @@ def main():
                 coverage_and_watch(browser)
                 pick_presentation(browser)
                 chat(browser)
+                discovery_and_comparison(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)
             finally:
