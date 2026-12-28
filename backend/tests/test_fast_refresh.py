@@ -77,3 +77,22 @@ class FastRefreshTests(TestCase):
             again = client.post('/api/refresh?stage=research')
             self.assertEqual(again.status_code, 200)
             self.assertFalse(again.json()['ok'])
+
+    def test_worker_report_survives_a_later_failure_on_a_keyless_web_host(self):
+        from backend.research_view import _web_research_status
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(str(Path(temp.name) / 'keyless.sqlite'))
+        first = dict(league='nba',eventId='one',home='Home',away='Away',kickoff=(NOW+timedelta(hours=5)).isoformat())
+        second = dict(first,eventId='two')
+        saved = {'nba':[first,second], 'ncaab':[], 'nfl':[]}
+        store.save('web-research','nba:one',dict(first, state='live', verification='ai_summary_not_independently_verified',
+                   sources=['https://example.org/source'], researchedAt=NOW.isoformat()),NOW)
+        store.save('web-research','nba:two',dict(second,state='unavailable',reason='research_missing_native_citations',
+                   researchedAt=(NOW+timedelta(seconds=30)).isoformat()),NOW+timedelta(seconds=30))
+        with patch.dict(os.environ,{},clear=True):
+            status = _web_research_status(store,NOW+timedelta(minutes=1),saved)
+            self.assertEqual((status['state'],status['configured'],status['recentGames']),('live',True,1))
+            self.assertEqual(_web_research_status(store,NOW+timedelta(hours=4),saved)['state'],'stale')
+            first['home'] = 'Different'
+            self.assertEqual(_web_research_status(store,NOW+timedelta(minutes=1),saved)['state'],'unavailable')
