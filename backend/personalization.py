@@ -65,6 +65,8 @@ def append_turn(store, owner, context, question, reply):
         row = db.execute(store._sql('SELECT body FROM personal_chat WHERE owner=? AND context_key=?'), (owner, context)).fetchone()
         turns = json.loads(row[0]) if row else []
         safe_reply = {k: reply[k] for k in ('answer', 'citations', 'recommendationsEnabled', 'demoFixtures', 'generatedAt') if k in reply}
+        if reply.get('needsMatchup') is True:
+            safe_reply['needsMatchup'] = True
         if reply.get('game'):
             safe_reply['game'] = {k: reply['game'][k] for k in ('league', 'eventId') if k in reply['game']}
         turns = (turns + [{'question': question, 'reply': safe_reply}])[-MAX_TURNS:]

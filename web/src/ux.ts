@@ -16,7 +16,7 @@ export function relativeAge(timestamp?: string | null, now = Date.now()): string
   return `${Math.floor(minutes / 1440)}d ago`;
 }
 export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info' | 'warning'; priority: number } {
-  if (game.scheduleOnly && !game.sample) return {label:'Research pending',tone:'neutral',priority:0};
+  if (game.scheduleOnly && !game.sample) return {label:'Schedule only',tone:'neutral',priority:0};
   if (game.sample) return { label: 'Sample', tone: 'neutral', priority: 0 };
   if (game.nextCheck && game.nextCheck.status !== 'resolved' && game.nextCheck.status !== 'closed') return { label: 'Follow-up pending', tone: 'warning', priority: 3 };
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
@@ -43,7 +43,7 @@ export function bookLabel(book?: string): string {
 export type PickSummary = { title: string; detail: string; price?: string; status: 'pending' | 'unpublished' | 'pass' | 'play' | 'lean' };
 export function pickSummary(game: Game, enabled = true, now = Date.now()): PickSummary {
   if (game.sample) return {title:'Sample only',detail:'Illustrative data, not a published pick.',status:'unpublished'};
-  if (game.scheduleOnly) return {title:'Research pending',detail:'No evaluated pick or verified quote yet.',status:'pending'};
+  if (game.scheduleOnly) return {title:'Not evaluated',detail:'No verified market quote is available.',status:'pending'};
   const pick = game.pick;
   const unpublished: PickSummary = {title:'No published pick',detail:'A validated recommendation is not available. Saved odds are market information, not a pick.',status:'unpublished'};
   if (!enabled || game.publishPicks !== true || game.recommendationsEnabled !== true || pick?.modelValidated !== true ||

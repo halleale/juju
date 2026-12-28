@@ -6,7 +6,7 @@ service for worker health, or from the deployed web service for release checks.
 """
 import argparse
 import json
-from .operational_status import worker_health, budget_health, archive_inventory, pregame_alerts
+from .operational_status import collection_health, worker_health, budget_health, archive_inventory, pregame_alerts
 from .providers import timestamp
 from .release_verification import valid_revision, verify_staging_release
 from .store import open_store, utcnow
@@ -18,6 +18,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
+    mode.add_argument('--collection', action='store_true', help='Require active collection and check consecutive feed failures')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
     parser.add_argument('--odds-pilot', action='store_true', help='Verify the explicitly approved existing odds-only cron pilot instead of held staging')
     parser.add_argument('--since', help='Timezone-aware cutoff taken before starting the rollout')
@@ -39,7 +40,10 @@ def main(argv=None):
                 db.check_ready()
                 result = {'worker': worker_health(db, now)}
                 healthy = result['worker']['healthy']
-                if not args.probe:
+                if args.collection:
+                    result['collection'] = collection_health(db, now, result['worker'])
+                    healthy = result['collection']['healthy']
+                elif not args.probe:
                     result.update(budget=budget_health(db, now), pregameAlerts=pregame_alerts(db, now))
                     if args.inventory:
                         result['archive'] = archive_inventory(db)

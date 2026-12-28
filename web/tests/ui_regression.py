@@ -346,6 +346,7 @@ def failures(browser, engine):
 def coverage_and_watch(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
     try:
+        f.data["marketUpdates"] = "paused"
         f.data["leagues"]["nfl"]["coverage"].update(marketSnapshotStatus="stale", marketSnapshotAt=(NOW-timedelta(hours=8)).isoformat())
         tomorrow = (NOW+timedelta(days=1)).isoformat()
         f.data["leagues"]["nba"]["games"] = [game("nba", 55, pending=True, kickoff=tomorrow)]
@@ -354,6 +355,10 @@ def coverage_and_watch(browser):
         f.data["leagues"]["ncaab"]["scheduleCoverage"].update(state="unavailable", officialComplete=False)
         page.goto(ORIGIN)
         expect(page.get_by_text("Saved scan is stale", exact=False)).to_be_visible()
+        expect(page.get_by_text("Odds updates are paused.", exact=True)).to_have_count(1)
+        f.data["marketUpdates"] = "scheduled"
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.get_by_text("Odds updates are paused.", exact=True)).to_have_count(0)
         page.get_by_role("button", name="NBA", exact=True).click()
         expect(page.get_by_text("No games listed for this date.")).to_be_visible()
         page.get_by_label("Game date (ET)").select_option("2026-12-27")
@@ -370,7 +375,7 @@ def coverage_and_watch(browser):
         expect(search).to_have_value("NFL Fixture Away 99")
         pending_card = page.locator(".game-card")
         expect(pending_card).to_have_count(1)
-        expect(pending_card.locator(".pick-title")).to_have_text("Research pending")
+        expect(pending_card.locator(".pick-title")).to_have_text("Not evaluated")
         expect(pending_card.locator(".team-price")).to_have_count(0)
         pending_card.get_by_role("button", name="Add matchup to watchlist").click()
         page.get_by_role("link", name="Watchlist (1)").click()
@@ -379,7 +384,7 @@ def coverage_and_watch(browser):
         expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_be_visible()
         page.locator(".game-card-link").click()
         expect(page.get_by_text("No verified matchup briefing or current quote is shown yet.", exact=False)).to_be_visible()
-        expect(page.locator(".pick-title")).to_have_text("Research pending")
+        expect(page.locator(".pick-title")).to_have_text("Not evaluated")
         page.get_by_role("button", name="Remove matchup from watchlist").click()
         page.get_by_role("link", name="Upcoming games").click()
         expect(page.get_by_text("No followed games match these filters.", exact=False)).to_be_visible()

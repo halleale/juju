@@ -45,6 +45,36 @@ def worker_health(db, now):
             'collectionHeld':state=='running_collection_held' or data.get('mode')=='saved_replay'}
 
 
+def market_update_status(health):
+    """Public availability only. A running worker does not imply fresh quotes."""
+    if not health['healthy']:
+        return 'unavailable'
+    return 'paused' if health['collectionHeld'] else 'scheduled'
+
+
+def collection_health(db, now, worker):
+    """Read the last two worker cycles and actual spread receipts, without provider I/O."""
+    status = market_update_status(worker)
+    cycles = [item['data'] for item in db.recent('scheduler-receipt', 'worker', 2)]
+    leagues = {}
+    for league in ('nfl', 'nba', 'ncaab'):
+        snap = db.latest('odds', f'{league}:spreads')
+        at = timestamp((snap or {}).get('ingestedAt'))
+        if at and (at > now or snap['data'].get('sample')):
+            at = None
+        coverage = [((r.get('leagues') or {}).get(league) or {}).get('coverage') or {}
+                    for r in cycles if r.get('mode') == 'live' and r.get('status') == 'ok']
+        # No scheduled games can legitimately cause a skipped pull. Count explicit
+        # failures, not the mere passage of time since a previous market snapshot.
+        failed = len(coverage) == 2 and all(c.get('marketSnapshotStatus') == 'refresh_failed'
+                                            for c in coverage)
+        leagues[league] = {'lastScanAt': at.isoformat() if at else None,
+                           'ageSeconds': int((now - at).total_seconds()) if at else None,
+                           'repeatedFailure': failed}
+    return {'status': status, 'leagues': leagues,
+            'healthy': status == 'scheduled' and not any(v['repeatedFailure'] for v in leagues.values())}
+
+
 def budget_health(db, now):
     """Distinguish local reservations, reconciled external usage and unknown costs."""
     usage = db.usage('odds',now)

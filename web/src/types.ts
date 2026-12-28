@@ -84,7 +84,9 @@ export type TeamHistory = {
   teams?: Record<'away'|'home',{name:string;totalSaved:number;games:TeamResult[]}>;
 };
 
+export type MarketUpdates = 'scheduled' | 'paused' | 'unavailable';
 export type Game = {
+  marketUpdates?: MarketUpdates;
   teamHistory?: TeamHistory;
   decisionKey: string;
   sample?: boolean;
@@ -163,6 +165,7 @@ export type Game = {
 export type ScheduleCoverage = { state: string; observedAt: string | null; listedUpcoming: number | null; officialComplete: boolean; basis: string; source?: string; observedDays?: string[]; requestedDays?: string[]; observedUpcoming?: number; matchedExisting?: number; unmatchedScheduleOnly?: number; completeCoverageVerified?: boolean };
 
 export type SlateResponse = {
+  marketUpdates?: MarketUpdates;
   generatedAt: string;
   recommendationsEnabled: boolean;
   demoFixtures: boolean;

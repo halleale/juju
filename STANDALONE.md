@@ -306,6 +306,17 @@ redacted failure receipt while holding the worker lock; a busy worker never
 overwrites another worker's heartbeat. Keep `--inventory` for fuller
 diagnostics rather than frequent polling.
 
+For the odds pilot, run `python -m backend.check_operations --collection`
+from an independent monitor with read access. It exits 2 for an unhealthy
+worker, held collection, replay mode or two consecutive live cycles reporting
+a refresh failure in the same league. It reports the last stored spread scan
+and age for each league. A successful check alone cannot establish coverage
+of individual games. Route nonzero results to the on-call owner, deduplicate
+by environment and affected league, and resolve after a successful check.
+Keep the existing heartbeat probe separate so a provider pause does not
+restart the web service. The check reads stored records and sends no alerts
+on its own.
+
 This gate is for a held staging rollout only, not live collection.
 It cannot prove replica count, invoice totals, actual hosted backup/restore,
 email delivery or phone UX. The operator must still confirm one worker,

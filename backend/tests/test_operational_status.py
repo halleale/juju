@@ -44,6 +44,50 @@ class OperationsTests(TestCase):
                      executionMode='cron', intervalHintSeconds=1800, validationStatus='failed')
         self.assertFalse(worker_health(self.db,self.now)['healthy'])
 
+    def test_market_status_hides_diagnostics_and_recovers_without_a_worker_restart(self):
+        from backend.research_view import slate_summary
+        def summary(at):
+            with self.db.read_scope():
+                return slate_summary(self.db, league='nba', now=at)
+        self.receipt(self.now, mode='live', status='budget_blocked', validationStatus='ok',
+                     error='private diagnostic', oddsQuotaDiagnostic={'claimId':'hidden'})
+        held = summary(self.now)
+        self.assertEqual(held['marketUpdates'], 'paused')
+        self.assertNotIn('private diagnostic', str(held))
+        self.assertNotIn('claimId', str(held))
+        later = self.now + timedelta(minutes=5)
+        self.receipt(later, mode='live')
+        self.assertEqual(summary(later)['marketUpdates'], 'scheduled')
+        self.assertEqual(summary(later + timedelta(hours=2))['marketUpdates'], 'unavailable')
+
+    def test_independent_collection_check_detects_holds_and_two_failed_refreshes(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        from backend.check_operations import main
+
+        def check(code):
+            output = StringIO()
+            with patch('backend.check_operations.open_store', return_value=self.db), \
+                 patch('backend.check_operations.utcnow', return_value=self.now), redirect_stdout(output):
+                self.assertEqual(main(['--collection']), code)
+            return json.loads(output.getvalue())['collection']
+
+        self.assertEqual(check(2)['status'], 'unavailable')
+        self.receipt(self.now, mode='live', status='budget_blocked', validationStatus='ok')
+        self.assertEqual(check(2)['status'], 'paused')
+        self.db.save('odds','nba:spreads',{'quotes':[]},self.now-timedelta(minutes=40))
+        coverage = {'nba':{'coverage':{'marketSnapshotStatus':'refresh_failed'}}}
+        self.receipt(self.now, mode='live', leagues=coverage)
+        self.assertTrue(check(0)['healthy'])
+        self.receipt(self.now, mode='live', leagues=coverage)
+        leagues = check(2)['leagues']
+        self.assertTrue(leagues['nba']['repeatedFailure'])
+        self.assertEqual(leagues['nba']['ageSeconds'], 2400)
+        self.assertFalse(leagues['nfl']['repeatedFailure'])
+        self.receipt(self.now, mode='live', leagues={'nba':{'coverage':{'marketSnapshotStatus':'saved'}}})
+        self.assertTrue(check(0)['healthy'])
+
     def test_one_shot_or_unknown_cadence_is_not_a_healthy_worker(self):
         for interval, state in ((0,'one_shot'), (None,'cadence_unverified'), (10,'cadence_unverified'),
                                 ('300','cadence_unverified'), (True,'cadence_unverified')):
