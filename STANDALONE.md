@@ -137,9 +137,8 @@ The hosted web service should route only its HTTPS frontend to the container's
 `PORT` (default 8000), use `/ready` for a database-aware health check, and set
 `RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
 domain or inbound port. Use the same code revision on both services. A
-staging schema defaults to held collection and never enables paid AI research.
-The explicitly authorized existing odds-only cron pilot described below is the only
-exception; it retains its existing cadence and credit ceilings. Production uses a separately provisioned
+staging schema defaults to held collection with separate opt-ins for the bounded odds cron
+and a time-limited worker research trial described below. Production uses a separately provisioned
 `juju_prod_*` schema and all the cutover gates above; no automatic table
 move, copy, or credential rotation is performed.
 
@@ -355,8 +354,30 @@ An already-pending AI claim remains held and visible; this does not certify AI
 research, release its reservation, or authorize more spending. The provider
 quota reconciliation and worker locks still apply to every real request.
 The operator must separately verify the Railway schedule and actual external
-provider usage. Do not enable a second worker, change the billing ceilings or
-enable paid AI on this staging schema.
+provider usage. Keep the odds-only deployment separate from the research trial.
+
+### Optional one-time research trial
+
+Only after operator approval, verify current prepaid funds, prior usage and
+both model and search pricing. Keep one existing cron worker and its odds
+limits. Set both `JUJU_STAGING_RESEARCH_PILOT=1` and `JUJU_LIVE_AI_RESEARCH=1`
+on that worker only. Supply the reconciled opening floor in
+`JUJU_AI_OPENING_FLOOR_MICROS`, the UTC deadline in `JUJU_AI_AUTHORIZED_UNTIL`,
+and private `JUJU_AI_TRIAL_APPROVAL` as six comma-separated values in order.
+
+1. UTC evidence time, at most 24 hours before the deadline
+2. Remaining prepaid microdollars
+3. Authorized incremental microdollars, at most two full reservations
+4. SHA-256 of dated billing evidence
+5. SHA-256 of dated pricing evidence
+6. Exact request digest of the one past, receipt-less reservation approved for full accounting
+
+The first eligible reservation atomically replaces the expired approval and
+records the old request as charged_unverified at its full cost. No receipt is
+fabricated. Any new ambiguous charge blocks further spending. One eligible game
+per league may run each cycle. An unsuccessful result ends that cycle's research.
+Expiry or exhaustion holds research independently of odds. Revert both opt-ins
+to zero after the trial. The odds-only release verifier cannot certify this trial.
 
 ### Operator access boundary
 
