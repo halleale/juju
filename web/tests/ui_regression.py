@@ -467,6 +467,45 @@ def chat(browser):
 
 
 
+def research_cards(browser):
+    ctx, page, f = make_page(browser, width=390, height=844, mobile=True)
+    try:
+        rows = [f.data['leagues'][league]['games'][0] for league in ('nba','nfl')]
+        for row in rows:
+            row['researchStatus'] = 'market_only'
+            row['brief'] = {'move': None, 'web': {'kind':'web', 'observedAt':AT,
+                'detail':'The home team played last night and has a second game in two days.',
+                'sourceUrl':'https://example.invalid/report'}}
+        rows[0]['brief']['move'] = {'kind':'spread','observedAt':AT, 'sourceUrl':'https://example.invalid/odds',
+            'original':dict(rows[0]['offers'][0],line=-2), 'observed':rows[0]['offers'][0],
+            'detail':'The home line moved from -2 to -3.5 at FanDuel.',
+            'meaning':'The home side gives up 1.5 more points.', 'counterpoint':'Other books may differ.',
+            'nextCheck':'Compare prices before tipoff.'}
+        rows[0]['currentMarket']['books'] = {'draftkings':rows[0]['currentMarket']['books']['fanduel'],
+                                             **rows[0]['currentMarket']['books']}
+        page.goto(ORIGIN+'/discover')
+        cards = page.locator('.discover-result .card-highlight')
+        expect(cards).to_have_count(2)
+        expect(cards.first).to_contain_text('AI summary')
+        expect(cards.first).to_contain_text('No published pick')
+        expect(page.locator('.discover-result .game-card-link').first).to_have_attribute('href','/games/nba/nba-0')
+        assert cards.nth(1).bounding_box()['y'] < 760
+        no_overflow(page)
+        page.screenshot(path=str(OUT / 'research-cards.png'))
+        cards.first.click()
+        expect(page.get_by_role('region', name='Saved matchup findings')).to_contain_text('Compare prices')
+        expect(page.locator('.brief-detail a').first).to_have_attribute('href','https://example.invalid/report')
+        page.get_by_role('button', name='Line history', exact=True).click()
+        expect(page.get_by_role('tab', name='Market')).to_have_attribute('aria-selected','true')
+        expect(page.locator('.market-chart select')).to_have_value('fanduel')
+        no_overflow(page)
+        page.goto(ORIGIN+'/?research=1')
+        expect(page.locator('.card-highlight')).to_have_count(2)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def discovery_and_comparison(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
     try:
@@ -604,6 +643,7 @@ def main():
                 pick_presentation(browser)
                 chat(browser)
                 discovery_and_comparison(browser)
+                research_cards(browser)
                 history_charts(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)

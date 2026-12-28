@@ -15,9 +15,16 @@ export function relativeAge(timestamp?: string | null, now = Date.now()): string
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
   return `${Math.floor(minutes / 1440)}d ago`;
 }
+export function hasResearch(game: Game): boolean {
+  return !game.scheduleOnly && (!!game.brief?.web || !!game.brief?.move ||
+    game.researchStatus === 'sourced' || game.researchStatus === 'partial');
+}
+
 export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info' | 'warning'; priority: number } {
   if (game.scheduleOnly && !game.sample) return {label:'Schedule only',tone:'neutral',priority:0};
   if (game.sample) return { label: 'Sample', tone: 'neutral', priority: 0 };
+  if (game.brief?.web) return { label: 'AI research', tone: 'info', priority: 3 };
+  if (game.brief?.move) return { label: game.brief.move.kind === 'price' ? 'Saved price change' : 'Saved spread change', tone: 'info', priority: 2 };
   if (game.nextCheck && game.nextCheck.status !== 'resolved' && game.nextCheck.status !== 'closed') return { label: 'Follow-up pending', tone: 'warning', priority: 3 };
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
@@ -68,7 +75,7 @@ export function discoverResearch(games: Game[], watched: string[], now: number, 
   if (!Number.isFinite(now)) return [];
   const date = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
   const dayAt = (at:number) => {const p=date.formatToParts(at);return ['year','month','day'].map(k=>p.find(part=>part.type===k)?.value).join('-');};
-  const score = (g: Game) => g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' ? 1 : 0;
+  const score = (g: Game) => g.brief?.move && g.brief.web ? 5 : g.brief?.move ? 4 : g.brief?.web ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' ? 1 : 0;
   const unique = new Map<string,Game>();
   for (const g of games) {
     const start = Date.parse(g.kickoff);

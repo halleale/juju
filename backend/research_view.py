@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
 from .agent_schedule import upcoming
+from .card_brief import card_brief, public_offer, spread_index
 from .bankroll import load_settings, slate_exposure
 from .learning import current_champion, learning_payload
 from .lessons import lessons_for_spot
@@ -105,6 +106,8 @@ def compose_decision(db, row, now, slate_rows=None):
     if research.get('state') == 'live' and (not research.get('verification') or needs_refresh(research, now, (composed['currentMarket'].get('consensus') or {}).get('currentLine'))):
         research = {**research, 'state': 'stale', 'reason': 'research_refresh_needed'}
     composed['webResearch'] = research
+    index = spread_index(db.latest('odds', f'{league}:spreads'), now)
+    composed['brief'] = card_brief(row, research, index, now)
     composed['pick'] = build_pick(composed, composed['sharpFair'], research, load_settings(db))
     composed['verdictLabel'] = composed['pick']['label']  # Public research remains gated.
     composed['sizing'] = composed['pick']['sizing']
@@ -124,8 +127,8 @@ def _slate_card(row):
     featured = _featured_offer(offers, row['home'])
     card.update(researchStatus=row.get('researchStatus') if row.get('scheduleOnly') else _research_status(row),
                 verdictLabel='Saved research' if not row.get('scheduleOnly') else 'Not evaluated',
-                featuredOffer=featured,
-                offers=[o for o in offers if featured and o.get('bookKey') == featured.get('bookKey')],
+                featuredOffer=public_offer(featured),
+                offers=[public_offer(o) for o in offers if featured and o.get('bookKey') == featured.get('bookKey')],
                 recommendationsEnabled=False, publishPicks=False)
     return card
 
@@ -159,7 +162,14 @@ def slate_summary(db, league=None, now=None):
         schedule = upcoming_schedule(db, name, now, native_rows=raw + provider)
         fallback = _odds_schedule_rows(snap, name, now, raw + provider + schedule)
         public_rows, public_coverage = public_schedule(db, name, now, raw + provider + schedule + fallback)
-        cards = [_slate_card(row) for row in raw + provider + schedule + fallback + public_rows]
+        db.prefetch_latest(RESEARCH_PROVIDER, (f"{name}:{row['eventId']}" for row in raw))
+        index = spread_index(snap, now)
+        cards = []
+        for row in raw:
+            card = _slate_card(row)
+            card['brief'] = card_brief(row, cached_research(db, name, row['eventId']), index, now)
+            cards.append(card)
+        cards.extend(_slate_card(row) for row in provider + schedule + fallback + public_rows)
         coverage = coverage_receipt(snap, raw, now, False)
         captured = timestamp(coverage['marketSnapshotAt'])
         if captured and now - captured > timedelta(hours=6):
