@@ -92,7 +92,7 @@ def compose_decision(db, row, now, slate_rows=None):
         research = unavailable('research_identity_or_provenance_unverified')
     research = research or {
         'state': 'unavailable',
-        'reason': 'not_researched' if research_configured() else 'openai_key_unset',
+        'reason': 'not_researched',
         'summary': 'Live web research is unavailable.',
         'sources': [],
         'injuries': [],
@@ -230,23 +230,37 @@ def slate(db, league=None, now=None):
 
 
 def _web_research_status(db, now, saved=None):
-    configured = research_configured()
-    latest = None
+    # The standalone web host intentionally has no paid provider key.
+    # Count matching worker reports across the slate, independently of order.
+    current = stale = 0
+    latest_failure = None
     for league in LEAGUES:
         for row in (saved[league] if saved is not None else saved_upcoming(db, league, now)):
+            if row.get('sample'):
+                continue
             research = cached_research(db, league, row.get('eventId'))
-            if matches_game(research, row) and (latest is None or (research.get('researchedAt') or '') > (latest.get('researchedAt') or '')):
-                latest = research
-    if not latest:
-        return {'configured': configured, 'state': 'unavailable', 'reason': 'paid_research_held',
-                'detail': 'No saved web research yet. Collection runs separately from the app.'}
-    if latest.get('state') == 'live' and latest.get('verification') and not needs_refresh(latest, now):
-        return {'configured': configured, 'state': 'live', 'detail': 'Recently saved web research is available.'}
-    if latest.get('state') == 'live':
-        return {'configured': configured, 'state': 'stale', 'reason': 'research_refresh_needed',
+            if not matches_game(research, row):
+                continue
+            if research.get('state') == 'live' and research.get('verification') and research.get('sources'):
+                if needs_refresh(research, now):
+                    stale += 1
+                else:
+                    current += 1
+            elif not latest_failure or (research.get('researchedAt') or '') > (latest_failure.get('researchedAt') or ''):
+                latest_failure = research
+    if current:
+        noun = 'game' if current == 1 else 'games'
+        return {'configured': True, 'state': 'live', 'recentGames': current,
+                'detail': f'Recent source-linked web research is saved for {current} upcoming {noun}.'}
+    if stale:
+        return {'configured': True, 'state': 'stale', 'reason': 'research_refresh_needed',
                 'detail': 'Saved web research needs refreshing. Collection runs separately from the app.'}
-    return {'configured': configured, 'state': 'unavailable', 'reason': latest.get('reason') or 'research_failed',
-            'detail': 'Live web research failed on the last run.'}
+    if latest_failure:
+        return {'configured': latest_failure.get('reason') != 'openai_key_unset', 'state': 'unavailable',
+                'reason': latest_failure.get('reason') or 'research_failed',
+                'detail': 'No usable web research was saved for the upcoming games.'}
+    return {'configured': research_configured(), 'state': 'unavailable', 'reason': 'not_researched',
+            'detail': 'No saved web research yet. Collection runs separately from the app.'}
 
 
 def _odds_quota(db, now):
