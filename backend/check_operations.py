@@ -18,6 +18,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
+    mode.add_argument('--settlements', action='store_true', help='Review saved decisions and scores without grading')
     mode.add_argument('--collection', action='store_true', help='Require active collection and check consecutive feed failures')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
     parser.add_argument('--odds-pilot', action='store_true', help='Verify the explicitly approved existing odds-only cron pilot instead of held staging')
@@ -36,6 +37,11 @@ def main(argv=None):
             if args.release:
                 result = verify_staging_release(db, args.release, since, now, odds_pilot=args.odds_pilot)
                 healthy = result['passed']
+            elif args.settlements:
+                from .settlement_review import settlement_review
+                db.check_ready()
+                result = settlement_review(db, now)
+                healthy = bool(result['rows']) and not result['limitedLeagues'] and all(r['reason'] == 'settled' for r in result['rows'])
             else:
                 db.check_ready()
                 result = {'worker': worker_health(db, now)}
