@@ -12,7 +12,7 @@ describe('research UI', () => {
     expect(relativeAge('bad')).toBe('Time unavailable');
     expect(relativeAge('2026-12-26T10:00:00Z', Date.parse('2026-12-26T10:23:00Z'))).toBe('23m ago');
     expect(gameSignal(base).label).toBe('Research available');
-    expect(gameSignal({...base,scheduleOnly:true}).label).toBe('Research pending');
+    expect(gameSignal({...base,scheduleOnly:true}).label).toBe('Schedule only');
     expect(gameSignal({...base,researchStatus:'market_only'}).label).toBe('Market data only');
   });
   it('tolerates corrupt local storage and deduplicates watch IDs', () => {

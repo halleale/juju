@@ -1,4 +1,5 @@
 """Grounded Ask Juju answers from frozen research, snapshots, and graded history."""
+from datetime import timedelta
 import json
 import os
 import re
@@ -6,7 +7,8 @@ from urllib.request import Request, urlopen
 
 from .performance import league_performance
 from .reasoning import brief, frozen_packet, llm_configured
-from .research_view import LEAGUES, game, slate
+from .providers import timestamp
+from .research_view import ET, LEAGUES, game, slate
 from .store import utcnow
 from .thesis import scenario_stress
 
@@ -26,22 +28,46 @@ def answer(db, question, league=None, event_id=None, now=None, transport=None, h
         row = game(db, league, event_id, now)
         if not row:
             return _reply('No frozen research is saved for that game. Juju does not invent a briefing.', [], now)
-        return _maybe_llm(row, text, now, transport, history) or _game_answer(row, text, now)
+        return _answer_for_game(row, text, now, transport, history)
     if re.search(r'\b(how has|record|done on|performance|clv|calibrat)', lowered):
         return _performance_answer(db, lowered, now)
     board = slate(db, league if league in LEAGUES else None, now)
     games = [g for group in board['leagues'].values() for g in group['games']]
-    mentioned = _match_game(games, lowered)
-    if not mentioned and history and re.search(r'\b(they|their|that|this|those|same|it|what about|why|more|follow up)\b', lowered):
+    matches = _matching_games(games, lowered)
+    day = _requested_day(lowered, now)
+    if not matches and day and history and re.fullmatch(
+            r'(?:on )?(?:today|tonight|tomorrow|\d{4}-\d{2}-\d{2})[?.!]?', lowered):
+        # A date-only reply can narrow the preceding ambiguous question.
+        last = history[-1]
+        if (last.get('reply') or {}).get('needsMatchup'):
+            matches = _matching_games(games, last.get('question') or '')
+    if matches and day:
+        matches = [row for row in matches if _game_day(row) == day]
+        if not matches:
+            return _reply(f'No matching game is saved for {day} ET. Check the team or date.', [], now)
+    if len(matches) > 1:
+        options = [f"{g['away']} at {g['home']} ({_game_day(g)} ET)" for g in matches[:4]]
+        return _reply('Which game do you mean? Give the opponent or date (YYYY-MM-DD). '
+                      + ' · '.join(options), [], now, needsMatchup=True)
+    mentioned = matches[0] if matches else None
+    if not mentioned and history and re.search(
+            r'\b(they|their|that|this|those|same|it|why|more|follow up)\b|'
+            r'\bwhat about (the )?(injuries|line|odds|weather|spread|total|price|availability)\b', lowered):
         # Resolve follow-ups to a previous identified game, not to previous
         # answers as evidence. Current saved research remains authoritative.
         for turn in reversed(history):
+            if (turn.get('reply') or {}).get('needsMatchup'):
+                return _reply('Please specify the team and date before continuing.', [], now)
             prior = (turn.get('reply') or {}).get('game') or {}
             if prior.get('eventId') and prior.get('league'):
                 mentioned = next((g for g in games if g.get('eventId') == prior['eventId'] and g.get('league') == prior['league']), None)
+                if not mentioned or (day and _game_day(mentioned) != day):
+                    return _reply('That game is unavailable for this slate. Name a team and date to check another game.', [], now)
                 break
     if mentioned:
-        return _maybe_llm(mentioned, text, now, transport, history) or _game_answer(mentioned, text, now)
+        return _answer_for_game(mentioned, text, now, transport, history)
+    if games and re.search(r'\b(what about|latest on|vs|versus|line for|spread for)\b', lowered):
+        return _reply('I could not identify a saved matchup. Give the team, opponent and date.', [], now)
     if re.search(r'why this side|this side', lowered) and not mentioned:
         return _reply('Name a saved matchup so Juju can explain that frozen offer. A slate-wide answer would invent a side.',
                       [], now)
@@ -49,16 +75,48 @@ def answer(db, question, league=None, event_id=None, now=None, transport=None, h
         return _reply('No frozen pregame decisions are saved right now. Missing coverage is not a quiet slate or a pass.',
                       [], now, board=board)
     citations = []
-    lines = ['Current frozen research, not demo picks:']
+    if day:
+        games = [g for g in games if _game_day(g) == day]
+        if not games:
+            return _reply(f'No matching games are saved for {day} ET.', [], now)
+    lines = ['Saved matchups:']
     for row in games[:8]:
-        offer = row.get('featuredOffer') or {}
-        lines.append(f"{row['away']} at {row['home']}: {row['verdictLabel']}. "
-                     f"Saved offer {offer.get('selection', 'n/a')} {offer.get('line', '')} ({offer.get('odds', '')}) "
-                     f"at {offer.get('bookKey', 'unlisted book')}.")
+        claim = _offer_text(row) or _schedule_text(row)
+        lines.append(f"{row['away']} at {row['home']}: {claim}")
         if row.get('sourceUrl'):
-            citations.append({'claim': f"{row['away']} at {row['home']} saved offer", 'sourceUrl': row['sourceUrl'],
+            citations.append({'claim': f"{row['away']} at {row['home']}", 'sourceUrl': row['sourceUrl'],
                               'observedAt': row.get('savedAt')})
     return _reply(' '.join(lines), citations, now, board={'count': len(games)})
+
+
+def _offer_text(row):
+    offer = row.get('featuredOffer') or {}
+    if (row.get('scheduleOnly') or not offer.get('selection') or not offer.get('bookKey')
+            or offer.get('line') is None or offer.get('odds') is None):
+        return None
+    return (f"Exact saved offer: {offer['selection']} {offer['line']} ({offer['odds']}) "
+            f"at {offer['bookKey']}.")
+
+
+def _schedule_text(row):
+    start = timestamp(row.get('kickoff'))
+    when = start.astimezone(ET).strftime('%b %d, %Y at %I:%M %p ET') if start else 'time unconfirmed'
+    source = row.get('scheduleSource') or 'Saved schedule'
+    return f"{source} · {when}. No verified offer is available. This game has not been evaluated."
+
+
+def _answer_for_game(row, text, now, transport, history):
+    # Schedule records can lack both a market snapshot and a public source URL.
+    # Never run the market reasoner or the optional model against these records.
+    if not _offer_text(row):
+        citations = []
+        if row.get('sourceUrl'):
+            citations.append({'claim': 'Scheduled matchup', 'sourceUrl': row['sourceUrl'],
+                              'observedAt': row.get('savedAt')})
+        return _reply(f"{row['away']} at {row['home']} · {_schedule_text(row)}", citations, now,
+                      game={'eventId': row['eventId'], 'league': row['league'],
+                            'decisionKey': row.get('decisionKey')}, demoFixtures=bool(row.get('sample')))
+    return _maybe_llm(row, text, now, transport, history) or _game_answer(row, text, now)
 
 
 def _game_answer(row, question, now):
@@ -102,10 +160,8 @@ def _game_answer(row, question, now):
         if thesis.get('bull'):
             text = f"{thesis['bull']} Bear: {thesis.get('bear')}"
     else:
-        offer = row.get('featuredOffer') or {}
         text = (f"{row['away']} at {row['home']} · {row['verdictLabel']}. "
-                f"Exact saved offer: {offer.get('selection')} {offer.get('line')} ({offer.get('odds')}) "
-                f"at {offer.get('bookKey')}. {reasoning['thesis']}")
+                f"{_offer_text(row) or 'No verified offer is available.'} {reasoning['thesis']}")
     sources = [c for c in citations if c.get('sourceUrl')]
     if not sources and row.get('sourceUrl'):
         sources = [{'claim': 'Frozen market snapshot', 'sourceUrl': row['sourceUrl'], 'observedAt': row.get('savedAt')}]
@@ -189,15 +245,46 @@ def _performance_answer(db, lowered, now):
     return _reply(' '.join(parts), citations, now)
 
 
-def _match_game(games, lowered):
-    for row in games:
-        names = [row.get('home', ''), row.get('away', '')]
-        if any(name and name.lower() in lowered for name in names):
-            return row
-        tokens = [t for name in names for t in name.lower().split() if len(t) > 3]
-        if any(token in lowered for token in tokens):
-            return row
+def _game_day(row):
+    start = timestamp(row.get('kickoff'))
+    return start.astimezone(ET).date().isoformat() if start else 'date unknown'
+
+
+def _requested_day(text, now):
+    if match := re.search(r'\b\d{4}-\d{2}-\d{2}\b', text):
+        return match.group()
+    if match := re.search(r'\b(today|tonight|tomorrow)\b', text):
+        today = now.astimezone(ET).date()
+        return (today + timedelta(days=int(match.group() == 'tomorrow'))).isoformat()
     return None
+
+
+def _matching_games(games, text):
+    """Compare the whole slate before choosing a team. Never break ties by feed order."""
+    words = re.findall(r'\w+', text.lower())
+    query = ' ' + ' '.join(words) + ' '
+    tokens = {word for word in words if len(word) >= 3 and word not in {'the', 'and', 'for'}}
+    matches = []
+    best = (0, 0, 0)
+    for row in games:
+        teams = [re.findall(r'\w+', (row.get(side) or '').lower()) for side in ('home', 'away')]
+        full = sum(bool(team) and ' ' + ' '.join(team) + ' ' in query for team in teams)
+        overlap = tokens.intersection(teams[0] + teams[1])
+        # A city alone can name several teams. Require a distinctive word,
+        # a multi-word location or a complete team name.
+        if not full and not any(len(w) >= 4 for w in overlap) and len(overlap) < 2:
+            continue
+        nickname = sum(bool(team) and team[-1] in tokens for team in teams)
+        score = (full, nickname, len(overlap))
+        if score > best:
+            matches, best = [], score
+        if score == best:
+            matches.append(row)
+    # Even a unique city match can be the wrong sport when a league is absent.
+    # Never turn "New York Knicks" into a Giants answer on an NFL-only slate.
+    if len(matches) == 1 and not any(best[:2]):
+        return []
+    return matches
 
 
 def _reason(code):

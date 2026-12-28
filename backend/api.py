@@ -26,6 +26,7 @@ from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
 from backend.team_history import team_history
 from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
+from backend.operational_status import market_update_status, worker_health
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 from backend import personalization as personal
@@ -479,7 +480,9 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
     def detail(db):
         row = research_game(db, league, event_id)
         if row:
-            row = {**row, 'teamHistory': team_history(db, row, utcnow())}
+            now = utcnow()
+            row = {**row, 'teamHistory': team_history(db, row, now),
+                   'marketUpdates': market_update_status(worker_health(db, now))}
         return row
     row = read_saved_view(detail)
     if not row:

@@ -17,6 +17,7 @@ from .reeval import feed, latest_reeval
 from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
 from .fair_value import sharp_fair_value
+from .operational_status import market_update_status, worker_health
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .picks import build_pick
 from .web_research import RESEARCH_PROVIDER, cached_research, research_configured, needs_refresh, matches_game, unavailable
@@ -172,6 +173,7 @@ def slate_summary(db, league=None, now=None):
             'marketSnapshotStatus': coverage['marketSnapshotStatus'],
         }
     return {'generatedAt': now.isoformat(), 'recommendationsEnabled': False,
+            'marketUpdates': market_update_status(worker_health(db, now)),
             'demoFixtures': any(row.get('sample') for group in groups.values() for row in group['games']),
             'message': 'Saved schedule and market information; no validated predictions.',
             'leagues': groups}
@@ -345,7 +347,7 @@ def ops_health(db, now=None):
                            'detail': f'{pending} frozen decision(s) still lack a verified final.'})
     worker = db.latest('scheduler-receipt', 'worker')
     worker_status = worker['data'] if worker else {'status': 'not_run'}
-    from .operational_status import worker_health, budget_health
+    from .operational_status import budget_health
     health = worker_health(db,now)
     if not health['healthy']:
         if health['state'] == 'stale':

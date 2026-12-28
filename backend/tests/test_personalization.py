@@ -116,7 +116,8 @@ class PersonalizationTests(TestCase):
 
     def test_followup_resolves_prior_matchup_but_prediction_remains_gated(self):
         from backend.ask import answer
-        row={'eventId':'x','league':'nfl','home':'Baltimore Ravens','away':'Cincinnati Bengals'}
+        row={'eventId':'x','league':'nfl','home':'Baltimore Ravens','away':'Cincinnati Bengals',
+             'featuredOffer':{'selection':'Baltimore Ravens','line':0,'odds':-110,'bookKey':'test'}}
         board={'leagues':{'nfl':{'games':[row]}}}
         past=[{'question':'Baltimore Ravens context','reply':{'game':{'eventId':'x','league':'nfl'}}}]
         with mock.patch('backend.ask.slate',return_value=board), mock.patch('backend.ask._maybe_llm',return_value=None), mock.patch('backend.ask._game_answer',return_value={'answer':'grounded'}) as reply:
