@@ -77,7 +77,7 @@ export type Sizing = {
   correlatedWarning?: string | null;
 };
 
-export type TeamResult = {eventId:string;kickoff:string;opponent:string;points:number;allowed:number};
+export type TeamResult = {eventId:string;kickoff:string;opponent:string;points:number;allowed:number;historicalSpread?:number;historicalTotal?:number;ats?:'cover'|'loss'|'push';totalResult?:'over'|'under'|'push'};
 export type TeamHistory = {
   state:'available'|'unavailable';season?:number;source?:string;sourceUrl?:string;
   observedAt?:string|null;coverageComplete:false;

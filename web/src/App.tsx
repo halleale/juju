@@ -388,6 +388,13 @@ function TeamHistoryPanel({game}: {game:Game}) {
   const filtered=(side:'away'|'home')=>getRows(side).slice(0,period==='season'?undefined:Number(period));
   const away=filtered('away'),home=filtered('home');
   const max=Math.max(1,...[...away,...home].flatMap(r=>[r.points,r.allowed]));
+  const record=(rows:typeof away,key:'ats'|'totalResult',first:string,second:string)=>{
+    const counts=[first,second,'push'].map(value=>rows.filter(r=>r[key]===value).length);
+    const known=counts.reduce((sum,n)=>sum+n,0);
+    return known?counts.join('–')+' ('+known+'/'+rows.length+')':'—';
+  };
+  const hasSpread=[...away,...home].some(r=>r.ats);
+  const hasTotal=[...away,...home].some(r=>r.totalResult);
   const formatAverage=(rows:typeof away,key:'points'|'allowed')=>rows.length?(rows.reduce((total,r)=>total+r[key],0)/rows.length).toFixed(1):'—';
   return <section className="panel history-panel" aria-label="Recent team results">
     <h3>Recent team results</h3>
@@ -399,8 +406,10 @@ function TeamHistoryPanel({game}: {game:Game}) {
         <div className="comparison-row" role="row"><strong role="cell">{away.length}</strong><span role="cell">Games shown</span><strong role="cell">{home.length}</strong></div>
         <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'points')}</strong><span role="cell">Points scored / game</span><strong role="cell">{formatAverage(home,'points')}</strong></div>
         <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'allowed')}</strong><span role="cell">Points allowed / game</span><strong role="cell">{formatAverage(home,'allowed')}</strong></div>
+        {hasSpread&&<div className="comparison-row" role="row"><strong role="cell">{record(away,'ats','cover','loss')}</strong><span role="cell">ATS (W–L–P)</span><strong role="cell">{record(home,'ats','cover','loss')}</strong></div>}
+        {hasTotal&&<div className="comparison-row" role="row"><strong role="cell">{record(away,'totalResult','over','under')}</strong><span role="cell">Totals (O–U–P)</span><strong role="cell">{record(home,'totalResult','over','under')}</strong></div>}
       </div>
-      <p className="meta">Descriptive score history, not cover probability. {period==='season'?'Chart shows the latest 10 saved games; averages use all returned season results.':''}</p>
+      <p className="meta">Descriptive score history, not cover probability. {(hasSpread||hasTotal)?'Records use historical source lines only; parentheses show games with lines / saved games. Quote timing and sportsbook are unverified.':'Historical market lines are unavailable for this sample.'} {period==='season'?'Chart shows the latest 10 saved games; averages use all returned season results.':''}</p>
       <div className="history-legend"><span><i className="history-scored"/> Scored</span><span><i className="history-allowed"/> Allowed</span></div>
       <div className="history-grid">{(['away','home'] as const).map(side=>{
         const rows=side==='away'?away:home;
@@ -408,6 +417,7 @@ function TeamHistoryPanel({game}: {game:Game}) {
           <div className="history-opponent"><span>{r.opponent}</span><small>{new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'}).format(new Date(r.kickoff))}</small></div>
           <div className="history-bar-row"><span>Scored</span><div className="history-track" aria-hidden="true"><i className="history-scored" style={{width:`${r.points/max*100}%`}}/></div><strong>{r.points}</strong></div>
           <div className="history-bar-row"><span>Allowed</span><div className="history-track" aria-hidden="true"><i className="history-allowed" style={{width:`${r.allowed/max*100}%`}}/></div><strong>{r.allowed}</strong></div>
+          {(r.ats||r.totalResult)&&<p className="meta">{r.ats&&`ATS ${formatLine(r.historicalSpread)} · ${r.ats}`}{r.ats&&r.totalResult?' | ':''}{r.totalResult&&`Total ${r.historicalTotal} · ${r.totalResult}`}</p>}
         </li>)}</ul>}</section>;
       })}</div>
       {history.sourceUrl?.startsWith('https://')&&<Sources urls={[history.sourceUrl]}/>}

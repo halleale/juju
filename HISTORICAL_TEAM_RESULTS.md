@@ -53,3 +53,38 @@ shows the 10 latest saved games.
 - Refresh imports on an explicit approved schedule; no changes to collector cadence here.
 - Verify hosted game detail response time and source timestamps with real records.
 - Complete provider rights review before public availability.
+
+## Reviewed basketball JSON exports
+
+For the authorized provider raw exports, use `--team-map /path/to/reviewed-teams.json`
+with `--input /path/to/export.json`. NBA expects an array of unmodified
+BALLDONTLIE Games response pages (including data and meta), ending in a page
+with no next cursor. NCAAB expects an array of arrays of CollegeBasketballData
+Games results; use bounded date ranges strictly below the 3,000-record limit.
+Retrieve complete regular-season exports using the provider account outside of
+this importer. The importer makes no network requests, has no keys, and does
+not verify export completeness beyond structural checks. Every encountered
+final team's provider ID and exact source name must be reviewed; explicitly
+set jujuName to null to exclude a non-covered team (including its games).
+Do not guess aliases. Example mapping shape (illustrative IDs, not a real mapping):
+```json
+{"123":{"sourceName":"School Name","jujuName":"School Name Mascot"}}
+```
+Retain original exports and reviewed mappings; the packet revision hashes both.
+Review exclusions and coverage before importing. Do not replace a full packet
+with a partial export.
+
+NBA schema: https://docs.balldontlie.io/
+College schema: https://api.collegebasketballdata.com/api/games
+
+## NFL historical lines
+
+The pinned nflverse schedule's spread_line is positive when home is favored;
+it is converted to the usual signed team handicap. The total_line is used
+only when valid. Source definition:
+https://nflreadr.nflverse.com/articles/dictionary_schedules.html
+Market records are descriptive, not simulated wagers, and do not claim a
+closing line or a specific bookmaker. Missing lines are excluded from
+W–L–P and O–U–P counts, with sample denominators shown. Older packets without
+lines remain usable; rerun the approved NFL import to add the fields. No
+basketball market lines are assumed and no current odds are applied to past games.
