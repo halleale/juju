@@ -82,6 +82,39 @@ class CollectionPostgresTests(TestCase):
             db.execute("INSERT INTO provider_control(provider,state,expected_used,quota_limit,period) VALUES(%s,%s,%s,%s,%s)",
                        ('odds','enabled',100,20000,PERIOD))
 
+    def test_trial_saves_linked_facts_and_skips_attempts_across_cycles(self):
+        from backend.ai_budget import MODEL, PRICING_URL, TOOLS_PRICING_URL, RESERVATION
+        from backend.web_research import refresh_slate_research, cached_research
+        from backend.tests.test_runtime_policy import PILOT
+        from backend.tests.test_ai_budget import receipt
+        now = datetime.now(timezone.utc)
+        old = (now - timedelta(days=3)).isoformat()
+        checked = (now - timedelta(minutes=5)).isoformat()
+        env = {**PILOT, 'JUJU_LIVE_AI_RESEARCH':'1','JUJU_STAGING_RESEARCH_PILOT':'1',
+               'OPENAI_API_KEY':'fixture','JUJU_AI_OPENING_FLOOR_MICROS':'1000000',
+               'JUJU_AI_AUTHORIZED_UNTIL':(now+timedelta(hours=2)).isoformat(),
+               'JUJU_AI_TRIAL_APPROVAL':','.join([checked,'4000000','1500000','d'*64,'e'*64,'c'*64])}
+        with self.db.connect() as db:
+            db.execute('INSERT INTO ai_budget_control VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                       (1,'enabled',1000000,2000000,2000000,old,old,'a'*64,'b'*64,MODEL,PRICING_URL,TOOLS_PRICING_URL))
+            db.execute('INSERT INTO ai_research_claims VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,NULL,NULL)',
+                       ('nba:old','nba','old',old,old,MODEL,'c'*64,'a'*64,'b'*64,RESERVATION,RESERVATION,'pending'))
+        payload = receipt()
+        text = 'Schedule: Home played last night. [source]'
+        payload['output'][1]['content'] = [{'text':text,'annotations':[
+            dict(type='url_citation',start_index=text.index('['),end_index=len(text),url='https://example.org/schedule')]}]
+        games = [dict(league=league, eventId=str(i), home='Home',away='Away',
+                      kickoff=(now+timedelta(minutes=60)).isoformat()) for i,league in enumerate(('nba','nba','nfl'))]
+        with patch.dict(os.environ,env,clear=True), patch('backend.ai_budget._post',return_value=payload) as net:
+            with worker_cycle(self.db):
+                results = refresh_slate_research(self.db,games,now)
+            self.assertEqual([r['state'] for r in results],['live','live'])
+            self.assertEqual(cached_research(self.db,'nba','0')['summary'],'Home played last night.')
+            with worker_cycle(self.db):
+                results = refresh_slate_research(self.db,games,now+timedelta(minutes=1))
+            self.assertEqual([r['eventId'] for r in results],['1'])
+            self.assertEqual(net.call_count,3)
+
     def test_exclusive_owner_and_persisted_claim(self):
         second=Store(url=self.url)
         with patch.dict(os.environ,ENV,clear=True), patch('backend.providers.urllib.request.urlopen',side_effect=[response(100,0),response(101,1)]) as net:

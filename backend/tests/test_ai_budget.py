@@ -181,3 +181,59 @@ class BudgetTests(TestCase):
             outcomes=list(pool.map(attempt,range(2)))
         self.assertEqual(sorted(outcomes),['blocked','complete'])
         self.assertEqual(len(self.calls),1)
+
+    def trial(self):
+        self.provision(checked=NOW-timedelta(days=2))
+        with self.db.connect() as db:
+            db.execute("INSERT INTO ai_research_claims VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ('nba:old','nba','old',(NOW-timedelta(days=1)).isoformat(),
+                        (NOW-timedelta(days=1,minutes=30)).isoformat(),MODEL,'c'*64,'a'*64,
+                        'b'*64,RESERVATION,RESERVATION,'pending',None,None,None))
+        return {'JUJU_STAGING_RESEARCH_PILOT':'1',
+                'JUJU_AI_AUTHORIZED_UNTIL':(NOW+timedelta(hours=24)).isoformat(),
+                'JUJU_AI_TRIAL_APPROVAL':','.join([NOW.isoformat(),'5000000','1500000','d'*64,'e'*64,'c'*64])}
+
+    def test_trial_accounts_for_full_old_reservation_and_never_resets_budget(self):
+        with patch.dict(os.environ, self.trial()):
+            with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                self.run_fake('old')
+            self.assertEqual(self.claims()[0][1],'pending')  # transaction rolled back
+            for eid in ('first','second'):
+                self.run_fake(eid,transport=lambda *_:receipt('incomplete'))
+            with self.assertRaisesRegex(ResearchHeld,'exhausted'):
+                self.run_fake('third')
+            self.assertEqual(self.claims()[1][1:], ('charged_unverified',RESERVATION,RESERVATION,None))
+            with self.db.connect() as db:
+                self.assertEqual(db.execute('SELECT cap_micros FROM ai_budget_control').fetchone()[0],3250000)
+
+    def test_trial_rejects_stale_wrong_or_excess_approval_and_new_pending(self):
+        cfg = self.trial()
+        approval = cfg['JUJU_AI_TRIAL_APPROVAL']
+        with patch.dict(os.environ, cfg):
+            for bad in ('',approval.replace('c'*64,'f'*64),approval.replace('1500000','1500001'),
+                        approval.replace('5000000','10'),approval.replace('e'*64,'d'*64)):
+                with patch.dict(os.environ,{'JUJU_AI_TRIAL_APPROVAL':bad}), self.assertRaises(ResearchHeld):
+                    self.run_fake()
+            with patch.dict(os.environ,{'JUJU_AI_AUTHORIZED_UNTIL':NOW.isoformat()}), self.assertRaises(ResearchHeld):
+                self.run_fake()
+            self.assertEqual(self.calls,[])
+            with self.assertRaises(TimeoutError):
+                self.run_fake(transport=lambda *_: (_ for _ in ()).throw(TimeoutError()))
+            with self.assertRaisesRegex(ResearchHeld,'pending_reconciliation'):
+                self.run_fake('next')
+            self.assertEqual(self.claims()[0][1],'pending')
+
+    def test_native_report_only_uses_citations_on_same_fact(self):
+        from backend.web_research import _linked_report
+        text = 'Injury: Unverified claim\nMatchup: The hosts won at home. [source]\nSchedule: More unsupported text'
+        note = dict(type='url_citation',url='https://example.com/game',
+                    start_index=text.index('['),end_index=text.index(']')+1)
+        payload = {'output':[{'type':'message','content':[{'text':text,'annotations':[note]}]}]}
+        report = _linked_report(payload)
+        self.assertEqual(report['summary'],'The hosts won at home.')
+        self.assertEqual(report['matchup'][0]['sourceUrl'],note['url'])
+        self.assertEqual(report['supportsSide'],'none')
+        note['start_index'] = 0
+        self.assertEqual(_linked_report(payload)['state'],'unavailable')
+        note['start_index'] = len(text)+1
+        self.assertEqual(_linked_report(payload)['state'],'unavailable')

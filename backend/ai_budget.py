@@ -133,6 +133,49 @@ def required_operator_floor_and_deadline():
         raise ResearchHeld('research_missing_operator_budget_bounds')
 
 
+def _stage_trial(db, store, now, floor, deadline):
+    """Under the reservation lock, apply one dated approval to an expired ledger.
+
+    The private worker configuration attests to billing and published rates.
+    Never clear a new ambiguous request, extend a deadline, or reset totals.
+    """
+    try:
+        checked, prepaid, limit, spend, prices, previous = os.environ['JUJU_AI_TRIAL_APPROVAL'].split(',')
+        prepaid, limit = int(prepaid), int(limit)
+    except (KeyError, ValueError):
+        raise ResearchHeld('research_trial_approval_missing') from None
+    if not (_time(checked) <= now < deadline <= _time(checked) + PRICE_EVIDENCE_MAX_AGE
+            and RESERVATION <= limit <= 2 * RESERVATION and prepaid >= limit
+            and all(_digest(v) for v in (spend, prices, previous)) and spend != prices):
+        raise ResearchHeld('research_trial_approval_invalid')
+    row = db.execute("SELECT state, opening_micros, expires_at, spend_proof_sha, pricing_proof_sha, "
+                     "cap_micros, prepaid_remaining_micros, checked_at FROM ai_budget_control WHERE id=1").fetchone()
+    if not row or row[0] != 'enabled' or row[1] > floor:
+        raise ResearchHeld('research_trial_ledger_held')
+    # This first trial is scoped to one fully reserved, past, receipt-less
+    # claim. Renewals with a different ledger require separate review.
+    old = db.execute(store._sql("SELECT state,kickoff,reserved_micros,accounted_micros FROM ai_research_claims "
+                                "WHERE request_sha=? AND receipt_body IS NULL AND receipt_sha IS NULL"),
+                     (previous,)).fetchall()
+    cap = floor + RESERVATION + limit
+    if (len(old) != 1 or _time(old[0][1]) >= _time(checked) or tuple(old[0][2:]) != (RESERVATION, RESERVATION)
+            or cap > min(LIFETIME_CAP, floor + prepaid)):
+        raise ResearchHeld('research_trial_history_mismatch')
+    if old[0][0] == 'charged_unverified':
+        if tuple(row[1:]) != (floor, deadline.isoformat(), spend, prices, cap, prepaid, checked):
+            raise ResearchHeld('research_trial_approval_changed')
+        return
+    if (old[0][0] != 'pending' or _time(row[2]) > _time(checked) or row[3] == spend
+            or db.execute('SELECT COUNT(*) FROM ai_research_claims').fetchone()[0] != 1):
+        raise ResearchHeld('research_trial_history_mismatch')
+    db.execute(store._sql("UPDATE ai_research_claims SET state='charged_unverified' WHERE request_sha=? "
+                          "AND state='pending'"), (previous,))
+    db.execute(store._sql("UPDATE ai_budget_control SET opening_micros=?,prepaid_remaining_micros=?,cap_micros=?,"
+                          "checked_at=?,expires_at=?,spend_proof_sha=?,pricing_proof_sha=?,model=?,pricing_url=?,"
+                          "tools_pricing_url=? WHERE id=1"),
+               (floor, prepaid, cap, checked, deadline.isoformat(), spend, prices, MODEL, PRICING_URL, TOOLS_PRICING_URL))
+
+
 def _reserve(store, game, now, body):
     league, eid = game.get('league'), game.get('eventId')
     if league not in {'nfl','nba','ncaab'} or not isinstance(eid,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{1,128}',eid):
@@ -143,6 +186,8 @@ def _reserve(store, game, now, body):
     key = f'{league}:{eid}'
     opening_floor, key_stop = required_operator_floor_and_deadline()
     with _lock(store) as db:
+        if os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1':
+            _stage_trial(db, store, now, opening_floor, key_stop)
         row = db.execute("SELECT state, opening_micros, prepaid_remaining_micros, cap_micros, checked_at, expires_at, spend_proof_sha, pricing_proof_sha, model, pricing_url, tools_pricing_url FROM ai_budget_control WHERE id=1").fetchone()
         if not row or row[0] != 'enabled':
             raise ResearchHeld('paid_research_held_pending_budget_reconciliation')
@@ -177,7 +222,7 @@ def _post(body, key):
         raise ResearchHeld('paid_research_held')
     request = Request('https://api.openai.com/v1/responses', data=body,
                       headers={'Authorization':f'Bearer {key}','Content-Type':'application/json'}, method='POST')
-    with build_opener(_NoRedirect()).open(request, timeout=30) as response:
+    with build_opener(_NoRedirect()).open(request, timeout=75) as response:
         data = response.read(MAX_RECEIPT_BYTES+1)
     if len(data)>MAX_RECEIPT_BYTES:
         raise ResearchHeld('research_receipt_too_large')

@@ -2,7 +2,7 @@
 
 The default private staging deployment is held. A deliberately configured
 existing odds-only pilot may keep its bounded, externally scheduled cadence;
-it never enables paid AI or increases the pilot's configured credit ceiling.
+paid research needs a separate explicit opt-in and a dated ledger approval.
 """
 import os
 
@@ -19,13 +19,16 @@ def validate_acquisition_policy(role, schema):
     live = os.getenv('JUJU_LIVE_COLLECTION', '0')
     ai = os.getenv('JUJU_LIVE_AI_RESEARCH', '0')
     pilot = os.getenv('JUJU_STAGING_ODDS_PILOT', '0')
-    if any(value not in ('0', '1') for value in (live, ai, pilot)):
+    trial = os.getenv('JUJU_STAGING_RESEARCH_PILOT', '0')
+    if any(value not in ('0', '1') for value in (live, ai, pilot, trial)):
         raise ValueError('Acquisition flags must be exactly 0 or 1.')
     if role == 'web' and (live != '0' or ai != '0' or pilot != '0'):
         raise ValueError('Web cannot enable paid acquisition.')
+    if trial == '1' and (pilot != '1' or ai != '1'):
+        raise ValueError('Research trial requires the bounded worker and explicit research flag.')
     if pilot == '1':
-        if role != 'worker' or not schema.startswith('juju_staging_') or live != '1' or ai != '0':
-            raise ValueError('The staging pilot is odds-only, worker-only and staging-only.')
+        if role != 'worker' or not schema.startswith('juju_staging_') or live != '1' or ai != trial:
+            raise ValueError('The staging pilot requires explicit matching flags on the staging worker.')
         try:
             daily = int(os.environ['ODDS_DAILY_CREDIT_LIMIT'])
             monthly = int(os.environ['ODDS_MONTHLY_CREDIT_LIMIT'])
