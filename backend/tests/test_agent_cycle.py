@@ -91,7 +91,8 @@ class AgentCycleTests(unittest.TestCase):
         def scores(client,league):
             if league=='nfl':
                 raise ProviderError('Timed out')
-            return {'data':{'results':normalize_finals([self.final(league)],league,self.now)}}
+            self.store.save('odds-finals', league, {'results':normalize_finals([self.final(league)],league,self.now)}, self.now)
+            return self.store.latest('odds-finals', league)
         with patch('backend.agent_cycle.available_credits',return_value=200), patch('backend.agent_cycle.collect_finals',side_effect=scores):
             report=run(self.client,collect=True)
         self.assertIn('Unverified results remain pending.',report['leagues']['nfl']['warnings'][0])

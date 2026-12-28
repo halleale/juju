@@ -395,3 +395,29 @@ to zero after the trial. The odds-only release verifier cannot certify this tria
 The authenticated configured owner (or explicit direct loopback development) is required for `/api/ops`, shared `/api/bankroll` reads and writes, and model promotion/rollback. Other authenticated research identities, including trusted gateway users and service tokens, cannot access these controls even if their display name equals the owner's. Keep this boundary in place until multi-user settings and administrative roles have been independently tested. This does not enable public signups.
 
 Non-owner research views also omit nested shared sizing/settings, provider quota and internal operational receipts. The public-facing operations summary retains only a coverage indicator. Before public rollout replace this transitional filter with an explicitly allowlisted response contract and cross-account tests; it is not a public-launch approval.
+
+### Review missing and corrected finals
+
+Run `python -m backend.check_operations --settlements` against the operator's
+database or pass `--db PATH` for an offline copy. The check reads the past 28
+days of started decisions, including games outside the two-day score collection
+window. It never calls a provider, spends credits, changes offers or writes grades.
+Exit code 2 means no records, an unresolved record or incomplete history.
+Exit code 1 means the check itself failed.
+
+The worker checks saved finals before reserving score credits. Only a league
+with missing finals inside the two-day window can trigger a score lookup.
+Exact archived receipts can settle all original offers together, even when a
+later response is empty. Changed starts, contradictory scores and partial
+offer sets stay in review. The report separates late missing finals from
+active collection and counts original offers by reason. Existing grades
+remain immutable. The forecast validation ledger is separate.
+
+- For `missing_final`, check the source receipt. A game may still be in progress.
+  Review older rows separately when `outsideCollectionWindow` is true.
+- For `start_mismatch`, compare the original and reported starts and verify
+  the event and both teams. Retain both times. Do not edit the frozen offer.
+- For `correction_review`, preserve both the previous grade and newer evidence.
+  Resolve conflicts before reporting results.
+- `ready_for_review` previews the original offers against an exact archived
+  final. Preview counts are per offer. They do not enter the performance record.

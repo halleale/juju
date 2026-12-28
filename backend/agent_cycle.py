@@ -368,7 +368,11 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
     with (nullcontext() if locked else db.exclusive('agent')):
         pending={league:open_decisions(db,league,at) for league in LEAGUES}
         from .odds_config import daily_credit_limit, monthly_credit_limit, odds_credit_cost
-        budget=odds_credit_cost('all')*len(LEAGUES)+2*sum(bool(v) for v in pending.values())
+        from .settlement_review import plan_settlements
+        plans = {name: plan_settlements(db, name, rows, at) for name, rows in pending.items()}
+        score_due = {name for name, plan in plans.items()
+                     if any(item['reason'] == 'missing_final' for item in plan.values())}
+        budget=odds_credit_cost('all')*len(LEAGUES)+2*len(score_due)
         if collect:
             if available_credits(client)<budget:
                 raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
@@ -437,20 +441,20 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             college_updates={}
             if league=='ncaab':
                 visible,college_updates=enrich_saved_college(client,visible,notes)
-            score=db.latest('odds-finals',league)
-            if collect and pending[league]:
+            plan = plans[league]
+            if collect and league in score_due:
                 try:
-                    score=collect_finals(client,league)
+                    collect_finals(client, league)
+                    plan = plan_settlements(db, league, pending[league], client.clock())
                 except ProviderError:
                     warnings.append('Could not refresh scores. Unverified results remain pending.')
-            scored={r['eventId']:r for r in score['data']['results']} if score else {}
             closed=[]
             for row in pending[league]:
-                match=scored.get(row['eventId'])
-                results=settle(row['offers'],match) if match else []
-                if results:
+                entry = plan[row['decisionKey']]
+                if entry.get('grades'):
                     settled=attach_settlement_clv(db, league, row,
-                        {'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}, client.clock())
+                        {'decisionKey':row['decisionKey'], 'eventId':row['eventId'],
+                         'finalSnapshotId':entry['finalSnapshotId'], 'offers':entry['grades']}, client.clock())
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             grades=recent_grades(db,league,client.clock())
