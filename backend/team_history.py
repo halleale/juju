@@ -5,6 +5,7 @@ from datetime import timedelta, timezone
 from hashlib import sha256
 from io import StringIO
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,20 @@ def valid_result(row, league, season, cutoff):
         and sum(scores) > 0)
 
 
+def valid_line(value, total=False):
+    return (type(value) in (int,float) and math.isfinite(value)
+            and (0 < value <= 250 if total else -100 <= value <= 100)
+            and value * 2 == int(value * 2))
+
+
+def csv_line(value, total=False):
+    try:
+        num=float(value)
+    except (TypeError,ValueError):
+        return None
+    return num if valid_line(num,total) else None
+
+
 def build_packet(rows, league, season, source_url, revision, now):
     if league not in LEAGUES or not isinstance(season, int) or not 1999 <= season <= now.year:
         raise ValueError('Unsupported league or season.')
@@ -60,6 +75,13 @@ def build_packet(rows, league, season, source_url, revision, now):
             raise ValueError('Invalid historical result.')
         item = {k: row[k] for k in ('eventId','home','away','kickoff','homeScore','awayScore')}
         item['kickoff'] = timestamp(item['kickoff']).isoformat()
+        # Only the reviewed NFL schedule source currently has a documented line convention.
+        if league == 'nfl':
+            for key in ('homeSpread','totalLine'):
+                if key in row:
+                    if not valid_line(row[key],key=='totalLine'):
+                        raise ValueError('Invalid historical market line.')
+                    item[key]=row[key]
         prior = unique.get(item['eventId'])
         if prior and prior != item:
             raise ValueError('Conflicting result for source event.')
@@ -94,8 +116,14 @@ def parse_nfl_csv(raw, season, revision, now, source_url=None):
             raise ValueError('Unrecognized NFL result identity.')
         if event.split('_')[2:] != [row['away_team'],row['home_team']]:
             raise ValueError('NFL result team identity mismatch.')
-        rows.append({'eventId':'nflverse:'+event,'home':home,'away':away,'kickoff':tip.astimezone(timezone.utc).isoformat(),
-                     'homeScore':int(row['home_score']),'awayScore':int(row['away_score'])})
+        result={'eventId':'nflverse:'+event,'home':home,'away':away,'kickoff':tip.astimezone(timezone.utc).isoformat(),
+                     'homeScore':int(row['home_score']),'awayScore':int(row['away_score'])}
+        # nflverse spread_line is positive when HOME is favored. Display sportsbook sign.
+        spread=csv_line(row.get('spread_line'))
+        total=csv_line(row.get('total_line'),True)
+        if spread is not None: result['homeSpread']=-spread
+        if total is not None: result['totalLine']=total
+        rows.append(result)
     return build_packet(rows,'nfl',season,source_url or f'https://github.com/nflverse/nfldata/blob/{revision}/data/games.csv',revision,now)
 
 
@@ -116,6 +144,71 @@ def parse_basketball_csv(raw, league, season, now):
         rows.append({'eventId':row['eventId'],'home':row['home'],'away':row['away'],'kickoff':tip.isoformat(),
                      'homeScore':int(row['homeScore']),'awayScore':int(row['awayScore'])})
     return build_packet(rows,league,season,SOURCE_URLS[league],sha256(raw.encode()).hexdigest(),now)
+
+
+def parse_basketball_json(raw, league, season, now, mapping_raw):
+    """Reviewed exports only. Map provider IDs and exact source names to Juju names.
+    A null jujuName explicitly excludes a team (e.g. a non-covered college).
+    """
+    if league not in SOURCE_URLS:
+        raise ValueError('Basketball league required.')
+    pages=json.loads(raw)
+    mapping=json.loads(mapping_raw)
+    if not isinstance(pages,list) or not pages or not isinstance(mapping,dict):
+        raise ValueError('Expected array of provider response batches and a team mapping object.')
+    names=[]
+    for key,entry in mapping.items():
+        if not key.isdigit() or not isinstance(entry,dict) or not isinstance(entry.get('sourceName'),str) or 'jujuName' not in entry:
+            raise ValueError('Invalid reviewed team mapping.')
+        name=entry['jujuName']
+        if name is not None:
+            if not isinstance(name,str) or not name or name!=name.strip():
+                raise ValueError('Invalid canonical team name.')
+            names.append(name)
+    if len(names)!=len(set(names)):
+        raise ValueError('Multiple provider IDs map to the same team.')
+    def mapped(team_id, source_name):
+        entry=mapping.get(str(team_id))
+        if type(team_id) is not int or team_id<=0 or not entry or entry['sourceName']!=source_name:
+            raise ValueError('Unreviewed or conflicting provider team identity.')
+        return entry['jujuName']
+    rows=[]
+    for index,page in enumerate(pages):
+        if league=='nba':
+            if not isinstance(page,dict) or not isinstance(page.get('data'),list) or not isinstance(page.get('meta'),dict):
+                raise ValueError('Invalid NBA response page.')
+            cursor=page['meta'].get('next_cursor')
+            if (cursor is None)!=(index==len(pages)-1):
+                raise ValueError('Incomplete or unexpected NBA pagination.')
+            games=page['data']
+        else:
+            if not isinstance(page,list) or len(page)>=3000:
+                raise ValueError('College batch may be truncated; split export by date.')
+            games=page
+        for g in games:
+            if league=='nba':
+                if g.get('status_state')!='final' or g.get('season')!=season or g.get('postponed') is not False or g.get('postseason') is not False:
+                    continue
+                home=mapped(g['home_team']['id'],g['home_team']['full_name'])
+                away=mapped(g['visitor_team']['id'],g['visitor_team']['full_name'])
+                tip=g.get('datetime')
+                points=(g.get('home_team_score'),g.get('visitor_team_score'))
+            else:
+                if g.get('status')!='final' or g.get('season')!=season+1 or g.get('seasonType')!='regular' or g.get('startTimeTbd') is not False:
+                    continue
+                home=mapped(g['homeTeamId'],g['homeTeam'])
+                away=mapped(g['awayTeamId'],g['awayTeam'])
+                tip=g.get('startDate')
+                points=(g.get('homePoints'),g.get('awayPoints'))
+            if home is None or away is None:
+                continue
+            event=g.get('id')
+            if type(event) is not int or event<=0 or not isinstance(tip,str) or not re.search(r'(Z|[+-][0-9]{2}:[0-9]{2})$',tip):
+                raise ValueError('Invalid final event identity or timestamp.')
+            rows.append({'eventId':SOURCES[league]+':'+str(event),'home':home,'away':away,
+                         'kickoff':tip,'homeScore':points[0],'awayScore':points[1]})
+    revision=sha256((raw+'\\n'+mapping_raw).encode()).hexdigest()
+    return build_packet(rows,league,season,SOURCE_URLS[league],revision,now)
 
 
 def _imported(db, league, season, cutoff):
@@ -191,8 +284,20 @@ def team_history(db, game, now):
             home=row['home']==name
             points=row['homeScore'] if home else row['awayScore']
             allowed=row['awayScore'] if home else row['homeScore']
-            matches.append({'eventId':row['eventId'],'kickoff':row['kickoff'],
-                            'opponent':row['away'] if home else row['home'],'points':points,'allowed':allowed})
+            result={'eventId':row['eventId'],'kickoff':row['kickoff'],
+                    'opponent':row['away'] if home else row['home'],'points':points,'allowed':allowed}
+            # Use only lines from the same reviewed historical record; never today's offer.
+            if source=='nflverse':
+                if valid_line(row.get('homeSpread')):
+                    line=row['homeSpread'] if home else -row['homeSpread']
+                    margin=points-allowed+line
+                    result['historicalSpread']=line
+                    result['ats']='cover' if margin>0 else 'loss' if margin<0 else 'push'
+                if valid_line(row.get('totalLine'),True):
+                    result['historicalTotal']=row['totalLine']
+                    diff=points+allowed-row['totalLine']
+                    result['totalResult']='over' if diff>0 else 'under' if diff<0 else 'push'
+            matches.append(result)
         teams[side]={'name':name,'totalSaved':len(matches),'games':matches[:MAX_TEAM_ROWS]}
     return {'state':'available' if any(t['games'] for t in teams.values()) else 'unavailable',
             'season':season,'source':source,'sourceUrl':url,'observedAt':observed,

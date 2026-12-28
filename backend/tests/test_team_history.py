@@ -1,7 +1,8 @@
 import unittest
+import json
 from datetime import datetime, timezone, timedelta
 
-from backend.team_history import parse_nfl_csv, parse_basketball_csv, team_history, build_packet
+from backend.team_history import parse_nfl_csv, parse_basketball_csv, team_history, build_packet, parse_basketball_json
 
 NOW=datetime(2026,12,27,23,tzinfo=timezone.utc)
 REV='a'*40
@@ -65,3 +66,36 @@ class TeamHistoryTests(unittest.TestCase):
         self.assertEqual(team_history(HistoryStore(finals=[item({'sample':True,'results':[r]})]),game,NOW)['state'],'unavailable')
         ncaa=raw.replace('Boston Celtics','Duke Blue Devils').replace('New York Knicks','North Carolina Tar Heels')
         self.assertEqual(parse_basketball_csv(ncaa,'ncaab',2026,NOW)['league'],'ncaab')
+
+    def test_historical_market_lines_sign_push_and_missing(self):
+        raw=HEADER.strip()+',spread_line,total_line\n'+(
+            '2026_01_BUF_NYJ,2026,REG,2026-09-10,13:00,BUF,21,NYJ,24,3,45\n'
+            '2026_02_NYJ_BUF,2026,REG,2026-09-17,13:00,NYJ,10,BUF,21,-2.5,30.5\n'
+            '2026_03_BUF_NYJ,2026,REG,2026-09-24,13:00,BUF,14,NYJ,21,,NaN\n')
+        p=parse_nfl_csv(raw,2026,REV,NOW)
+        game={'league':'nfl','home':'Buffalo Bills','away':'New York Jets','kickoff':'2026-12-28T18:00:00Z'}
+        h=team_history(HistoryStore([item(p)]),game,NOW)
+        home=h['teams']['home']['games']
+        away=h['teams']['away']['games']
+        self.assertNotIn('ats',home[0])
+        self.assertNotIn('totalResult',home[0])
+        self.assertEqual((home[1]['historicalSpread'],home[1]['ats'],home[1]['totalResult']),(2.5,'cover','over'))
+        self.assertEqual((away[1]['historicalSpread'],away[1]['ats']),(-2.5,'loss'))
+        self.assertEqual((home[2]['ats'],home[2]['totalResult']),('push','push'))
+        with self.assertRaises(ValueError):
+            build_packet([{**p['results'][0],'homeSpread':float('inf')}],'nfl',2026,URL,REV,NOW)
+
+    def test_provider_exports_require_reviewed_identities_and_complete_pages(self):
+        mapping=json.dumps({'1':{'sourceName':'Boston Celtics','jujuName':'Boston Celtics'},'2':{'sourceName':'New York Knicks','jujuName':'New York Knicks'}})
+        nba={'id':123,'season':2026,'status_state':'final','postseason':False,'postponed':False,'datetime':'2026-12-20T00:00:00Z','home_team':{'id':1,'full_name':'Boston Celtics'},'visitor_team':{'id':2,'full_name':'New York Knicks'},'home_team_score':120,'visitor_team_score':110}
+        page={'data':[nba,{**nba,'status_state':'in_progress','id':124}],'meta':{'next_cursor':None}}
+        self.assertEqual(len(parse_basketball_json(json.dumps([page]),'nba',2026,NOW,mapping)['results']),1)
+        with self.assertRaises(ValueError):
+            parse_basketball_json(json.dumps([{**page,'meta':{'next_cursor':123}}]),'nba',2026,NOW,mapping)
+        with self.assertRaises(ValueError):
+            parse_basketball_json(json.dumps([page]),'nba',2026,NOW,'{}')
+        college_map=json.dumps({'1':{'sourceName':'Duke','jujuName':'Duke Blue Devils'},'2':{'sourceName':'North Carolina','jujuName':'North Carolina Tar Heels'}})
+        college={'id':111,'season':2027,'status':'final','seasonType':'regular','startTimeTbd':False,'startDate':'2026-12-20T00:00:00Z','homeTeamId':1,'homeTeam':'Duke','awayTeamId':2,'awayTeam':'North Carolina','homePoints':80,'awayPoints':70}
+        self.assertEqual(parse_basketball_json(json.dumps([[college]]),'ncaab',2026,NOW,college_map)['results'][0]['home'],'Duke Blue Devils')
+        with self.assertRaises(ValueError):
+            parse_basketball_json(json.dumps([[{**college,'awayTeam':'Wrong school'}]]),'ncaab',2026,NOW,college_map)
