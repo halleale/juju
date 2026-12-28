@@ -73,3 +73,15 @@ describe('discovery and sourced comparisons',()=>{
     expect(matchupComparisons({...base,league:'ncaab',matchupDepth:{factors:[{...shared,id:'ncaab_efficiency',values:{away:3,home:9}}]}},now)).toMatchObject([{label:'Adjusted efficiency margin',away:3,home:9}]);
   });
 });
+
+describe('saved research highlights', () => {
+  it('includes a cited report on a market-only game while preserving watchlist priority', () => {
+    const now = Date.parse('2026-12-26T12:00:00Z');
+    const linked: Game = {...base, eventId:'linked', researchStatus:'market_only',
+      brief:{web:{kind:'web',sourceUrl:'https://example.org',detail:'A cited note.',observedAt:base.savedAt},move:null}};
+    expect(discoverResearch([base, linked],[],now,'2026-12-26')).toEqual([linked,base]);
+    expect(discoverResearch([base, linked],['nfl:x'],now,'2026-12-26')).toEqual([base,linked]);
+    expect(gameSignal(linked).label).toBe('AI research');
+    expect(pickSummary(linked,true,now).status).toBe('unpublished');
+  });
+});

@@ -9,6 +9,15 @@ export type Offer = {
   providerUpdatedAt?: string;
 };
 
+type BriefItem = {detail:string; observedAt:string; sourceUrl:string};
+export type GameBrief = {
+  web: (BriefItem & {kind:'web'}) | null;
+  move: (BriefItem & {
+    kind:'price'|'spread'; original:Offer; observed:Offer;
+    meaning:string; counterpoint:string; nextCheck:string;
+  }) | null;
+};
+
 export type Citation = {
   claim: string;
   sourceUrl: string;
@@ -103,6 +112,7 @@ export type Game = {
   recommendationsEnabled?: boolean;
   publishPicks?: boolean;
   researchStatus: string;
+  brief?: GameBrief | null;
   featuredOffer?: Offer | null;
   offers: Offer[];
   moves?: Array<Record<string, unknown>>;

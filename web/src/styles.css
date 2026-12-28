@@ -662,3 +662,23 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .history-scored { background:#a3f6ca; }
 .history-allowed { background:#83add3; }
 @media(min-width:650px){.history-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+
+.card-highlight { display:grid; gap:4px; border-left:2px solid var(--accent); padding:1px 0 1px 10px; overflow-wrap:anywhere; }
+.card-highlight small { font-size:11px; color:var(--body); }
+.brief-detail { display:grid; gap:12px; margin:0 0 14px; overflow-wrap:anywhere; }
+.brief-detail > div { display:grid; gap:6px; padding:14px; border-radius:12px; background:var(--bg-elev); }
+.brief-detail p { margin:0; }
+.brief-detail .eyebrow { color:var(--accent); }
+.brief-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+@media (max-width:600px) {
+  .discover-page.with-briefs .page-copy, .with-briefs .discover-heading { display:none; }
+  .with-briefs .slate-caption { margin:8px 0; }
+  .with-briefs .sport-tabs { margin-bottom:4px; }
+  .with-briefs .discover-cards { gap:10px; }
+  .with-briefs .game-card:has(.card-highlight) { position:relative; padding:10px 12px; }
+  .with-briefs .game-card:has(.card-highlight) .card-top { position:absolute; right:10px; top:5px; }
+  .with-briefs .game-card:has(.card-highlight) .card-top .badge { display:none; }
+  .with-briefs .game-card:has(.card-highlight) .eyebrow { padding-right:52px; min-height:34px; display:flex; align-items:center; }
+  .with-briefs .game-card:has(.card-highlight) .game-card-link { gap:4px; }
+  .with-briefs .game-card:has(.card-highlight) .card-cta { display:none; }
+}

@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, discoverResearch, feedLabel, gameSignal, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { bookLabel, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -200,9 +200,10 @@ function LoginBox() {
   );
 }
 
-function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly'>) {
+function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly' | 'brief'>) {
   if (game.sample) return 'Sample';
   if (game.scheduleOnly) return 'Scheduled';
+  if (game.brief?.web) return 'AI research';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
   return 'Market only';
@@ -295,13 +296,13 @@ function SlatePage({watched=false}: {watched?:boolean}) {
   },[data,league,today]);
   const groups = useMemo(()=>Object.values(data?.leagues||{}).filter(g=>!league||g.league===league).map(group=>{
     const games=group.games.filter(g=>(!selectedDate||dateKey(g.kickoff)===selectedDate)&&(!watchOnly||ids.includes(watchId(g.league,g.eventId)))&&
-      (!onlyResearch||(!g.scheduleOnly&&(g.researchStatus==='sourced'||g.researchStatus==='partial')))&&
+      (!onlyResearch||hasResearch(g))&&
       (!search.trim()||(g.away+' '+g.home).toLowerCase().includes(search.trim().toLowerCase()))).sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
     return {...group,games};
   }),[data,league,selectedDate,watchOnly,onlyResearch,ids,search]);
   const games=groups.flatMap(g=>g.games);
-  const researched=games.filter(g=>!g.scheduleOnly&&(g.researchStatus==='sourced'||g.researchStatus==='partial')).length;
-  const marketOnly=games.filter(g=>!g.scheduleOnly&&g.researchStatus!=='sourced'&&g.researchStatus!=='partial').length;
+  const researched=games.filter(hasResearch).length;
+  const marketOnly=games.filter(g=>!g.scheduleOnly&&!hasResearch(g)).length;
   return <section>
     <div className="page-heading"><h2 className="page-title">{watchOnly?'Watchlist':'Games'}</h2><button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':<><Icon name="refresh"/> Refresh</>}</button></div>
     <div className="sport-tabs" aria-label="Filter by sport">{LEAGUES.map(item=><button key={item} className={'chip '+((!league&&item==='all')||league===item?'active':'')} aria-pressed={(!league&&item==='all')||league===item} onClick={()=>filter({league:item==='all'?undefined:item})}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
@@ -358,10 +359,11 @@ function DiscoverPage() {
   const groups=Object.values(data?.leagues || {}).filter(g=>league==='all'||g.league===league);
   const todayGames=groups.flatMap(g=>g.games).filter(g=>!g.sample&&Number.isFinite(Date.parse(g.kickoff))&&Date.parse(g.kickoff)>now&&dateKey(g.kickoff)===today);
   const research=discoverResearch(todayGames,ids,now,today);
-  const withContext=todayGames.filter(g=>!g.scheduleOnly&&['sourced','partial'].includes(g.researchStatus)).length;
+  const withContext=todayGames.filter(hasResearch).length;
+  const compact=research.some(g=>g.brief?.web||g.brief?.move);
   const pendingCount=todayGames.filter(g=>g.scheduleOnly).length;
   const slateLink=league==='all'?'/':'/?league='+league;
-  return <section className="discover-page">
+  return <section className={compact?'discover-page with-briefs':'discover-page'}>
     <div className="page-heading"><h2 className="page-title">Discover</h2><button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':<><Icon name="refresh"/> Refresh</>}</button></div>
     <p className="page-copy">Today&apos;s saved research · followed games first.</p>
     <div className="sport-tabs" aria-label="Filter discovery by sport">{LEAGUES.map(item=><button key={item} className={'chip '+(league===item?'active':'')} aria-pressed={league===item} onClick={()=>setParams(item==='all'?{}:{league:item},{replace:true})}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
@@ -369,13 +371,14 @@ function DiscoverPage() {
     {!data&&!error&&<Skeleton/>}
     {data&&<>
       {data.demoFixtures&&<div className="notice warn">Sample games are excluded from discovery.</div>}
+      {compact?<div className="slate-caption"><span>{withContext} of {todayGames.length} games with research</span><Link to={slateLink}>All games →</Link></div>:<>
       <section className="slate-overview discover-overview" aria-label="Today's research coverage"><div><strong>{todayGames.length}</strong><span>Upcoming today</span></div><div><strong>{withContext}</strong><span>With context</span></div><div><strong>{pendingCount}</strong><span>Scheduled only</span></div></section>
       <div className="slate-caption"><span>Saved data · Loaded {relativeAge(data.generatedAt)}</span><Link to={slateLink}>All games →</Link></div>
-      <p className="meta">Coverage unconfirmed · Saved quotes may have changed.</p>
+      <p className="meta">Coverage unconfirmed · Saved quotes may have changed.</p></>}
       <MarketNotice status={data.marketUpdates}/>
       {(!data.marketUpdates||data.marketUpdates==='scheduled')&&groups.some(g=>g.marketSnapshotStatus==='stale'||g.coverage.marketSnapshotStatus==='stale')&&<p className="notice warn">Some saved market data is stale.</p>}
       <div className="page-heading discover-heading"><h3>Matchups to explore</h3><span className="meta">{research.length} shown</span></div>
-      {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result"><p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p><GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
+      {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result">{!game.brief&&<p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p>}<GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
       <section className="panel discover-more"><h3>More research</h3><p>Explore upcoming games, followed matchups and saved updates.</p><div className="discover-links"><Link className="chip" to={league==='all'?'/?when=upcoming':`/?when=upcoming&league=${league}`}>Upcoming games</Link><Link className="chip" to="/watchlist">Watchlist</Link><Link className="chip" to="/feed">Research updates</Link></div></section>
     </>}
   </section>;
@@ -469,6 +472,7 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
     link.current?.focus({preventScroll:true});
     window.scrollTo(0,scroll);
   },[returnTo,path,id]);
+  const highlight = game.brief?.web || game.brief?.move;
   const book = game.featuredOffer?.bookKey;
   const offers = (game.offers || []).filter(o => o.bookKey === book);
   
@@ -480,16 +484,41 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
     }} to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>
     <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
     {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{!game.scheduleOnly&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
-    <PickPanel game={game} enabled={enabled} compact/>
+    {highlight && !game.publishPicks ? <div className="card-highlight">
+      <span className="thesis-line">{highlight.detail}</span>
+      <small>{highlight.kind==='web'?'AI summary':'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
+    </div> : <PickPanel game={game} enabled={enabled} compact/>}
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
     <span className="card-cta">{game.scheduleOnly?'View matchup':'View research'} <span>→</span></span>
   </Link></article>;
 }
 
-function MarketHistory({ market, team }: { market: MarketAnalysis; team: string }) {
+function BriefDetail({game, onMarket}: {game:Game;onMarket:()=>void}) {
+  const note = game.brief?.web;
+  const move = game.brief?.move;
+  if (!note && !move) return null;
+  return <section className="brief-detail" aria-label="Saved matchup findings">
+    {note && <div>
+      <p className="eyebrow">AI research · {relativeAge(note.observedAt)}</p>
+      <p>{note.detail}</p>
+      <p className="meta">Check the source for updates. This summary hasn’t been independently verified.</p>
+      <Sources urls={[note.sourceUrl]}/>
+    </div>}
+    {move && <div>
+      <p className="eyebrow">{move.kind === 'spread' ? 'Spread change' : 'Price change'} · {relativeAge(move.observedAt)}</p>
+      <p>{move.detail}</p>
+      <p className="meta">{formatLine(move.original.line)} ({formatOdds(move.original.odds)}) → {formatLine(move.observed.line)} ({formatOdds(move.observed.odds)}) · {bookLabel(move.observed.bookKey)}</p>
+      <p className="meta">{move.meaning} {move.counterpoint}</p>
+      <p>{move.nextCheck}</p>
+      <div className="brief-actions"><button className="chip" onClick={onMarket}>Line history</button><Sources urls={[move.sourceUrl]}/></div>
+    </div>}
+  </section>;
+}
+
+function MarketHistory({ market, team, initialBook }: { market: MarketAnalysis; team: string; initialBook?:string }) {
   const all = Object.entries(market.books || {});
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(initialBook || '');
   const book = all.find(([name]) => name === selected) || all[0];
   if (!book) return <p className="empty">No comparable saved book history.</p>;
   const [name, info] = book;
@@ -560,7 +589,11 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
-      <PickPanel game={game}/>
+      {game.brief && <BriefDetail game={game} onMarket={()=>{
+        setTab('market');
+        requestAnimationFrame(()=>document.getElementById('tab-market')?.focus());
+      }}/>}
+      <PickPanel game={game} compact={!!game.brief && !game.publishPicks}/>
       <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([game.reasoning?.thesis,game.thesis?.bull])}</h1></div>
       <div className="research-factors"><div><span>Matchup context</span><strong>{coverageLabel(game)}</strong></div><div><span>Market history</span><strong>{market?.state==='observed'?'Saved lines':'Unavailable'}</strong></div><div><span>Player availability</span><strong>{availability.length?'Saved reports':'Not verified'}</strong></div></div>
       <div className="hero-metrics">
@@ -583,7 +616,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
         <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
       </div>}
       {tab === 'market' && <div className="stack">
-        <section className="panel"><h3>Saved line movement</h3>{market?.state === 'observed' ? <><div className="market-summary"><div>First saved<strong>{formatLine(market.consensus?.firstSavedLine)}</strong></div><div>Latest saved<strong>{formatLine(market.consensus?.currentLine)}</strong></div><div>Tracked books<strong>{market.bookCount ?? '—'}</strong></div></div><MarketHistory market={market} team={game.home}/><p className="muted">Market movements do not establish cause or predictive value.</p><ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => <li key={book}><span>{bookLabel(book)}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>)}</ul></> : <p className="empty">No verified saved market history.</p>}</section>
+        <section className="panel"><h3>Saved line movement</h3>{market?.state === 'observed' ? <><div className="market-summary"><div>First saved<strong>{formatLine(market.consensus?.firstSavedLine)}</strong></div><div>Latest saved<strong>{formatLine(market.consensus?.currentLine)}</strong></div><div>Tracked books<strong>{market.bookCount ?? '—'}</strong></div></div><MarketHistory market={market} team={game.home} initialBook={game.brief?.move?.observed.bookKey}/><p className="muted">Market movements do not establish cause or predictive value.</p><ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => <li key={book}><span>{bookLabel(book)}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>)}</ul></> : <p className="empty">No verified saved market history.</p>}</section>
         {market?.state==='observed' && <SavedBookComparison market={market} team={game.home}/>}
         <section className="panel"><h3>Original saved offers</h3><p className="meta">These quotes are preserved for evaluation; they may no longer be available.</p><ul className="book-list">{game.offers.map((offer,i) => <li key={i}>{formatOffer(offer)}</li>)}</ul></section>
       </div>}
