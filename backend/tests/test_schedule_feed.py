@@ -26,6 +26,15 @@ class ScheduleFeedTests(TestCase):
         tmp=TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.db=Store(Path(tmp.name)/'test.sqlite')
 
+    def test_privateers_alias_is_limited_to_the_verified_team(self):
+        from backend.schedule_feed import same_fixture
+        game = dict(home='Kansas Jayhawks', away='New Orleans Privateers', kickoff=NOW.isoformat())
+        self.assertTrue(same_fixture(game, dict(game, away='LSU New Orleans Privateers')))
+        self.assertFalse(same_fixture(game, dict(game, away='LSU Tigers')))
+        self.assertFalse(same_fixture(game, dict(game, home='Kansas State Wildcats',away='LSU New Orleans Privateers')))
+        self.assertFalse(same_fixture(game, dict(game, away='LSU New Orleans Privateers',
+                                                kickoff=(NOW+timedelta(hours=1)).isoformat())))
+
     def test_scope_all_division_one_and_identity_for_all_leagues(self):
         self.assertIn('groups=50',source_url('ncaab',DAY))
         self.assertNotIn('groups=',source_url('nba',DAY))

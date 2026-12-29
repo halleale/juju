@@ -88,7 +88,9 @@ def coverage(db, now):
                         gaps.append('Team history below 3')
                     if venue == 'Unknown':
                         gaps.append('Site unconfirmed')
-            games.append(dict(league=league.upper(), tip=tip, matchup=row['away']+' vs '+row['home'],
+            source = {'saved_brief':'Saved brief', 'provider_schedule':'Odds listing',
+                      'verified_archived_schedule':'Archived schedule', 'public_scoreboard':'Public schedule'}[row['fixtureSource']]
+            games.append(dict(source=source, league=league.upper(), tip=tip, matchup=row['away']+' vs '+row['home'],
                               pair=pair, research=research, history=history, venue=venue, state=state, gaps=gaps))
     return sorted(games,key=lambda g:g['tip']), totals
 
@@ -99,6 +101,8 @@ def render(db, now):
              (sum(g['research']=='Current' for g in games),'Current reports'),
              (sum(g['state']=='Evaluated' for g in games),'Evaluated')]
     cards = ''.join(f'<div><b>{n}</b>{label}</div>' for n,label in stats)
+    sources = Counter(g['source'] for g in games)
+    breakdown = ' · '.join(f'{key} {value}' for key,value in sorted(sources.items()))
     body = []
     for g in games:
         cells = [('Spread', 'Current' if g['pair'] else 'No fresh pair'), ('Research',g['research']),
@@ -107,7 +111,7 @@ def render(db, now):
         if g['gaps']:
             fields += '<small class="gaps">' + ' · '.join(g['gaps']) + '</small>'
         when = g['tip'].astimezone(ET).strftime('%a %I:%M %p')
-        body.append(f'<article><div><small>{g["league"]} · {when}</small>{escape(g["matchup"])}</div>{fields}</article>')
+        body.append(f'<article><div><small>{g["league"]} · {when} · {g['source']}</small>{escape(g["matchup"])}</div>{fields}</article>')
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Juju | Game coverage</title>
 <style>
@@ -120,7 +124,8 @@ small{{display:block;margin-bottom:4px}}article{{grid-template-columns:2.6fr 1fr
 @media(max-width:860px){{header,article{{grid-template-columns:1fr 1fr}}article div,article span:last-child{{grid-column:1/-1}}}}
 </style><main><small>JUJU / OPERATOR</small><h1>Game coverage</h1>
 <p>Next 24 hours · {now.astimezone(ET):%b %d, %I:%M %p} ET · <a href="/api/ops/coverage">Refresh</a></p>
-<header>{cards}</header><p>Saved data only. A fresh spread requires both sides at one book.
+<header>{cards}</header><p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
+Saved data only. A fresh spread requires both sides at one book.
 Research opens 110 minutes before tip. Validation runs 75–60 minutes before tip.
 An evaluation can result in a pass. Picks remain private.</p>
 <p>Training finals · NBA {totals['nba']} · NCAAB {totals['ncaab']}. Minimum 20 per league and 3 per team.
