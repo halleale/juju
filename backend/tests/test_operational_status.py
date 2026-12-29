@@ -60,6 +60,38 @@ class OperationsTests(TestCase):
         self.assertEqual(summary(later)['marketUpdates'], 'scheduled')
         self.assertEqual(summary(later + timedelta(hours=2))['marketUpdates'], 'unavailable')
 
+    def test_collection_detects_two_missed_cron_receipts_before_heartbeat_expires(self):
+        from backend.operational_status import collection_health
+        self.receipt(self.now, mode='live', executionMode='cron', intervalHintSeconds=1800)
+        for seconds, overdue in [(3900,False),(3901,True)]:
+            now = self.now + timedelta(seconds=seconds)
+            worker = worker_health(self.db, now)
+            self.assertTrue(worker['healthy'])
+            check = collection_health(self.db, now, worker)
+            self.assertEqual(check['cronReceiptsOverdue'], overdue)
+            self.assertEqual(check['healthy'], not overdue)
+        self.receipt(now, mode='live', executionMode='cron', intervalHintSeconds=1800)
+        self.assertTrue(collection_health(self.db, now, worker_health(self.db, now))['healthy'])
+
+    def test_collection_remembers_two_due_misses_across_cached_cycles_then_recovers(self):
+        from backend.operational_status import collection_health
+        def cycle(minutes, check):
+            at = self.now - timedelta(minutes=minutes)
+            coverage = {'refreshCheck':check,'marketSnapshotStatus':'saved','marketSnapshotAt':at.isoformat()}
+            self.receipt(at, mode='live', leagues={'nba':{'coverage':coverage}})
+            return collection_health(self.db, at, worker_health(self.db, at))
+        cycle(120, 'refreshed')
+        self.assertTrue(cycle(90, 'no_current_pregame_spread')['healthy'])
+        self.assertTrue(cycle(60, 'fresh_snapshot')['healthy'])
+        check = cycle(30, 'no_new_scan')
+        self.assertFalse(check['healthy'])
+        self.assertEqual(check['leagues']['nba']['successfulRefreshAgeSeconds'], 5400)
+        self.assertEqual(check['leagues']['nba']['recentChecks'], ['no_new_scan','no_current_pregame_spread'])
+        self.assertTrue(cycle(20, 'refreshed')['healthy'])
+        self.assertTrue(cycle(15, 'schedule_unavailable')['healthy'])
+        self.assertTrue(cycle(10, 'no_upcoming_games')['healthy'])
+        self.assertTrue(cycle(0, 'refresh_failed')['healthy'])
+
     def test_independent_collection_check_detects_holds_and_two_failed_refreshes(self):
         from contextlib import redirect_stdout
         from io import StringIO

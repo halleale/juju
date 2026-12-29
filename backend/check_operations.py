@@ -18,6 +18,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
+    mode.add_argument('--cadence', action='store_true', help='Replay the last seven days of observed starts')
     mode.add_argument('--settlements', action='store_true', help='Review saved decisions and scores without grading')
     mode.add_argument('--collection', action='store_true', help='Require active collection and check consecutive feed failures')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
@@ -37,6 +38,12 @@ def main(argv=None):
             if args.release:
                 result = verify_staging_release(db, args.release, since, now, odds_pilot=args.odds_pilot)
                 healthy = result['passed']
+            elif args.cadence:
+                from .cadence_replay import cadence_replay
+                db.check_ready()
+                result = cadence_replay(db, now)
+                healthy = all(r['historySpansWeek'] and not r['historyLimitReached'] and r['games']
+                              for r in result['leagues'].values())
             elif args.settlements:
                 from .settlement_review import settlement_review
                 db.check_ready()

@@ -325,26 +325,42 @@ def enrich_saved_college(client, visible, reader):
 
 
 
-def _refresh_league_odds(client, league, current):
+def _refresh_league_odds(client, league, current, checks):
     from .poll_plan import league_poll_plan
     now = client.clock()
-    kickoffs = []
     try:
-        kickoffs = [row['kickoff'] for row in client.events(league)]
+        events = client.events(league)
+        kickoffs = [row['kickoff'] for row in events]
     except (ProviderError, ValueError, OSError, AttributeError):
-        kickoffs = [q.get('kickoff') for q in ((current or {}).get('data') or {}).get('quotes') or []]
+        events = ((current or {}).get('data') or {}).get('quotes') or []
+        kickoffs = [q.get('kickoff') for q in events]
+        checks[league] = 'schedule_unavailable'
     last_close = client.store.latest('odds', f'{league}:close')
     plan = league_poll_plan(now, kickoffs, (current or {}).get('ingestedAt'))
-    if plan['kind'] == 'closing':
-        captured = timestamp((last_close or {}).get('ingestedAt'))
-        if captured and (now - captured).total_seconds() < plan['ttl']:
-            return current
-        pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=True)
-        return client.store.latest('odds', f'{league}:spreads') or pulled
-    if plan['skip']:
+    closing = plan['kind'] == 'closing'
+    captured = timestamp((last_close or {}).get('ingestedAt'))
+    if plan['skip'] or (closing and captured and (now - captured).total_seconds() < plan['ttl']):
+        checks.setdefault(league, plan['reason'] if plan['skip'] else 'fresh_snapshot')
         return current
-    pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=False)
-    return client.store.latest('odds', f'{league}:spreads') or pulled
+    pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=closing)
+    result = client.store.latest('odds', f'{league}:spreads') or pulled
+    checks.setdefault(league, _scan_check(events, result, now, client.clock()))
+    return result
+
+
+def _scan_check(events, snapshot, requested, finished):
+    from .poll_plan import PREGAME_WINDOW
+    at = timestamp((snapshot or {}).get('ingestedAt'))
+    if not at or not requested <= at <= finished or snapshot['data'].get('sample'):
+        return 'no_new_scan'
+    # A successful response can contain only stale prices or unrelated games.
+    # Only require spreads when the schedule contains an identifiable near start.
+    due = {key for row in events if (key := event_identity(row))
+           and at < key[-1] <= requested + PREGAME_WINDOW}
+    if due and not any(event_identity(q) in due for offers in eligible_spreads(snapshot, at).values()
+                       for q in offers):
+        return 'no_current_pregame_spread'
+    return 'refreshed'
 
 
 def coverage_receipt(snapshot, rows, now, refresh_failed=False):
@@ -381,12 +397,13 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                 before+budget>monthly_credit_limit()):
                 raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         prefetched={}
+        checks={}
         if collect:
             def pull(league):
                 older=db.recent('odds',f'{league}:spreads',1)
                 current=older[0] if older else None
                 try:
-                    return league, _refresh_league_odds(client, league, current), None
+                    return league, _refresh_league_odds(client, league, current, checks), None
                 except ProviderError as exc:
                     return league, None, exc
             # Shared quota reconciliation serializes paid provider traffic.
@@ -466,7 +483,8 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             report_at=client.clock()
             last_scan=snap or (older[0] if older else None)
             report['leagues'][league]={'decisions':visible,'settlements':closed,
-                'coverage':coverage_receipt(last_scan,visible,report_at,odds_refresh_failed),
+                'coverage':{**coverage_receipt(last_scan,visible,report_at,odds_refresh_failed),
+                            'refreshCheck': 'refresh_failed' if odds_refresh_failed else checks.get(league, 'unchecked')},
                 'upcoming':upcoming(last_scan,report_at),
                 'warnings':warnings,'recentGrades':grades,'stillPending':len(pending[league])-len(closed)}
     report['collegeOfficialNotesStatus']=notes.status if notes else 'disabled'

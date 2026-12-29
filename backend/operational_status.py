@@ -53,26 +53,46 @@ def market_update_status(health):
 
 
 def collection_health(db, now, worker):
-    """Read the last two worker cycles and actual spread receipts, without provider I/O."""
+    """Check the last two due refreshes per league, without provider I/O."""
     status = market_update_status(worker)
-    cycles = [item['data'] for item in db.recent('scheduler-receipt', 'worker', 2)]
+    cycles = [item['data'] for item in db.recent('scheduler-receipt', 'worker', 12)]
     leagues = {}
     for league in ('nfl', 'nba', 'ncaab'):
         snap = db.latest('odds', f'{league}:spreads')
         at = timestamp((snap or {}).get('ingestedAt'))
         if at and (at > now or snap['data'].get('sample')):
             at = None
-        coverage = [((r.get('leagues') or {}).get(league) or {}).get('coverage') or {}
-                    for r in cycles if r.get('mode') == 'live' and r.get('status') == 'ok']
-        # No scheduled games can legitimately cause a skipped pull. Count explicit
-        # failures, not the mere passage of time since a previous market snapshot.
-        failed = len(coverage) == 2 and all(c.get('marketSnapshotStatus') == 'refresh_failed'
-                                            for c in coverage)
+        checks, good = [], None
+        for cycle in cycles:
+            if cycle.get('mode') != 'live' or cycle.get('status') != 'ok':
+                break
+            coverage = ((cycle.get('leagues') or {}).get(league) or {}).get('coverage') or {}
+            check = coverage.get('refreshCheck') or coverage.get('marketSnapshotStatus')
+            if check == 'fresh_snapshot':
+                continue
+            if check in ('no_upcoming_games', 'unchecked', None):
+                break
+            checks.append(check)
+            if check == 'refreshed':
+                good = timestamp(coverage.get('marketSnapshotAt'))
+                if good and good > now:
+                    good = None
+                break
+        failures = ('refresh_failed', 'no_new_scan', 'no_current_pregame_spread', 'schedule_unavailable')
+        failed = len(checks) >= 2 and all(c in failures for c in checks[:2])
         leagues[league] = {'lastScanAt': at.isoformat() if at else None,
                            'ageSeconds': int((now - at).total_seconds()) if at else None,
-                           'repeatedFailure': failed}
-    return {'status': status, 'leagues': leagues,
-            'healthy': status == 'scheduled' and not any(v['repeatedFailure'] for v in leagues.values())}
+                           'recentChecks': checks[:2], 'repeatedFailure': failed,
+                           'lastSuccessfulRefreshAt': good.isoformat() if good else None,
+                           'successfulRefreshAgeSeconds': int((now - good).total_seconds()) if good else None}
+    # The web heartbeat tolerates three intervals. Independently flag two
+    # absent cron receipts after five minutes of startup/completion grace.
+    overdue = bool(worker['executionMode'] == 'cron' and worker['intervalSeconds']
+                   and worker['ageSeconds'] is not None
+                   and worker['ageSeconds'] > 2 * worker['intervalSeconds'] + 300)
+    return {'status': status, 'leagues': leagues, 'cronReceiptsOverdue': overdue,
+            'healthy': status == 'scheduled' and not overdue
+                       and not any(v['repeatedFailure'] for v in leagues.values())}
 
 
 def budget_health(db, now):

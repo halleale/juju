@@ -307,10 +307,14 @@ diagnostics rather than frequent polling.
 
 For the odds pilot, run `python -m backend.check_operations --collection`
 from an independent monitor with read access. It exits 2 for an unhealthy
-worker, held collection, replay mode or two consecutive live cycles reporting
-a refresh failure in the same league. It reports the last stored spread scan
-and age for each league. A successful check alone cannot establish coverage
-of individual games. Route nonzero results to the on-call owner, deduplicate
+worker, held collection, replay mode, an overdue cron receipt (two intervals
+plus five minutes), or two consecutive failed checks for one league. It looks
+back up to 12 receipts, skipping fresh cache hits and resetting on an empty
+schedule. Checks distinguish provider errors, unavailable schedules, a due
+pull without a new scan, and near starts with no matching current spread.
+Last scan and last confirmed successful refresh are separate. Older receipts
+may lack detailed checks. A successful check cannot establish coverage of
+individual games. Route nonzero results to the on-call owner, deduplicate
 by environment and affected league, and resolve after a successful check.
 Keep the existing heartbeat probe separate so a provider pause does not
 restart the web service. The check reads stored records and sends no alerts
@@ -421,3 +425,25 @@ remain immutable. The forecast validation ledger is separate.
   Resolve conflicts before reporting results.
 - `ready_for_review` previews the original offers against an exact archived
   final. Preview counts are per offer. They do not enter the performance record.
+
+### Replay pregame collection timing
+
+Run `python -m backend.check_operations --cadence` on the operator database.
+This read-only study compares starts from the last seven days with saved
+registrations. It excludes ambiguous identities, counts fixtures first seen
+too late, and checks both sides of a saved spread at capture and registration.
+The age metric uses the older leg of the freshest qualifying pair per game.
+A missing age means there was no qualifying pair. Exit 2 means a league has
+no usable games, history spans less than a week or the read limit was reached.
+Exit 0 describes sample availability only. Check the evidence counts separately.
+An early observation cannot establish uninterrupted coverage or official completeness.
+
+The simulation compares UTC half hours with league pulls 67 and 70 minutes
+before tip. A game must already be known at dispatch. Delay is elapsed time
+through saving the result. Retry scenarios assume every first request fails
+and one retry completes three minutes later if still inside the window.
+Credits assume one spreads-only request per distinct league and dispatch time,
+including late responses. Half-hour costs cover only slots serving the window.
+These are timing opportunities, excluding other worker traffic, availability
+of prices and context, and cache policy. Do not use them as a billing forecast.
+The command changes no schedule, credits, grades or validation records.

@@ -494,9 +494,10 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
   </Link></article>;
 }
 
-function BriefDetail({game, onMarket}: {game:Game;onMarket:()=>void}) {
+function BriefDetail({game, onMarket}: {game:Game;onMarket?:(book:string)=>void}) {
   const note = game.brief?.web;
   const move = game.brief?.move;
+  const book = move?.observed.bookKey;
   if (!note && !move) return null;
   return <section className="brief-detail" aria-label="Saved matchup findings">
     {note && <div>
@@ -511,14 +512,18 @@ function BriefDetail({game, onMarket}: {game:Game;onMarket:()=>void}) {
       <p className="meta">{formatLine(move.original.line)} ({formatOdds(move.original.odds)}) → {formatLine(move.observed.line)} ({formatOdds(move.observed.odds)}) · {bookLabel(move.observed.bookKey)}</p>
       <p className="meta">{move.meaning} {move.counterpoint}</p>
       <p>{move.nextCheck}</p>
-      <div className="brief-actions"><button className="chip" onClick={onMarket}>Line history</button><Sources urls={[move.sourceUrl]}/></div>
+      <div className="brief-actions">
+        {onMarket && book
+          ? <button className="chip" onClick={()=>onMarket(book)}>Line history</button>
+          : <span className="meta">No saved history for this sportsbook.</span>}
+        <Sources urls={[move.sourceUrl]}/>
+      </div>
     </div>}
   </section>;
 }
 
-function MarketHistory({ market, team, initialBook }: { market: MarketAnalysis; team: string; initialBook?:string }) {
+function MarketHistory({ market, team, selected, setSelected }: { market: MarketAnalysis; team: string; selected?:string; setSelected:(book:string)=>void }) {
   const all = Object.entries(market.books || {});
-  const [selected, setSelected] = useState(initialBook || '');
   const book = all.find(([name]) => name === selected) || all[0];
   if (!book) return <p className="empty">No comparable saved book history.</p>;
   const [name, info] = book;
@@ -551,12 +556,20 @@ function GamePage() {
   return <GameDetail key={`${league}:${eventId}`} league={league} eventId={eventId}/>;
 }
 
+const researchTabs = ['overview', 'market', 'evidence'] as const;
+type ResearchTab = typeof researchTabs[number];
+
 function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   const location = useLocation();
   const backTo = (location.state?.slatePath === "/watchlist" ? "/watchlist" : location.state?.slatePath === "/discover" ? "/discover" : "/") + (typeof location.state?.slateSearch === "string" && location.state.slateSearch.startsWith("?") ? location.state.slateSearch : location.state?.slatePath ? "" : `?league=${league || "all"}`);
   const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'overview' | 'market' | 'evidence'>('overview');
+  const [tab, setTab] = useState<ResearchTab>('overview');
+  const [selectedBook, setSelectedBook] = useState<string>();
+  const focusTab = (id:ResearchTab) => {
+    setTab(id);
+    requestAnimationFrame(() => document.getElementById('tab-' + id)?.focus());
+  };
   const [askOpen, setAskOpen] = useState(false);
   const [retry,setRetry] = useState(0);
   useEffect(() => {
@@ -580,6 +593,8 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <TeamHistoryPanel game={game}/>
   </article>;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
+  const citedBook = game.brief?.move?.observed.bookKey;
+  const hasHistory = market?.state === 'observed' && citedBook && market.books?.[citedBook];
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
   const research = game.webResearch;
   const sourcedClaims = [...(research?.injuries || []), ...(research?.situational || []), ...(research?.matchup || [])];
@@ -589,10 +604,10 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
-      {game.brief && <BriefDetail game={game} onMarket={()=>{
-        setTab('market');
-        requestAnimationFrame(()=>document.getElementById('tab-market')?.focus());
-      }}/>}
+      {game.brief && <BriefDetail game={game} onMarket={hasHistory ? book=>{
+        setSelectedBook(book);
+        focusTab('market');
+      } : undefined}/>}
       <PickPanel game={game} compact={!!game.brief && !game.publishPicks}/>
       <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([game.reasoning?.thesis,game.thesis?.bull])}</h1></div>
       <div className="research-factors"><div><span>Matchup context</span><strong>{coverageLabel(game)}</strong></div><div><span>Market history</span><strong>{market?.state==='observed'?'Saved lines':'Unavailable'}</strong></div><div><span>Player availability</span><strong>{availability.length?'Saved reports':'Not verified'}</strong></div></div>
@@ -604,8 +619,22 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <button className="chip ask-toggle" type="button" aria-expanded={askOpen} onClick={() => setAskOpen(!askOpen)}>{askOpen ? 'Close Ask Juju' : 'Ask Juju about this game'}</button>
     </section>
     {askOpen && <AskPanel key={game.decisionKey} league={game.league} eventId={game.eventId}/>}
-    <div className="tabs" role="tablist" aria-label="Matchup research">{(['overview', 'market', 'evidence'] as const).map(id => <button key={id} role="tab" aria-selected={tab===id} aria-controls={`panel-${id}`} id={`tab-${id}`} className={tab===id ? 'active' : ''} onClick={() => setTab(id)}>{id[0].toUpperCase()+id.slice(1)}</button>)}</div>
-    <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+    <div className="tabs" role="tablist" aria-label="Matchup research">
+      {researchTabs.map((id, index) => <button key={id} role="tab" aria-selected={tab===id}
+        aria-controls={`panel-${id}`} id={`tab-${id}`} tabIndex={tab===id ? 0 : -1}
+        className={tab===id ? 'active' : ''} onClick={() => setTab(id)}
+        onKeyDown={event=>{
+          const count = researchTabs.length;
+          const next = event.key === 'ArrowRight' ? (index+1)%count
+            : event.key === 'ArrowLeft' ? (index+count-1)%count
+            : event.key === 'Home' ? 0 : event.key === 'End' ? count-1 : null;
+          if (next !== null) {
+            event.preventDefault();
+            focusTab(researchTabs[next]);
+          }
+        }}>{id[0].toUpperCase()+id.slice(1)}</button>)}
+    </div>
+    <div role="tabpanel" id="panel-overview" hidden={tab!=='overview'} tabIndex={0} aria-labelledby="tab-overview">
       {tab === 'overview' && <div className="stack">
         <MatchupComparison game={game}/>
         <section className="panel"><h3>What we know</h3><p>{game.reasoning?.thesis || game.thesis?.bull || 'No sourced briefing is stored yet.'}</p><Sources urls={game.reasoning?.citations.map(c => c.sourceUrl) || []}/></section>
@@ -615,11 +644,15 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
         <TeamHistoryPanel game={game}/>
         <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
       </div>}
+    </div>
+    <div role="tabpanel" id="panel-market" hidden={tab!=='market'} tabIndex={0} aria-labelledby="tab-market">
       {tab === 'market' && <div className="stack">
-        <section className="panel"><h3>Saved line movement</h3>{market?.state === 'observed' ? <><div className="market-summary"><div>First saved<strong>{formatLine(market.consensus?.firstSavedLine)}</strong></div><div>Latest saved<strong>{formatLine(market.consensus?.currentLine)}</strong></div><div>Tracked books<strong>{market.bookCount ?? '—'}</strong></div></div><MarketHistory market={market} team={game.home} initialBook={game.brief?.move?.observed.bookKey}/><p className="muted">Market movements do not establish cause or predictive value.</p><ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => <li key={book}><span>{bookLabel(book)}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>)}</ul></> : <p className="empty">No verified saved market history.</p>}</section>
+        <section className="panel"><h3>Saved line movement</h3>{market?.state === 'observed' ? <><div className="market-summary"><div>First saved<strong>{formatLine(market.consensus?.firstSavedLine)}</strong></div><div>Latest saved<strong>{formatLine(market.consensus?.currentLine)}</strong></div><div>Tracked books<strong>{market.bookCount ?? '—'}</strong></div></div><MarketHistory market={market} team={game.home} selected={selectedBook ?? citedBook} setSelected={setSelectedBook}/><p className="muted">Market movements do not establish cause or predictive value.</p><ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => <li key={book}><span>{bookLabel(book)}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>)}</ul></> : <p className="empty">No verified saved market history.</p>}</section>
         {market?.state==='observed' && <SavedBookComparison market={market} team={game.home}/>}
         <section className="panel"><h3>Original saved offers</h3><p className="meta">These quotes are preserved for evaluation; they may no longer be available.</p><ul className="book-list">{game.offers.map((offer,i) => <li key={i}>{formatOffer(offer)}</li>)}</ul></section>
       </div>}
+    </div>
+    <div role="tabpanel" id="panel-evidence" hidden={tab!=='evidence'} tabIndex={0} aria-labelledby="tab-evidence">
       {tab === 'evidence' && <div className="stack">
         <section className="panel"><h3>Research coverage</h3>{(game.matchupDepth?.factors || []).map(f => <div className="stat-row" key={f.id}><span>{f.id.replaceAll('_',' ')}<small className="factor-detail">{f.detail}</small></span><strong>{f.status}</strong></div>)}{(game.gaps || []).length > 0 && <ul>{game.gaps?.map((gap,i) => <li key={i}>{gap}</li>)}</ul>}</section>
         <section className="panel"><h3>Sources linked to the briefing</h3>{(game.reasoning?.citations || []).map((cite,i) => <div key={i} className="evidence-item"><p>{cite.claim}</p>{cite.observedAt&&<p className="meta">Observed {formatKickoff(cite.observedAt)}</p>}<Sources urls={[cite.sourceUrl]}/></div>)}{(game.writeup || []).map(block => <div className="evidence-item" key={block.title}><strong>{block.title}</strong><p>{block.text}</p><Sources urls={block.sources}/></div>)}</section>
@@ -690,7 +723,7 @@ function AskPage() {
 function AskPanel({ league, eventId }: { league?: League; eventId?: string }) {
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
-  const [turns, setTurns] = useState<Array<{question:string; reply:AskResponse}>>([]);
+  const [turns, setTurns] = useState<{question:string; reply:AskResponse}[]>([]);
   const [memory,setMemory] = useState(false);
   const [loadedScope,setLoadedScope] = useState<string|null>(null);
   const [error, setError] = useState('');

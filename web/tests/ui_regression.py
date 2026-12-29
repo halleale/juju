@@ -498,6 +498,31 @@ def research_cards(browser):
         page.get_by_role('button', name='Line history', exact=True).click()
         expect(page.get_by_role('tab', name='Market')).to_have_attribute('aria-selected','true')
         expect(page.locator('.market-chart select')).to_have_value('fanduel')
+        chart = page.locator('.market-chart select')
+        chart.select_option('draftkings')
+        page.get_by_role('button', name='Line history', exact=True).click()
+        expect(chart).to_have_value('fanduel')
+        expect(page.get_by_role('tab', name='Market')).to_be_focused()
+        for key, label in [('ArrowRight','Evidence'), ('ArrowRight','Overview'),
+                           ('ArrowLeft','Evidence'), ('Home','Overview'), ('End','Evidence')]:
+            page.keyboard.press(key)
+            active = page.get_by_role('tab', name=label)
+            expect(active).to_be_focused()
+            expect(active).to_have_attribute('aria-selected','true')
+            expect(page.get_by_role('tabpanel', name=label)).to_be_visible()
+        page.keyboard.press('Tab')
+        expect(page.get_by_role('tabpanel', name='Evidence')).to_be_focused()
+        # Narrow viewport with enlarged research text and no history for the cited book.
+        del rows[0]['currentMarket']['books']['fanduel']
+        rows[0]['brief']['web']['sourceUrl'] = 'https://averylongsourcehostname.example.invalid/news'
+        page.set_viewport_size({'width':320,'height':720})
+        page.reload()
+        expect(page.get_by_text('No saved history for this sportsbook.')).to_be_visible()
+        expect(page.get_by_role('button', name='Line history', exact=True)).to_have_count(0)
+        page.add_style_tag(content='.brief-detail p, .brief-detail a { font-size: 2rem !important }')
+        links = page.locator('.brief-detail .source a')
+        expect(links).to_have_count(2)
+        assert all(link.bounding_box()['height'] >= 44 for link in links.all())
         no_overflow(page)
         page.goto(ORIGIN+'/?research=1')
         expect(page.locator('.card-highlight')).to_have_count(2)

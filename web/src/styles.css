@@ -682,3 +682,12 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .with-briefs .game-card:has(.card-highlight) .game-card-link { gap:4px; }
   .with-briefs .game-card:has(.card-highlight) .card-cta { display:none; }
 }
+.brief-detail .source a, .brief-actions button {
+  display:inline-flex;
+  align-items:center;
+  min-height:44px;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
+.brief-actions .source { min-width:0; }
+[role="tabpanel"]:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }

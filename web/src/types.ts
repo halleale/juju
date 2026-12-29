@@ -73,7 +73,7 @@ export type MarketAnalysis = {
   steam?: { detected?: boolean; detail?: string };
   reverseLineMovement?: { detected?: boolean; detail?: string };
   keyNumbers?: { crossed?: number[]; sittingOn?: number[] };
-  books?: Record<string, { latestSaved?: MarketQuote; firstSaved?: MarketQuote; transitions?: Array<{ toLine: number; toOdds: number; at: string }> }>;
+  books?: Record<string, { latestSaved?: MarketQuote; firstSaved?: MarketQuote; transitions?: { toLine: number; toOdds: number; at: string }[] }>;
   detail?: string;
 };
 
@@ -115,16 +115,16 @@ export type Game = {
   brief?: GameBrief | null;
   featuredOffer?: Offer | null;
   offers: Offer[];
-  moves?: Array<Record<string, unknown>>;
-  evidence?: Array<Record<string, unknown>>;
+  moves?: Record<string, unknown>[];
+  evidence?: Record<string, unknown>[];
   gaps?: string[];
-  writeup?: Array<{ title: string; text: string; sources: string[] }>;
+  writeup?: { title: string; text: string; sources: string[] }[];
   reasoning?: Reasoning;
   nextCheck?: NextCheck;
   basketballResearch?: Record<string, { status?: string; detail?: string; sourceUrl?: string }>;
   shadowLeanStatus?: string;
   shadow?: { status?: string; reason?: string; publishPicks?: boolean } | null;
-  collegeNote?: Array<{ title: string; text: string; sources: string[] }>;
+  collegeNote?: { title: string; text: string; sources: string[] }[];
   researchTrace?: { steps: ResearchStep[]; factorTags?: string[] };
   researchStance?: { label: string; reason?: string; note?: string };
   thesis?: Thesis;
@@ -138,19 +138,19 @@ export type Game = {
     bestUsOffer?: { bookKey?: string; selection?: string; line?: number; odds?: number } | null;
     edgeVsSharp?: number | null;
   };
-  matchupDepth?: { coverage?: string; factors?: Array<{ id: string; status: string; detail: string; sourceUrl?: string; observedAt?: string; values?: Record<string, unknown> }> };
+  matchupDepth?: { coverage?: string; factors?: { id: string; status: string; detail: string; sourceUrl?: string; observedAt?: string; values?: Record<string, unknown> }[] };
   sizing?: Sizing;
-  latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string; at?: string; availability?: Array<{detail: string; sourceUrl?: string}> };
-  lessons?: Array<{ classification: string; subtype: string; lesson: string }>;
+  latestReeval?: { diff?: { previousStance?: string; currentStance?: string; flipped?: boolean }; trigger?: string; at?: string; availability?: {detail: string; sourceUrl?: string}[] };
+  lessons?: { classification: string; subtype: string; lesson: string }[];
   sharpTotal?: Game['sharpFair'];
   webResearch?: {
     state: string;
     summary?: string;
     researchedAt?: string;
     verification?: string;
-    injuries?: Array<{ detail: string; sourceUrl: string }>;
-    situational?: Array<{ detail: string; sourceUrl: string }>;
-    matchup?: Array<{ detail: string; sourceUrl: string }>;
+    injuries?: { detail: string; sourceUrl: string }[];
+    situational?: { detail: string; sourceUrl: string }[];
+    matchup?: { detail: string; sourceUrl: string }[];
     sources?: string[];
     marketCheck?: { pricedIn?: boolean | null; detail?: string };
   };
@@ -187,7 +187,7 @@ export type SlateResponse = {
     games: Game[];
     scheduleOnlyCount?: number;
     scheduleCoverage?: ScheduleCoverage;
-    upcoming?: Array<{ eventId: string; home: string; away: string; kickoff: string; savedAt: string }>;
+    upcoming?: { eventId: string; home: string; away: string; kickoff: string; savedAt: string }[];
     coverage: {
       marketSnapshotStatus: string;
       marketSnapshotAt: string | null;
@@ -276,7 +276,7 @@ export type LearningResponse = {
         status: string }[];
       pushDiagnostics?: { modelVersion: string; modelFingerprint?: string | null; samples: number; expectedRate: number; observedRate: number; brier: number }[];
     };
-    calibration?: { brier: number | null; marketBrier?: number | null; samples: number; validationStatus?: string; buckets?: Array<{lo: number; hi: number; n: number; coverRate: number | null}> };
+    calibration?: { brier: number | null; marketBrier?: number | null; samples: number; validationStatus?: string; buckets?: {lo: number; hi: number; n: number; coverRate: number | null}[] };
   }>;
   headToHead: {
     champion: { version: string; samples: number; meanClv: number | null; brier: number | null; roi: number | null; winRate: number | null };
@@ -285,8 +285,8 @@ export type LearningResponse = {
     promotionEligible: boolean;
     promotionReason?: string;
   };
-  lessons: Array<{ league: string; classification: string; subtype: string; lesson: string; home?: string; away?: string }>;
-  promotions: Array<{ action?: string; at?: string }>;
+  lessons: { league: string; classification: string; subtype: string; lesson: string; home?: string; away?: string }[];
+  promotions: { action?: string; at?: string }[];
 };
 
 export type BankrollResponse = {
@@ -317,11 +317,11 @@ export type PerformanceResponse = {
     byBetType: Record<string, { covers: number; losses: number; pushes: number }>;
   }>;
   postmortem: { patterns?: Record<string, number>; misses?: unknown[]; note?: string } | null;
-  proposal: { version?: string; status?: string; autoApplied?: boolean; changes?: Array<{ proposal: string; league: string }> } | null;
+  proposal: { version?: string; status?: string; autoApplied?: boolean; changes?: { proposal: string; league: string }[] } | null;
   ops: {
     healthy: boolean;
-    alerts: Array<{ kind: string; league?: string; detail: string }>;
-    receipts: Array<{ league: string; marketSnapshotStatus: string; ungradedFinals: number; scheduleCoverage?: ScheduleCoverage }>;
+    alerts: { kind: string; league?: string; detail: string }[];
+    receipts: { league: string; marketSnapshotStatus: string; ungradedFinals: number; scheduleCoverage?: ScheduleCoverage }[];
     worker: { status?: string };
     workerHealth?: {state:string; healthy:boolean; ageSeconds:number|null; collectionHeld:boolean};
     budgetHealth?: {odds:{dailyReservedCredits:number;dailyLimit:number;monthlyReservedCredits:number;monthlyLimit:number;reconciledUsed:number|null;reconciledLimit:number|null;pendingClaims:number};

@@ -125,7 +125,7 @@ export function readableError(detail: string, status: number): string {
   return detail || `Request failed (${status})`;
 }
 
-export type ChatHistory = { memoryEnabled: boolean; turns: Array<{question:string; reply:AskResponse}> };
+export type ChatHistory = { memoryEnabled: boolean; turns: {question:string; reply:AskResponse}[] };
 export function loadChat(league?: League, eventId?: string): Promise<ChatHistory> {
   const params = new URLSearchParams();
   if (league) params.set('league',league);

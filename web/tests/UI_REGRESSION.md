@@ -10,6 +10,7 @@ The `ui-regression` GitHub Actions job runs every pull request and main push usi
 - Explicit pick status on card and detail: draft/unpublished picks are blocked, validated synthetic picks show exact selection, line, odds and sportsbook, schedule-only games stay pending.
 - Exact matchup identity and scoped conversation history, failed chat send and retry, long responses and clear.
 - Mocked owner email link request/exchange, credential fragment removal and sign-out; narrow layout, keyboard interaction, named controls, 44px icon targets, and 4.5:1 contrast for selected primary card labels.
+- Research cards and game detail, including a repeat jump to the cited sportsbook after changing the chart, unavailable book history, tab keyboard navigation, source link size and enlarged findings at 320 px.
 - Checked-in Chromium image baselines at phone and desktop viewport sizes. A failed run uploads actual images and pixel diffs.
 
 The suite records load/filter/detail/cached-return wall-clock times in a JSON artifact. These are **local fixture CI guardrails**, not production service-level measurements. CI limits are deliberately looser than the target UX of 2s initial, 300ms cached/filter, and 1.5s detail. It also enforces summary-only requests and no eager matchup detail requests.

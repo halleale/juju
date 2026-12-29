@@ -169,6 +169,27 @@ class AgentCycleTests(unittest.TestCase):
                     dict(researchCutoff=self.now.isoformat())):
             self.assertIs(apply_college_context(row,{**update,**bad}),row)
 
+    def test_due_spread_check_detects_stale_unrelated_and_reused_results(self):
+        from backend.agent_cycle import _scan_check, _refresh_league_odds
+        events = self.quotes('nba')
+        def check(rows, at=None):
+            snap = {'ingestedAt':(at or self.now).isoformat(),'data':{'quotes':rows}}
+            return _scan_check(events, snap, self.now, self.now)
+        self.assertEqual(check(events), 'refreshed')
+        self.assertEqual(check(events, self.now-timedelta(seconds=1)), 'no_new_scan')
+        self.assertEqual(check([]), 'no_current_pregame_spread')
+        self.assertEqual(check(self.quotes('nfl')), 'no_current_pregame_spread')
+        stale = (self.now-timedelta(minutes=15)).isoformat()
+        self.assertEqual(check([dict(q,providerUpdatedAt=stale) for q in events]), 'no_current_pregame_spread')
+        checks = {}
+        self.client.events = lambda _: []
+        _refresh_league_odds(self.client,'nba',None,checks)
+        self.assertEqual(checks['nba'], 'no_upcoming_games')
+        self.client.events = lambda _: events
+        checks = {}
+        _refresh_league_odds(self.client,'nba',{'ingestedAt':self.now.isoformat()},checks)
+        self.assertEqual(checks['nba'], 'fresh_snapshot')
+
     def test_coverage_receipt_separates_source_gaps_from_market_failure(self):
         from backend.agent_cycle import coverage_receipt
         from backend.agent_slate import coverage_caption
