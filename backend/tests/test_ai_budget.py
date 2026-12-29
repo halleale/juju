@@ -28,6 +28,14 @@ def receipt(status='completed'):
     return d
 
 
+def unfinished_search():
+    obj = receipt()
+    obj['max_tool_calls'] = 1
+    obj['output'] = [{'type':'web_search_call', 'status':status, 'action':{'type':'search'}}
+                     for status in ('completed','searching')] + [{'type':'message'}]
+    return obj
+
+
 class BudgetTests(TestCase):
     def setUp(self):
         tmp=TemporaryDirectory()
@@ -270,3 +278,50 @@ class BudgetTests(TestCase):
              patch('backend.web_research.research_game',side_effect=lambda db,g,now: dict(g,state='live')):
             results = refresh_slate_research(self.db,games,NOW)
         self.assertEqual([r['eventId'] for r in results],['urgent','other','0','1','2','3'])
+
+    def test_recover_stored_search_once_and_keep_the_original_debit(self):
+        from backend.ai_budget import reconcile_search_receipts
+        self.provision()
+        with self.assertRaisesRegex(ResearchHeld, 'unverified_search'):
+            self.run_fake(transport=lambda *_: unfinished_search())
+        self.assertEqual(self.claims()[0][1:4], ('charged_unverified',RESERVATION,RESERVATION))
+        with self.db.connect() as db:
+            db.execute("UPDATE ai_research_claims SET state='pending',completed_at=NULL")
+        self.assertEqual(reconcile_search_receipts(self.db), 1)
+        self.assertEqual(reconcile_search_receipts(self.db), 0)
+        self.assertEqual(self.claims()[0][1:4], ('charged_unverified',RESERVATION,RESERVATION))
+        with self.assertRaisesRegex(ResearchHeld, 'already_attempted'):
+            self.run_fake()
+        self.run_fake('b')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_corrupt_search_stays_pending(self):
+        from backend.ai_budget import reconcile_search_receipts
+        self.provision()
+        with self.assertRaises(ResearchHeld):
+            self.run_fake(transport=lambda *_: unfinished_search())
+        with self.db.connect() as db:
+            db.execute("UPDATE ai_research_claims SET state='pending',completed_at=NULL,receipt_sha='wrong'")
+        self.assertEqual(reconcile_search_receipts(self.db), 0)
+        with self.assertRaisesRegex(ResearchHeld, 'pending_reconciliation'):
+            self.run_fake('b')
+
+    def test_provider_attempts_do_not_reserve_or_repeat(self):
+        with patch.dict(os.environ, self.trial()):
+            self.run_fake('a')
+            with patch.dict(os.environ, {'JUJU_AI_SPEND_CONTROL':'openai'}):
+                with self.assertRaises(TimeoutError):
+                    self.run_fake('b',transport=lambda *_: (_ for _ in ()).throw(TimeoutError()))
+                with self.assertRaisesRegex(ResearchHeld, 'already_attempted'):
+                    self.run_fake('b')
+                with self.assertRaisesRegex(ResearchHeld, 'unverified_search'):
+                    self.run_fake('c',transport=lambda *_: unfinished_search())
+                with self.assertRaisesRegex(ResearchHeld, 'unverified_response'):
+                    self.run_fake('d',transport=lambda *_: {})
+                for i in range(15):
+                    self.run_fake('e'+str(i))
+                rows=[row[1:4] for row in self.claims() if row[1].startswith('provider_')]
+                self.assertEqual(rows, [('provider_started',0,0)] + [('provider_rejected',0,0)]*2
+                                 + [('provider_complete',0,0)]*15)
+            with self.assertRaisesRegex(ResearchHeld, 'provider_history'):
+                self.run_fake('f')

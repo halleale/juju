@@ -350,7 +350,7 @@ ODDS_DAILY_CREDIT_LIMIT=240
 ODDS_MONTHLY_CREDIT_LIMIT=19000
 ```
 
-Keep the existing Railway cron schedule `*/30 * * * *` and one replica.
+Keep the staging Railway cron schedule `25,55 * * * *` and one replica.
 The image's guarded entry point runs one cycle; the older Railway custom
 start command may still run `backend.worker --collect --once` because the
 worker validates the explicit role/mode and private schema before opening it.
@@ -477,6 +477,24 @@ the setting after expansion holds further research. It never renews the trial.
 
 With an expanded trial, eligible games are processed sequentially in league
 rounds, up to six per cycle, prioritizing games approaching the end of their
-research window. The first unsuccessful result stops the batch. A local odds
+research window. Unusable duplicate searches are skipped. Other failures stop the batch. A local odds
 cycle budget limit alone allows research for saved games with matching fresh
 provider listings. Other odds holds still stop the cycle.
+
+### OpenAI-managed research spending
+
+Set `JUJU_AI_SPEND_CONTROL=openai` only on the opted-in staging research
+worker. Keep the initialized trial settings and deadline. OpenAI enforces
+spending in this mode. The trial amount no longer limits new charges.
+Check the project's enforced limits and auto-recharge settings first.
+An alert alone cannot stop spending. The default mode is `local`.
+
+Provider-managed attempts use zero local reservation and retain the unique
+game key before network I/O. Zero in these ledger fields means externally
+billed, never free. Consult OpenAI for costs. A timeout consumes that game's
+attempt. A completed response with one completed search and a second search
+still in progress is unusable. Skip it and continue the queue. For matching
+legacy pending receipts, verify the stored digest and bounded usage before
+marking the full original reservation charged but unverified. Other ambiguous
+legacy claims still require reconciliation. Disable live research to stop.
+Switching back to local accounting requires reconciling external history.

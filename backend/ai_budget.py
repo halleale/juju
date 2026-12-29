@@ -1,4 +1,4 @@
-"""Fail-closed lifetime AI research budget for the standalone worker.
+"""Research accounting for local budgets and explicitly provider-managed workers.
 
 No opening state is seeded. The operator must reconcile all prior spend, ensure
 other writers stopped, establish prepaid funds and renew dated pricing evidence.
@@ -94,6 +94,17 @@ def receipt_account(payload):
     if any(i.get('type') not in {'web_search_call','message','reasoning'} for i in items):
         raise ResearchHeld('research_unexpected_tool')
     calls = [i for i in items if i.get('type') == 'web_search_call']
+    # A terminal response can still include a second, unfinished search.
+    # Never use it as evidence. Even charging both full contexts fits the
+    # original reservation with the pinned rates and token bounds.
+    if (payload['status'] == 'completed' and payload.get('max_tool_calls') == 1
+            and [c.get('status') for c in calls] == ['completed', 'searching']
+            and all(isinstance(c.get('action'), dict) and c['action'].get('type') == 'search'
+                    for c in calls)):
+        upper = (_ceil((inp + 2*MAX_SEARCH_CONTEXT)*INPUT_RATE_NUM, INPUT_RATE_DEN)
+                 + _ceil(out*OUTPUT_RATE_NUM, OUTPUT_RATE_DEN) + 2*SEARCH_MICROS)
+        if _ceil(upper*11, 10) <= RESERVATION:
+            return RESERVATION, 'charged_unverified'
     if len(calls) != 1 or calls[0].get('status') != 'completed':
         raise ResearchHeld('research_unverified_tool_count')
     # Add a full extra search context allowance even if already in input usage.
@@ -194,6 +205,36 @@ def _stage_trial(db, store, now, floor, deadline):
                (floor, prepaid, cap, checked, deadline.isoformat(), spend, prices, MODEL, PRICING_URL, TOOLS_PRICING_URL))
 
 
+def provider_managed():
+    return (os.getenv('JUJU_AI_SPEND_CONTROL') == 'openai'
+            and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1')
+
+
+def reconcile_search_receipts(store):
+    """Retain the full original debit and evidence. Never retry or publish."""
+    if store.backend != 'sqlite' and not (live_worker() and worker_owns_cycle()
+                                         and os.getenv('JUJU_LIVE_AI_RESEARCH') == '1'):
+        return 0
+    changed = 0
+    with _lock(store) as db:
+        rows = db.execute(store._sql("SELECT event_key,receipt_sha,receipt_body FROM ai_research_claims "
+                          "WHERE state='pending' AND receipt_body IS NOT NULL "
+                          "AND completed_at IS NULL AND reserved_micros=? AND accounted_micros=reserved_micros"), (RESERVATION,)).fetchall()
+        for event, digest, raw in rows:
+            if not isinstance(raw, str) or len(raw) > MAX_RECEIPT_BYTES or hashlib.sha256(raw.encode()).hexdigest() != digest:
+                continue
+            try:
+                if receipt_account(json.loads(raw)) != (RESERVATION, 'charged_unverified'):
+                    continue
+            except (ResearchHeld, ValueError, RecursionError):
+                continue
+            changed += db.execute(store._sql("UPDATE ai_research_claims SET state='charged_unverified' "
+                                             "WHERE event_key=? AND state='pending' AND receipt_sha=? "
+                                             "AND accounted_micros=? AND reserved_micros=?"),
+                                  (event, digest, RESERVATION, RESERVATION)).rowcount
+    return changed
+
+
 def _reserve(store, game, now, body):
     league, eid = game.get('league'), game.get('eventId')
     if league not in {'nfl','nba','ncaab'} or not isinstance(eid,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{1,128}',eid):
@@ -222,6 +263,15 @@ def _reserve(store, game, now, body):
             raise ResearchHeld('research_pending_reconciliation')
         if db.execute(store._sql('SELECT 1 FROM ai_research_claims WHERE event_key=?'),(key,)).fetchone():
             raise ResearchHeld('research_game_already_attempted')
+        if provider_managed():
+            # Record identity before I/O. A crash cannot retry this game or
+            # block unrelated games. No local money is set aside.
+            db.execute(store._sql("INSERT INTO ai_research_claims VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)"),
+                       (key,league,eid,tip.isoformat(),now.isoformat(),MODEL,hashlib.sha256(body).hexdigest(),
+                        spend_sha,price_sha,0,0,'provider_started'))
+            return key
+        if db.execute("SELECT 1 FROM ai_research_claims WHERE reserved_micros=0 LIMIT 1").fetchone():
+            raise ResearchHeld('research_provider_history_requires_reconciliation')
         accounted = db.execute('SELECT COALESCE(SUM(accounted_micros),0) FROM ai_research_claims').fetchone()[0]
         if opening + accounted + RESERVATION > cap:
             raise ResearchHeld('research_lifetime_budget_exhausted')
@@ -262,29 +312,38 @@ def execute(store, game, prompt, now, key, *, offline_transport=None):
         transport = offline_transport
     body = make_body(prompt)
     event_key = _reserve(store,game,now,body)
-    # Any exception after reservation leaves pending full charge, blocks all
-    # subsequent requests, and cannot be retried for this game.
+    # Local mode holds uncertain costs. Provider mode records the attempt
+    # before transport and leaves billing to OpenAI in every outcome.
+    external = provider_managed()
     _scope.request_sha = hashlib.sha256(body).hexdigest()
     try:
         payload = transport(body,key)
     finally:
         _scope.request_sha = None
-    # Preserve a bounded provider receipt even when its accounting or tool
-    # verification fails. Keep the full reservation pending and never publish
-    # its contents as game research. This gives the operator evidence for
-    # reconciliation without relaxing the budget gate or retrying the game.
     raw = json.dumps(payload,sort_keys=True,separators=(',', ':'),allow_nan=False)
     if len(raw.encode()) > MAX_RECEIPT_BYTES:
         raise ResearchHeld('research_receipt_too_large')
     receipt_sha = hashlib.sha256(raw.encode()).hexdigest()
     try:
-        cost,status = receipt_account(payload)
+        cost, status = receipt_account(payload)
     except ResearchHeld:
-        with _lock(store) as db:
-            db.execute(store._sql('UPDATE ai_research_claims SET receipt_sha=?,receipt_body=? WHERE event_key=? AND state=?'),
-                       (receipt_sha,raw,event_key,'pending'))
-        raise
+        if not external:
+            with _lock(store) as db:
+                db.execute(store._sql('UPDATE ai_research_claims SET receipt_sha=?,receipt_body=? WHERE event_key=? AND state=?'),
+                           (receipt_sha,raw,event_key,'pending'))
+            raise
+        cost, status = 0, 'invalid'
+    recorded = status
+    if external:
+        recorded = 'provider_complete' if status == 'complete' else 'provider_rejected'
     with _lock(store) as db:
-        db.execute(store._sql('UPDATE ai_research_claims SET state=?,accounted_micros=?,receipt_sha=?,receipt_body=?,completed_at=? WHERE event_key=? AND state=?'),
-                   (status,cost,receipt_sha,raw,datetime.now(timezone.utc).isoformat(),event_key,'pending'))
+        saved = db.execute(store._sql('UPDATE ai_research_claims SET state=?,accounted_micros=?,receipt_sha=?,receipt_body=?,completed_at=? WHERE event_key=? AND state=?'),
+                           (recorded,0 if external else cost,receipt_sha,raw,datetime.now(timezone.utc).isoformat(),
+                            event_key,'provider_started' if external else 'pending'))
+        if saved.rowcount != 1:
+            raise ResearchHeld('research_claim_changed')
+    if status == 'charged_unverified':
+        raise ResearchHeld('research_unverified_search')
+    if status == 'invalid':
+        raise ResearchHeld('research_unverified_response')
     return payload,status

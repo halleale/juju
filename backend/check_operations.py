@@ -18,6 +18,8 @@ def research_capacity(ai):
     remaining = None
     if ai['pendingClaims']:
         state = 'pending_reconciliation'
+    elif ai['ledgerState'] == 'provider_managed':
+        return {'state':'provider_managed', 'remainingMicros':None, 'requiredMicros':0}
     elif ai['ledgerState'] != 'enabled':
         state = 'unverified_or_held'
     else:

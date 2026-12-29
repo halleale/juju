@@ -315,11 +315,10 @@ def refresh_slate_research(db, games, now, transport=None):
         return []
     if transport is None:
         # Actual worker runs sequentially on the shared advisory owner thread.
-        # The lifetime ledger retains global pending-claim and duplicate protection.
+        # Both modes retain one attempt per game.
         if os.getenv('JUJU_STAGING_RESEARCH_PILOT') != '1':
             return [research_game(db, game, now) for game in selected]
-        # Give each represented league a first turn. Stop on the first failed
-        # response so a formatting problem cannot consume a full slate.
+        # Skip known unusable searches. Other failures stop the current batch.
         with db.connect() as conn:
             attempted = {row[0] for row in conn.execute('SELECT event_key FROM ai_research_claims').fetchall()}
         expanded = os.getenv('JUJU_AI_TRIAL_CAP_MICROS') is not None
@@ -341,7 +340,7 @@ def refresh_slate_research(db, games, now, transport=None):
         for _, game in sorted(queue, key=lambda pair: pair[0])[:MAX_GAMES]:
             result = research_game(db, game, now)
             results.append(result)
-            if result.get('state') != 'live' or len(results) >= MAX_GAMES:
+            if result.get('state') != 'live' and result.get('reason') != 'research_unverified_search':
                 break
         return results
     from concurrent.futures import ThreadPoolExecutor, as_completed
