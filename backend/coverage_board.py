@@ -95,6 +95,31 @@ def coverage(db, now):
     return sorted(games,key=lambda g:g['tip']), totals
 
 
+def collection_summary(db, now):
+    from .cadence_replay import _latest_dispatch
+    last = (db.latest('scheduler-receipt','worker') or {}).get('data') or {}
+    started = timestamp(last.get('startedAt'))
+    if not started or started > now:
+        return 'No completed collection run recorded.'
+    slot = _latest_dispatch(now)
+    if last.get('status') not in ('ok','budget_blocked','held') or last.get('validationStatus') != 'ok':
+        state = 'Check worker failure'
+    elif started < slot and now >= slot + timedelta(minutes=10):
+        state = 'Latest slot has no completion yet'
+    elif started < slot:
+        state = 'Waiting for this slot to finish'
+    elif last.get('status') != 'ok':
+        state = 'Market collection held'
+    else:
+        state = 'Collection completed'
+    parts = [state, f'Last completed run started {started.astimezone(ET):%a %I:%M %p} ET']
+    for league, result in (last.get('trainingResults') or {}).items():
+        if 'windowDays' in result:
+            parts.append(f"{league.upper()} history: {result['successfulDates']} dates checked, "
+                         f"{result['pendingRetry']} to retry, {result['unseenDates']} remaining")
+    return ' · '.join(parts)
+
+
 def render(db, now):
     games, totals = coverage(db, now)
     stats = [(len(games),'Listed'), (sum(g['pair'] for g in games),'Fresh spreads'),
@@ -124,7 +149,7 @@ small{{display:block;margin-bottom:4px}}article{{grid-template-columns:2.6fr 1fr
 @media(max-width:860px){{header,article{{grid-template-columns:1fr 1fr}}article div,article span:last-child{{grid-column:1/-1}}}}
 </style><main><small>JUJU / OPERATOR</small><h1>Game coverage</h1>
 <p>Next 24 hours · {now.astimezone(ET):%b %d, %I:%M %p} ET · <a href="/api/ops/coverage">Refresh</a></p>
-<header>{cards}</header><p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
+<p>{escape(collection_summary(db, now))}</p><header>{cards}</header><p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
 Saved data only. A fresh spread requires both sides at one book.
 Research opens 110 minutes before tip. Validation runs 75–60 minutes before tip.
 An evaluation can result in a pass. Picks remain private.</p>

@@ -1,25 +1,43 @@
 """Completed basketball scoreboards for future private forecasts only."""
+import json
 from collections import Counter
 from datetime import timedelta
 
+from .basketball_shadow_margin import CONFIG
 from .providers import ProviderError, timestamp
 from .schedule_feed import ET, failure_reason, normalize, parse, source_url
 
 
-def collect(client, league):
-    """Walk back two dates per cycle. Keep past-day failures off the hot path."""
-    now = client.clock()
+def _dates(db, league, now):
+    """Read retry metadata without loading an entire season into the worker."""
     local = now.astimezone(ET)
+    days = [(local.date() - timedelta(days=n)).isoformat()
+            for n in range(1 if local.hour >= 5 else 2, CONFIG[league][0] + 1)]
+    success = "body::jsonb->>'ok' = 'true'" if db.backend == 'postgres' else "json_extract(body, '$.ok') = 1"
+    with db.connect() as conn:
+        rows = conn.execute(db._sql(f"""
+            SELECT target, MAX(at), COUNT(*), MAX(CASE WHEN {success} THEN 1 ELSE 0 END)
+            FROM snapshots WHERE provider=? AND target BETWEEN ? AND ? GROUP BY target
+        """), ('training-finals-' + league, days[-1], days[0])).fetchall()
+    attempted = {day for day, *_ in rows}
+    unseen = [day for day in days if day not in attempted]
+    # Oldest attempt first. If a batch shares a timestamp, use the more recent game day.
+    retry = [(at, day) for day, at, tries, ok in rows if not ok
+             and now - timestamp(at) >= timedelta(hours=6 if tries == 1 else 24)]
+    retry.sort(key=lambda item: (item[0], -int(item[1].replace('-', ''))))
+    return unseen, [day for _, day in retry], len(attempted), sum(row[3] for row in rows)
+
+
+def collect(client, league, *, limit=2):
+    """Prioritize recent dates and prevent empty or broken dates starving older ones."""
+    now = client.clock()
     provider = 'training-finals-' + league
-    previous = client.store.recent(provider, limit=100)
-    seen = {s['data']['day'] for s in previous if s['data'].get('ok')
-            or now - timestamp(s['ingestedAt']) < timedelta(hours=6)}
-    summary = {'dates': 0, 'games': 0, 'failed': 0}
-    # Allow late games to finish before the first observation.
-    for offset in range(1 if local.hour >= 5 else 2, 31):
-        day = (local.date() - timedelta(days=offset)).isoformat()
-        if day in seen:
-            continue
+    unseen, retry, attempted, successful = _dates(client.store, league, now)
+    limit = min(4, max(1, limit))
+    # Reserve at most one retry slot while new dates remain.
+    queue = retry[:1] + unseen + retry[1:]
+    summary = {'dates': 0, 'games': 0, 'failed': 0, 'windowDays': CONFIG[league][0]}
+    for day in queue[:limit]:
         url = source_url(league, day)
         try:
             body, _ = client.transport(url)
@@ -33,8 +51,11 @@ def collect(client, league):
             data = dict(day=day, sourceUrl=url, games=[], ok=False, reason=reason)
         client.store.save(provider, day, data, client.clock())
         summary['dates'] += 1
-        if summary['dates'] == 2:
-            break
+        if day in unseen:
+            attempted += 1
+    summary['successfulDates'] = successful + summary['dates'] - summary['failed']
+    summary['pendingRetry'] = attempted - summary['successfulDates']
+    summary['unseenDates'] = len(unseen) - sum(d in unseen for d in queue[:limit])
     return summary
 
 
@@ -42,10 +63,19 @@ def supplement(db, league, cutoff, days, games, excluded):
     """Never combine two sources for a league date or transplant a grade."""
     covered = {timestamp(g['kickoff']).astimezone(ET).date().isoformat() for g in games}
     seen, rows = set(), []
-    for snap in db.recent('training-finals-' + league, limit=240):
-        data, at = snap['data'], timestamp(snap['ingestedAt'])
+    # Limit by date, not raw receipt count. Repeated errors must not evict
+    # older successes. Only worker timestamps (UTC) precede the forecast.
+    earliest = (cutoff - timedelta(days=days)).astimezone(ET).date().isoformat()
+    latest = cutoff.astimezone(ET).date().isoformat()
+    with db.connect() as conn:
+        saved = conn.execute(db._sql('''
+            SELECT id,at,body,target FROM snapshots
+            WHERE provider=? AND target BETWEEN ? AND ? ORDER BY id DESC
+        '''), ('training-finals-' + league, earliest, latest)).fetchall()
+    for sid, stored, body, target in saved:
+        data, at = json.loads(body), timestamp(stored)
         day = data.get('day')
-        if (not at or at >= cutoff or not data.get('ok') or not day or day in seen or day in covered
+        if (not at or at >= cutoff or not data.get('ok') or not day or day != target or day in seen or day in covered
                 or data.get('sourceUrl') != source_url(league, day)):
             continue
         seen.add(day)
@@ -56,7 +86,7 @@ def supplement(db, league, cutoff, days, games, excluded):
                     or g['eventId'] != f"espn:{league}:{g['sourceEventId']}"
                     or type(g.get('neutralSite')) is not bool):
                 continue
-            rows.append(dict(g, league=league, neutral=g['neutralSite'], resultSnapshotId=snap['snapshotId'],
+            rows.append(dict(g, league=league, neutral=g['neutralSite'], resultSnapshotId=sid,
                              resultObservedAt=at.isoformat(), sourceUrl=data['sourceUrl'], sourceDay=day))
     ids = Counter(g['eventId'] for g in rows)
     appearances = Counter((g['sourceDay'], normalize(g[k])) for g in rows for k in ('home','away'))

@@ -107,6 +107,16 @@ class PrivateSchemaPostgresTests(TestCase):
     def store(self):
         return Store(url=self.url, private_schema=self.schema, isolated_test=True)
 
+    def test_training_dates_are_scoped_to_private_schema(self):
+        from backend.training_results import _dates
+        from backend.tests.test_schedule_feed import NOW
+        db = self.store()
+        day = '2026-12-25'
+        db.save('training-finals-nba',day,dict(day=day,ok=True,games=[]),NOW)
+        pending, retries, tried, successful = _dates(db,'nba',NOW)
+        self.assertNotIn(day,pending)
+        self.assertEqual((len(pending),retries,tried,successful),(89,[],1,1))
+
     def test_private_tables_rls_and_shared_worker_lock(self):
         first, second = self.store(), self.store()
         first.save('fixture', 'test', {'fixture': True}, datetime.now(timezone.utc))

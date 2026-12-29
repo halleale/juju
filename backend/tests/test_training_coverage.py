@@ -56,7 +56,46 @@ class TrainingCoverageTests(TestCase):
         self.assertEqual(len(set(calls)),4)
         client.clock = lambda:NOW+timedelta(hours=7)
         collect(client,'nba')
-        self.assertEqual(calls[:2],calls[-2:])
+        self.assertIn(calls[-2], calls[:2])
+        self.assertNotIn(calls[-1], calls[:4])
+        self.assertNotIn(calls[-2], calls[-1:])
+
+    def test_full_model_lookback_and_bounded_retry(self):
+        from backend.training_results import _dates
+        for league, window in [('nba',90),('ncaab',120)]:
+            pending, _, _, _ = _dates(self.db,league,NOW)
+            self.assertEqual(len(pending),window)
+            for day in pending[:-1]:
+                self.db.save('training-finals-'+league,day,dict(day=day,ok=True,games=[]),NOW)
+            self.assertEqual(_dates(self.db,league,NOW)[0],pending[-1:])
+            calls = []
+            def offline(url):
+                calls.append(url)
+                raise ProviderError('offline')
+            client = Providers(self.db,offline,lambda:NOW)
+            result = collect(client,league,limit=99)
+            self.assertEqual(result['pendingRetry'],1)
+            self.assertEqual(result['successfulDates'],window-1)
+            self.assertEqual(result['unseenDates'],0)
+            self.assertIn(pending[-1].replace('-',''),calls[0])
+            self.assertEqual(collect(client,league)['dates'],0)
+
+    def test_retry_burst_cannot_hide_training_history(self):
+        game = parse(json.dumps(final()),'ncaab',DAY,finals=True)[0]
+        at = NOW + timedelta(days=1)
+        self.db.save('training-finals-ncaab',DAY,dict(games=[game],day=DAY,ok=True,
+                     sourceUrl=source_url('ncaab',DAY)),at)
+        for _ in range(245):
+            self.db.save('training-finals-ncaab','2026-12-25',dict(ok=False,day='2026-12-25'),at)
+        games, _ = as_of_finals(self.db,'ncaab',at+timedelta(hours=1),120)
+        self.assertEqual(len(games),1)
+
+    def test_summary_flags_unrecorded_slot(self):
+        from backend.coverage_board import collection_summary
+        self.db.save('scheduler-receipt','worker',dict(startedAt=NOW.isoformat(),status='ok',
+                     validationStatus='ok'),NOW)
+        self.assertIn('Collection completed',collection_summary(self.db,NOW))
+        self.assertIn('no completion',collection_summary(self.db,NOW+timedelta(minutes=40)))
 
     def test_training_only_after_observation_and_never_for_grading(self):
         def transport(url):
