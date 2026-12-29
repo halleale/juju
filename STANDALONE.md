@@ -511,3 +511,24 @@ The odds schedule stays independent.
 Source-linked observations do not enable picks. Prefer current facts over
 past meetings. Filter series records, blanket injury assurances and tip
 times when parsing and reading cached evidence. Retain the original receipt.
+
+### Staging market pacing and court verification
+
+After free quota and event checks the staging worker prices each planned
+request separately against the remaining daily, monthly and provider limits.
+Reserve two credits for each league dispatch that can capture spreads at
+60–75 minutes before start, including dispatches before UTC midnight for
+games after midnight. If funds are tight, larger groups go first, with ties
+going to the earlier slot. Pace discretionary spending by UTC hour with
+two hours of headroom. A scheduled price is never a substitute for an
+observed, current pair. Score polls for missing results wait two hours after
+basketball starts or three after football starts and reuse receipts for two
+hours per league. Quota reconciliation and atomic reservations still apply.
+
+The worker checks the public scoreboard for an explicit boolean neutral-site
+designation for today's basketball games, cached for three hours. Require
+one ordered team match within the existing 15-minute schedule tolerance.
+Use only source observations available by capture. This join carries venue
+metadata only. Market and final matching continue to require exact identity.
+A model needs at least 20 verified games and three per team. Forecasts stay
+private. Do not rewrite previous registrations or infer venue from home labels.

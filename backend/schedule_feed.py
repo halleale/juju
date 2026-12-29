@@ -75,7 +75,10 @@ def parse(body, league, day):
             home, away = (sides[k]['displayName'] for k in ('home','away'))
             if not all(isinstance(t,str) and t.strip() for t in (home,away)) or home == away:
                 raise ScheduleFeedError('team_names_missing')
-            rows.append({'eventId':f'espn:{league}:{eid}', 'sourceEventId':eid,'home':home,'away':away,'kickoff':tip.isoformat()})
+            row = {'eventId':f'espn:{league}:{eid}', 'sourceEventId':eid,'home':home,'away':away,'kickoff':tip.isoformat()}
+            if type(comp.get('neutralSite')) is bool:
+                row['neutralSite'] = comp['neutralSite']
+            rows.append(row)
         return rows
     except ScheduleFeedError:
         raise
@@ -128,12 +131,33 @@ def collect_one(client, league):
     return {'status':'cached_or_retry_delayed'}
 
 
+# Exact, full team labels observed across the two college feeds. Never
+# expand every 'St' (Saint and State are both common).
+_COLLEGE_NAMES = {
+    'texas a m cc islanders': 'texas a m corpus christi islanders',
+    'liu sharks': 'long island university sharks',
+    'albany great danes': 'ualbany great danes',
+    'miss valley st delta devils': 'mississippi valley state delta devils',
+    'seattle redhawks': 'seattle u redhawks',
+    'mt st mary s mountaineers': 'mount st mary s mountaineers',
+    'prairie view panthers': 'prairie view a m panthers',
+    **{team: team.replace(' st ', ' state ') for team in (
+        'oklahoma st cowboys', 'coppin st eagles', 'delaware st hornets',
+        'florida st seminoles', 'south carolina st bulldogs', 'indiana st sycamores',
+        'norfolk st spartans', 'northwestern st demons', 'alcorn st braves',
+        'chicago st cougars', 'illinois st redbirds', 'kansas st wildcats',
+        'michigan st spartans', 'murray st racers', 'morgan st bears',
+        'arizona st sun devils', 'fresno st bulldogs', 'south dakota st jackrabbits',
+        'san diego st aztecs')},
+}
+
+
 def normalize(name):
     value = ''.join(c for c in unicodedata.normalize('NFKD',name.casefold()) if not unicodedata.combining(c))
     value = re.sub(r'[^a-z0-9]+',' ',value).strip()
     if value == 'la clippers':
         value = 'los angeles clippers'
-    return value
+    return _COLLEGE_NAMES.get(value, value)
 
 
 def same_fixture(one,two):
@@ -198,3 +222,41 @@ def observed(db, league, now, native_rows=()):
                          'gaps':['No matched current market assessment']})
     return rows, {'source':', '.join(sorted(sources)) or (NBA_SOURCE if league=='nba' else SOURCE),'observedDays':observed_days,'requestedDays':days(now),'observedUpcoming':count,
                   'matchedExisting':matched,'unmatchedScheduleOnly':len(rows),'completeCoverageVerified':False}
+
+
+def collect_sites(client, league):
+    """Read today's explicit court designations without changing NBA schedule authority."""
+    now = client.clock()
+    day = days(now)[0]
+    key = target(league, day)
+    previous = client.store.latest('basketball-sites', key)
+    checked = timestamp((previous or {}).get('ingestedAt'))
+    if checked and timedelta(0) <= now - checked < timedelta(hours=3):
+        return 'cached'
+    url = source_url(league, day)
+    body, _ = client.transport(url)
+    rows = parse(body, league, day)
+    client.store.save('basketball-sites', key, {'games': rows, 'sourceUrl': url}, client.clock())
+    return 'observed'
+
+
+def court(db, row, cutoff):
+    """Join venue metadata only. Never translate event IDs, prices or outcomes."""
+    league, tip = row.get('league'), timestamp(row.get('kickoff'))
+    if not tip or league not in ('nba','ncaab') or not cutoff or tip <= cutoff:
+        return None
+    day = tip.astimezone(ET).date().isoformat()
+    snap = db.latest('basketball-sites', target(league,day))
+    at = timestamp((snap or {}).get('ingestedAt'))
+    url = source_url(league,day)
+    if not at or not timedelta(0) <= cutoff-at < EXPIRES or snap['data'].get('sourceUrl') != url:
+        return None
+    matched = [g for g in snap['data'].get('games',[]) if same_fixture(g,row)]
+    if len(matched) != 1 or type(matched[0].get('neutralSite')) is not bool:
+        return None
+    game = matched[0]
+    if not game.get('sourceEventId') or game.get('eventId') != f"espn:{league}:{game['sourceEventId']}":
+        return None
+    return dict(status='verified',site='neutral' if game['neutralSite'] else 'home',
+                sourceUrl=url,sourceEventId=game['sourceEventId'],observedAt=at.isoformat(),
+                scheduledAt=game['kickoff'],snapshotId=snap['snapshotId'])
