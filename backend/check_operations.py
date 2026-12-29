@@ -12,12 +12,27 @@ from .release_verification import valid_revision, verify_staging_release
 from .store import open_store, utcnow
 
 
+def research_capacity(ai):
+    """Operator-only budget arithmetic. Eligibility remains with the worker."""
+    from .ai_budget import RESERVATION
+    remaining = None
+    if ai['pendingClaims']:
+        state = 'pending_reconciliation'
+    elif ai['ledgerState'] != 'enabled':
+        state = 'unverified_or_held'
+    else:
+        remaining = max(0, ai['capMicros'] - ai['accountedMicros'])
+        state = 'insufficient_reservation' if remaining < RESERVATION else 'reservation_fits'
+    return {'state': state, 'remainingMicros': remaining, 'requiredMicros': RESERVATION}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', help='Existing local offline database only')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
+    mode.add_argument('--cadence', action='store_true', help='Replay the last seven days of observed starts')
     mode.add_argument('--settlements', action='store_true', help='Review saved decisions and scores without grading')
     mode.add_argument('--collection', action='store_true', help='Require active collection and check consecutive feed failures')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
@@ -37,6 +52,12 @@ def main(argv=None):
             if args.release:
                 result = verify_staging_release(db, args.release, since, now, odds_pilot=args.odds_pilot)
                 healthy = result['passed']
+            elif args.cadence:
+                from .cadence_replay import cadence_replay
+                db.check_ready()
+                result = cadence_replay(db, now)
+                healthy = all(r['historySpansWeek'] and not r['historyLimitReached'] and r['games']
+                              for r in result['leagues'].values())
             elif args.settlements:
                 from .settlement_review import settlement_review
                 db.check_ready()
@@ -48,9 +69,11 @@ def main(argv=None):
                 healthy = result['worker']['healthy']
                 if args.collection:
                     result['collection'] = collection_health(db, now, result['worker'])
+                    result['researchCapacity'] = research_capacity(budget_health(db, now)['ai'])
                     healthy = result['collection']['healthy']
                 elif not args.probe:
                     result.update(budget=budget_health(db, now), pregameAlerts=pregame_alerts(db, now))
+                    result['researchCapacity'] = research_capacity(result['budget']['ai'])
                     if args.inventory:
                         result['archive'] = archive_inventory(db)
         print(json.dumps(result, allow_nan=False))

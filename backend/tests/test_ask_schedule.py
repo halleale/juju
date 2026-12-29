@@ -87,3 +87,28 @@ class AskScheduleTests(TestCase):
         reply = self.ask('What is the Miami Heat line?')
         self.assertEqual([c['sourceUrl'] for c in reply['citations']], [url])
         self.assertIn('No verified offer', reply['answer'])
+
+    def test_explicit_pair_must_share_the_same_fixture(self):
+        previous = self.ask('Giants?')
+        history = [{'reply': previous}]
+        for question in ['New York Knicks vs Dallas Cowboys', 'Why Knicks vs Celtics?',
+                         'Giants @ Nets', 'New York Giants at Brooklyn Nets', 'Knicks against Giants', 'Knicks vs Knicks',
+                         'Knicks vs Nets vs Cowboys', 'Knicks vs Nobody']:
+            reply = self.ask(question, history=history)
+            self.assertNotIn('game', reply, question)
+            self.assertTrue(reply['needsMatchup'], question)
+            self.assertIn('both teams', reply['answer'])
+        for question in ['New York Knicks vs. Brooklyn Nets', 'Nets versus Knicks tonight',
+                         'What about Knicks @ Nets?', 'Nets against Knicks', 'Knicks at Nets', 'Knicks at FanDuel', 'Knicks at 8 pm']:
+            self.assertEqual(self.ask(question)['game']['eventId'], 'basketball')
+        for question in ['Knicks vs Cowboys', 'Knicks vs Nets tomorrow', 'New York Giants vs Brooklyn Nets',
+                         'New York Knicks vs Brooklyn Dodgers']:
+            self.assertNotIn('game', self.ask(question, league='nba', event_id='basketball'))
+        self.assertEqual(self.ask('Knicks against the spread?')['game']['eventId'], 'basketball')
+
+    def test_shared_nickname_cannot_override_an_exact_opponent(self):
+        college = dict(self.nba, eventId='college', away='Oklahoma St Cowboys', home='LSU Tigers')
+        self.save('ncaab', college)
+        self.assertNotIn('game', self.ask('Oklahoma St Cowboys vs New York Giants'))
+        self.assertEqual(self.ask('Oklahoma St Cowboys vs Tigers')['game']['eventId'], 'college')
+        self.assertNotIn('game', self.ask('Oklahoma St Cowboys vs Giants', league='nfl'))
