@@ -35,7 +35,7 @@ API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
 # These routes expose operational data or mutate shared state. Until settings
 # are account-scoped, even reading them is restricted to the operator.
-OPERATOR_PATHS = frozenset({'/api/ops', '/api/learning/promote',
+OPERATOR_PATHS = frozenset({'/api/ops', '/api/ops/coverage', '/api/learning/promote',
                             '/api/learning/rollback', '/api/bankroll'})
 
 
@@ -584,6 +584,13 @@ def api_performance(request: Request):
 @app.get('/api/ops')
 def api_ops():
     return read_saved_view(ops_health)
+
+
+@app.get('/api/ops/coverage')
+def api_coverage():
+    from .coverage_board import render
+    return HTMLResponse(read_saved_view(lambda db: render(db, utcnow())),
+                        headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"})
 
 
 @app.get('/api/feed')

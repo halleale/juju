@@ -126,6 +126,7 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                 and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1'
                 and (provider_managed() or os.getenv('JUJU_AI_TRIAL_CAP_MICROS'))):
             _research(client, receipt, client.clock())
+        _training(client, receipt, collect)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
         return record_worker_receipt(client.store, receipt, client.clock())
@@ -201,11 +202,27 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
             receipt['alerts'].extend(pregame_alerts(client.store,now))
     except Exception:
         receipt['alerts'].append({'kind':'ops_check','detail':'Operational diagnostics unavailable.'})
+    _training(client, receipt, collect)
+    now = client.clock()
     receipt.update(status='ok', finishedAt=now.isoformat(),
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),
                    durationSeconds=(now - started).total_seconds())
     _alert(client.store, receipt, now)
     return record_worker_receipt(client.store, receipt, client.clock())
+
+
+def _training(client, receipt, live):
+    from .providers import request
+    from .training_results import collect
+    if (not live or client.transport is not request or os.getenv('JUJU_PUBLIC_SCHEDULE','1') != '1'
+            or os.getenv('JUJU_STAGING_ODDS_PILOT') != '1'):
+        return
+    receipt['trainingResults'] = {}
+    for league in ('nba','ncaab'):
+        try:
+            receipt['trainingResults'][league] = collect(client, league)
+        except Exception:
+            receipt['trainingResults'][league] = {'status':'unavailable'}
 
 
 def _research(client, receipt, now, upcoming=None):

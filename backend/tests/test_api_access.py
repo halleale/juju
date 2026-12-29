@@ -73,7 +73,7 @@ class OperatorAccessTests(TestCase):
                'JUJU_TRUSTED_GATEWAY':'1', 'JUJU_GATEWAY_SECRET':'g'*32}
         with patch.dict('os.environ', env, clear=True):
             client = TestClient(app)
-            routes = [('GET','/api/ops',None), ('GET','/api/bankroll',None),
+            routes = [('GET','/api/ops/coverage',None), ('GET','/api/ops',None), ('GET','/api/bankroll',None),
                       ('POST','/api/bankroll',{'bankroll':500}),
                       ('POST','/api/learning/promote',{'challengerVersion':'anything','confirm':True}),
                       ('POST','/api/learning/rollback',{'confirm':True})]
@@ -91,6 +91,10 @@ class OperatorAccessTests(TestCase):
             for headers in identities:
                 self.assertEqual(client.get('/api/slate',headers=headers).status_code,200)
             owner = {'Authorization':'Bearer '+issue_token('owner')}
+            board = client.get('/api/ops/coverage',headers=owner)
+            self.assertEqual(board.status_code,200)
+            self.assertIn('Game coverage', board.text)
+            self.assertEqual(board.headers['cache-control'],'no-store')
             self.assertEqual(client.get('/api/ops',headers=owner).status_code,200)
             self.assertEqual(client.get('/api/bankroll',headers=owner).status_code,200)
             self.assertEqual(client.post('/api/bankroll',headers=owner,json={'bankroll':500}).status_code,200)

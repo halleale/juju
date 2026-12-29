@@ -20,9 +20,13 @@ def basketball_forecast(league, home, away, cutoff, home_line, finals, *, neutra
     if not home or not away or home==away or type(home_line) not in (int,float) or not -60<=home_line<=60 or home_line%.5:
         return None
     days,prior,minimum,home_adv,sigma_floor=CONFIG[league]
+    from .schedule_feed import normalize
+    home, away = normalize(home), normalize(away)
+    if home == away:
+        return None
     eligible=[]
     for game in finals:
-        start,final=timestamp(game.get('kickoff')),timestamp(game.get('providerUpdatedAt'))
+        start,final=timestamp(game.get('kickoff')),timestamp(game.get('providerUpdatedAt') or game.get('resultObservedAt'))
         h,a=game.get('home'),game.get('away')
         score=(game.get('homeScore'),game.get('awayScore'))
         key=game.get('eventId')
@@ -32,7 +36,7 @@ def basketball_forecast(league, home, away, cutoff, home_line, finals, *, neutra
             or any(type(v) is not int or not 0<=v<=250 for v in score)):
             continue
         adj=0. if game['neutral'] else home_adv
-        eligible.append((key,h,a,score[0]-score[1]-adj))
+        eligible.append((key,normalize(h),normalize(a),score[0]-score[1]-adj))
     counts=Counter(g[0] for g in eligible)
     games=[g for g in eligible if counts[g[0]]==1]
     observations=defaultdict(list)

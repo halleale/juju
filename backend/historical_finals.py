@@ -92,7 +92,10 @@ def as_of_finals(db, league, cutoff, days):
             continue
         games.append({**row, 'league': league, 'neutral': next(iter(facts)) == 'neutral',
                       'resultSnapshotId': receipt_id, 'resultObservedAt': stored.isoformat()})
+    from .training_results import supplement
+    original_count = len(games)
+    supplement(db, league, cutoff, days, games, excluded)
     digest = sha256(json.dumps(games, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     return games, {'historyAsOf': cutoff.isoformat(), 'historyDigest': digest,
-                   'historyGames': len(games), 'excluded': dict(excluded),
+                   'historyGames': len(games), 'scoreboardGames': len(games) - original_count, 'excluded': dict(excluded),
                    'sourceSnapshotLimitReached': len(snapshots) == MAX_SNAPSHOTS}
