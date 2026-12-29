@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from .agent_cycle import apply_college_context, context_updates, coverage_receipt, saved_upcoming
 from .agent_schedule import upcoming
-from .card_brief import card_brief, public_offer, spread_index
+from .card_brief import card_brief, public_offer, spread_index, research_line, report_baseline
 from .bankroll import load_settings, slate_exposure
 from .learning import current_champion, learning_payload
 from .lessons import lessons_for_spot
@@ -89,7 +89,7 @@ def compose_decision(db, row, now, slate_rows=None):
         return quotes
     composed['sharpFair'] = sharp_fair_value(captured_quotes(f'{league}:spreads'), home=row['home'], away=row['away'], market='Spread', now=now, event_id=row['eventId'])
     composed['sharpTotal'] = sharp_fair_value(captured_quotes(f'{league}:totals'), home=row['home'], away=row['away'], market='Total', now=now, event_id=row['eventId'])
-    research = cached_research(db, league, row['eventId'])
+    research = report_baseline(db, row, cached_research(db, league, row['eventId']), now)
     if research and (not matches_game(research, row) or (research.get('state') == 'live' and not research.get('verification'))):
         research = unavailable('research_identity_or_provenance_unverified')
     research = research or {
@@ -167,7 +167,8 @@ def slate_summary(db, league=None, now=None):
         cards = []
         for row in raw:
             card = _slate_card(row)
-            card['brief'] = card_brief(row, cached_research(db, name, row['eventId']), index, now)
+            report = report_baseline(db, row, cached_research(db, name, row['eventId']), now)
+            card['brief'] = card_brief(row, report, index, now)
             cards.append(card)
         cards.extend(_slate_card(row) for row in provider + schedule + fallback + public_rows)
         coverage = coverage_receipt(snap, raw, now, False)
@@ -254,7 +255,9 @@ def _web_research_status(db, now, saved=None):
             if not matches_game(research, row):
                 continue
             if research.get('state') == 'live' and research.get('verification') and research.get('sources'):
-                if needs_refresh(research, now):
+                research = report_baseline(db, row, research, now)
+                index = spread_index(db.latest('odds', f'{league}:spreads'), now)
+                if needs_refresh(research, now, research_line(row, index)):
                     stale += 1
                 else:
                     current += 1

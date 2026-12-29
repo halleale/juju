@@ -77,3 +77,36 @@ class CardBriefTests(TestCase):
             self.assertIsNotNone(summary['brief']['move'])
             self.assertNotIn('privateField',str(summary))
             self.assertFalse(summary['publishPicks'])
+
+    def test_consensus_uses_matching_quotes_and_rejects_mixed_clock_batches(self):
+        from backend.card_brief import research_line
+        quote = dict(self.quote,provider='The Odds API')
+        another = dict(quote,bookKey='draftkings',line=-4.5)
+        def index(other):
+            return spread_index(dict(ingestedAt=(self.now+timedelta(milliseconds=12)).isoformat(),
+                                     data={'quotes':[quote,other]}),self.now+timedelta(minutes=1))
+        self.assertEqual(research_line(self.row,index(another)),-4)
+        self.assertIsNone(research_line(self.row,index(dict(another,ingestedAt=self.old))))
+        self.assertIsNone(research_line(self.row,index(dict(another,home='Other'))))
+
+    def test_legacy_note_uses_prior_scan_only_and_later_line_move_still_expires_it(self):
+        from backend.card_brief import report_baseline
+        from backend.web_research import needs_refresh
+        with TemporaryDirectory() as tmp:
+            db = Store(Path(tmp)/'market.sqlite')
+            db.save('odds','ncaab:spreads',dict(quotes=[dict(self.quote,provider='The Odds API')]),
+                    self.now+timedelta(milliseconds=12))
+            checked = self.now+timedelta(seconds=35)
+            report = dict(self.report,line=-2,researchedAt=checked.isoformat(),
+                          researchConfidence='source_linked_ai_report_not_model_forecast')
+            later = self.now+timedelta(minutes=2)
+            db.save('odds','ncaab:spreads',dict(quotes=[dict(self.quote,line=-4,ingestedAt=later.isoformat())]),later)
+            with db.read_scope():
+                recovered = report_baseline(db,self.row,report,later)
+                self.assertEqual(recovered['referenceLine'],-3.5)
+                self.assertFalse(needs_refresh(recovered,later,-3.5))
+                self.assertTrue(needs_refresh(recovered,later,-4))
+                self.assertEqual(recovered['line'],-2)
+                self.assertNotIn('referenceLine',report)
+                new = dict(report,marketObservedAt=self.at)
+                self.assertEqual(report_baseline(db,self.row,new,later),new)

@@ -25,6 +25,19 @@ def spread_index(snap, now):
         for q in snap['data'].get('quotes') or []:
             if isinstance(q, dict) and q.get('market') == 'Spread' and isinstance(q.get('eventId'), str):
                 by_event[q['eventId']].append(q)
+    # Earlier collectors separately timestamped normalization and storage.
+    # Only a uniform provider batch can supply the earlier observation time.
+    # Keep all saved values unchanged and reject mixed or future timestamps.
+    batch = [q for quotes in by_event.values() for q in quotes]
+    if batch and all(q.get('provider') == 'The Odds API' for q in batch):
+        stamps = {timestamp(q.get('ingestedAt')) for q in batch}
+        if len(stamps) != 1:
+            return None, {}
+        observed = stamps.pop()
+        if (not observed or not timedelta(0) <= captured - observed < timedelta(seconds=1)
+                or now - observed > OBSERVATION_WINDOW):
+            return None, {}
+        captured = observed
     return captured, by_event
 
 
@@ -58,6 +71,40 @@ def _quotes(row, quotes, at, *, frozen):
             continue
         valid[book] = q
     return valid
+
+
+def research_line(row, index):
+    """Compare the home consensus at research time, never the first offered price."""
+    at, by_event = index
+    quotes = _quotes(row, by_event.get(row.get('eventId'), ()), at, frozen=False)
+    return median(q['line'] for q in quotes.values()) if quotes else None
+
+
+def report_baseline(db, row, report, now):
+    """Resolve older source-linked reports against a preceding, same-cycle scan.
+
+    Reports created before marketObservedAt used the first frozen offer.
+    Preserve that original field and never use a later scan as its baseline.
+    """
+    if (not matches_game(report, row) or 'marketObservedAt' in report
+            or report.get('researchConfidence') != 'source_linked_ai_report_not_model_forecast'
+            or report.get('verification') != 'ai_summary_not_independently_verified'
+            or needs_refresh(report, now)):
+        return report
+    checked = timestamp(report['researchedAt'])
+    # Bounded by the three-hour cache lifetime. The store indexes these once
+    # per league in the request read scope, even on a large slate.
+    for snap in db.event_odds_history(row['league'], row['eventId'], limit=8):
+        at = timestamp(snap.get('ingestedAt'))
+        if not at or at > checked:
+            continue
+        if checked - at > timedelta(minutes=5):
+            break
+        line = research_line(row, spread_index(snap, checked))
+        if line is not None:
+            return {**report, 'referenceLine': line, 'marketObservedAt': at.isoformat()}
+        break
+    return report
 
 
 def _web_note(row, report, now, line):

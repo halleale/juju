@@ -241,7 +241,7 @@ def needs_refresh(saved, now, line=None):
     captured = timestamp(saved.get('researchedAt'))
     if not captured or not timedelta(0) <= now - captured <= CACHE_TTL:
         return True
-    previous = saved.get('line')
+    previous = saved.get('referenceLine', saved.get('line'))
     if isinstance(line, (int, float)) and isinstance(previous, (int, float)) and abs(line - previous) >= LINE_MOVE:
         return True
     return False
@@ -279,6 +279,8 @@ def research_game(db, game, now, transport=None, force=False):
         now = datetime.now(timezone.utc)
     result = {**result, **{k: game.get(k) for k in ('league', 'eventId', 'home', 'away', 'kickoff', 'line')},
               'researchedAt': now.isoformat()}
+    if 'marketObservedAt' in game:
+        result['marketObservedAt'] = game['marketObservedAt']
     db.save(RESEARCH_PROVIDER, f'{league}:{event_id}', result, now)
     return result
 
