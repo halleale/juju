@@ -28,12 +28,18 @@ def answer(db, question, league=None, event_id=None, now=None, transport=None, h
         row = game(db, league, event_id, now)
         if not row:
             return _reply('No frozen research is saved for that game. Juju does not invent a briefing.', [], now)
+        pair = _opponents(text, [row])
+        if pair and (not _matching_games([row], text)
+                     or (_requested_day(lowered, now) or _game_day(row)) != _game_day(row)):
+            return _missing_pair(now)
         return _answer_for_game(row, text, now, transport, history)
-    if re.search(r'\b(how has|record|done on|performance|clv|calibrat)', lowered):
+    if not _opponents(text, []) and re.search(r'\b(how has|record|done on|performance|clv|calibrat)', lowered):
         return _performance_answer(db, lowered, now)
     board = slate(db, league if league in LEAGUES else None, now)
     games = [g for group in board['leagues'].values() for g in group['games']]
     matches = _matching_games(games, lowered)
+    if not matches and _opponents(text, games):
+        return _missing_pair(now)
     day = _requested_day(lowered, now)
     if not matches and day and history and re.fullmatch(
             r'(?:on )?(?:today|tonight|tomorrow|\d{4}-\d{2}-\d{2})[?.!]?', lowered):
@@ -259,8 +265,73 @@ def _requested_day(text, now):
     return None
 
 
+def _missing_pair(now):
+    return _reply('I could not match both teams to the same saved game. Check the opponents and date.',
+                  [], now, needsMatchup=True)
+
+
+def _opponents(text, games):
+    # Avoid interpreting time, book and venue phrases ("at 7", "at home")
+    # as opponents. Only use explicit matchup separators.
+    parts = re.split(r'\b(?:vs|versus)\b\.?|@|\bagainst\b(?!\s+(?:the\s+)?spread\b)', text, flags=re.I)
+    if len(parts) > 1:
+        return parts
+    # Treat "at" as a matchup only after a team name and before a candidate
+    # opponent. Preserve ordinary questions about time, venue or sportsbook.
+    parts = re.split(r'\bat\b', text, maxsplit=1, flags=re.I)
+    if len(parts) == 2 and re.match(r'\s*[a-z]', parts[1], flags=re.I):
+        from .odds_config import BOOK_NAMES
+        suffix = parts[1].strip().lower().removeprefix('the ')
+        if suffix.startswith(('home', 'moment', 'half', *[book.lower() for book in BOOK_NAMES.values()])):
+            return None
+        names = {row[side] for row in games for side in ('home', 'away') if row.get(side)}
+        if _team_candidates(names, parts[0], True):
+            return parts
+    return None
+
+
+def _team_candidates(names, part, left):
+    """Require the team next to the separator. Avoid partial city/nickname matches."""
+    tokens = re.findall(r'\w+', part.lower())
+    if not left and tokens[:1] == ['the']:
+        tokens = tokens[1:]
+    if not tokens:
+        return set()
+    # Full names can be embedded in a question. For shorter aliases require a
+    # query boundary so "Dallas Cowboys" cannot resolve to Dallas Mavericks.
+    before = {'the', 'about', 'for', 'on', 'why', 'is', 'are', 'of', 'and', 'how', 'in'}
+    after = {'on', 'at', 'today', 'tonight', 'tomorrow', 'game', 'line', 'spread',
+             'injuries', 'matchup', 'odds', 'total', 'news', 'preview', 'analysis'}
+    matches = set()
+    for name in names:
+        words = re.findall(r'\w+', name.lower())
+        if not words:
+            continue
+        for alias in (words, words[-1:], words[:-1]):
+            n = len(alias)
+            if not n or (tokens[-n:] if left else tokens[:n]) != alias:
+                continue
+            if n == len(tokens) or alias == words:
+                matches.add(name)
+            elif left and tokens[-n-1] in before:
+                matches.add(name)
+            elif not left and (tokens[n] in after or tokens[n].isdigit()):
+                matches.add(name)
+    return matches
+
+
 def _matching_games(games, text):
     """Compare the whole slate before choosing a team. Never break ties by feed order."""
+    pair = _opponents(text, games)
+    if pair:
+        if len(pair) != 2:
+            return []
+        teams = {row[side] for row in games for side in ('home', 'away') if row.get(side)}
+        left = _team_candidates(teams, pair[0], True)
+        right = _team_candidates(teams, pair[1], False)
+        return [row for row in games if
+                (row.get('home') in left and row.get('away') in right)
+                or (row.get('away') in left and row.get('home') in right)]
     words = re.findall(r'\w+', text.lower())
     query = ' ' + ' '.join(words) + ' '
     tokens = {word for word in words if len(word) >= 3 and word not in {'the', 'and', 'for'}}
