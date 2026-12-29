@@ -247,7 +247,10 @@ def _post(body, key):
 
 def cached_research(db, league, event_id):
     latest = db.latest(RESEARCH_PROVIDER, f'{league}:{event_id}')
-    report = latest['data'] if latest else None
+    return filtered_report(latest['data'] if latest else None)
+
+
+def filtered_report(report):
     if not report or report.get('researchConfidence') != 'source_linked_ai_report_not_model_forecast':
         return report
     # Apply the same evidence rules to legacy reports without mutating history.

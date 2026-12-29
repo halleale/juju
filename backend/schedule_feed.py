@@ -42,7 +42,7 @@ def source_url(league, day):
     return 'https://site.api.espn.com/apis/site/v2/sports/'+SPORTS[league]+'/scoreboard?'+urlencode(params)
 
 
-def parse(body, league, day):
+def parse(body, league, day, *, finals=False):
     try:
         raw = json.loads(body)
         if SPORTS[league].split('/')[-1] not in {item.get('slug') for item in raw['leagues']}:
@@ -63,7 +63,11 @@ def parse(body, league, day):
                 raise ScheduleFeedError('competition_identity_invalid')
             comp = event['competitions'][0]
             status = comp['status']['type']
-            if status.get('state') != 'pre' or status.get('name') != 'STATUS_SCHEDULED' or status.get('completed') is not False:
+            if finals:
+                if (status.get('state') != 'post' or status.get('name') != 'STATUS_FINAL'
+                        or status.get('completed') is not True or type(comp.get('neutralSite')) is not bool):
+                    continue
+            elif status.get('state') != 'pre' or status.get('name') != 'STATUS_SCHEDULED' or status.get('completed') is not False:
                 continue
             tip = timestamp(comp['date'])
             if not tip or tip != timestamp(event['date']) or tip.astimezone(ET).date().isoformat() != day:
@@ -78,6 +82,13 @@ def parse(body, league, day):
             row = {'eventId':f'espn:{league}:{eid}', 'sourceEventId':eid,'home':home,'away':away,'kickoff':tip.isoformat()}
             if type(comp.get('neutralSite')) is bool:
                 row['neutralSite'] = comp['neutralSite']
+            if finals:
+                scores = {t['homeAway']:str(t.get('score')) for t in teams}
+                if not all(re.fullmatch(r'[0-9]{1,3}', v) and 0 < int(v) <= 250 for v in scores.values()):
+                    continue
+                if int(scores['home']) == int(scores['away']) or normalize(home) == normalize(away):
+                    continue
+                row.update(homeScore=int(scores['home']), awayScore=int(scores['away']))
             rows.append(row)
         return rows
     except ScheduleFeedError:
