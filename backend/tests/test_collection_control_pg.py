@@ -115,12 +115,12 @@ class CollectionPostgresTests(TestCase):
             self.assertEqual([r['eventId'] for r in results],['1'])
             self.assertEqual(net.call_count,3)
             from backend.tests.test_ai_budget import unfinished_search
-            net.side_effect = [unfinished_search(), payload]
+            net.side_effect = [unfinished_search(), payload, payload]
             with patch.dict(os.environ, {'JUJU_AI_SPEND_CONTROL':'openai'}), worker_cycle(self.db):
                 results = refresh_slate_research(self.db,[dict(g,eventId='fresh'+g['eventId']) for g in games],now)
-                self.assertEqual([r['state'] for r in results], ['unavailable','live'])
+                self.assertEqual([r['state'] for r in results], ['unavailable','live','live'])
                 self.assertEqual(results[0]['reason'], 'research_unverified_search')
-            self.assertEqual(net.call_count,5)
+            self.assertEqual(net.call_count,6)
 
     def test_exclusive_owner_and_persisted_claim(self):
         second=Store(url=self.url)

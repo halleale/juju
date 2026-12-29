@@ -438,7 +438,7 @@ no usable games, history spans less than a week or the read limit was reached.
 Exit 0 describes sample availability only. Check the evidence counts separately.
 An early observation cannot establish uninterrupted coverage or official completeness.
 
-The simulation compares UTC half hours with league pulls 67 and 70 minutes
+The historical simulation compares UTC :00 and :30 slots with league pulls 67 and 70 minutes
 before tip. A game must already be known at dispatch. Delay is elapsed time
 through saving the result. Retry scenarios assume every first request fails
 and one retry completes three minutes later if still inside the window.
@@ -456,7 +456,7 @@ the odds check when the separate research budget runs out.
 
 The cadence report's `nextDay` section previews fresh provider listings over
 the next 24 hours. It groups starts by league and UTC instant. A missing
-half-hour slot means no remaining scheduled dispatch fits with a five-minute
+half-hour slot (:25 or :55 UTC) means no remaining scheduled dispatch fits with a five-minute
 delay. Closed windows, registered IDs and conflicting listings are separate.
 The 70-minute estimate covers only future first requests for spreads.
 A stale or unavailable listing cannot establish that there are no games.
@@ -475,7 +475,7 @@ amount cannot exceed the prepaid evidence or the trial ceiling. The original
 approval, expiration and pending-claim protections remain mandatory. Removing
 the setting after expansion holds further research. It never renews the trial.
 
-With an expanded trial, eligible games are processed sequentially in league
+With an expanded locally budgeted trial, eligible games are processed sequentially in league
 rounds, up to six per cycle, prioritizing games approaching the end of their
 research window. Unusable duplicate searches are skipped. Other failures stop the batch. A local odds
 cycle budget limit alone allows research for saved games with matching fresh
@@ -484,8 +484,8 @@ provider listings. Other odds holds still stop the cycle.
 ### OpenAI-managed research spending
 
 Set `JUJU_AI_SPEND_CONTROL=openai` only on the opted-in staging research
-worker. Keep the initialized trial settings and deadline. OpenAI enforces
-spending in this mode. The trial amount no longer limits new charges.
+worker. This is an ongoing opt-in. OpenAI controls
+spending in this mode. Local trial amounts and expiration apply only to local mode.
 Check the project's enforced limits and auto-recharge settings first.
 An alert alone cannot stop spending. The default mode is `local`.
 
@@ -498,3 +498,16 @@ legacy pending receipts, verify the stored digest and bounded usage before
 marking the full original reservation charged but unverified. Other ambiguous
 legacy claims still require reconciliation. Disable live research to stop.
 Switching back to local accounting requires reconciling external history.
+
+The OpenAI-managed worker checks the enabled control row, pinned model,
+unresolved legacy claims and exact game identity before research. It can
+start up to 18 requests in eight minutes, one at a time, every half hour.
+Urgent games go first, then leagues take turns. A missing citation skips
+that report. Provider errors stop the batch. No missed request is retried
+for the same event. To pause research, set the worker spend control to
+`local` and both AI acquisition and research pilot flags to zero together.
+The odds schedule stays independent.
+
+Source-linked observations do not enable picks. Prefer current facts over
+past meetings. Filter series records, blanket injury assurances and tip
+times when parsing and reading cached evidence. Retain the original receipt.

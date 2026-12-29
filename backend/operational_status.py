@@ -106,7 +106,7 @@ def budget_health(db, now):
         external = bool(conn.execute('SELECT 1 FROM ai_research_claims WHERE reserved_micros=0 LIMIT 1').fetchone())
         ai_pending, accounted = conn.execute("SELECT COALESCE(SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END),0),COALESCE(SUM(accounted_micros),0) FROM ai_research_claims").fetchone()
     valid_odds = bool(odds and period_contains(odds[3],now) and 0<=odds[1]<=odds[2])
-    valid_ai = bool(ai and timestamp(ai[3]) and now<timestamp(ai[3]) and 0<=ai[1]<=ai[2])
+    valid_ai = bool(ai and (external or (timestamp(ai[3]) and now<timestamp(ai[3]) and 0<=ai[1]<=ai[2])))
     alerts = []
     if pending or ai_pending:
         alerts.append({'kind':'budget_reconciliation','detail':'A provider request is awaiting reconciliation; acquisition must remain held.'})

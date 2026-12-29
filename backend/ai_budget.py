@@ -243,27 +243,39 @@ def _reserve(store, game, now, body):
     if not timedelta(minutes=10) <= tip-now <= timedelta(minutes=110):
         raise ResearchHeld('research_outside_pregame_window')
     key = f'{league}:{eid}'
-    opening_floor, key_stop = required_operator_floor_and_deadline()
+    external = provider_managed()
     with _lock(store) as db:
-        ceiling = LIFETIME_CAP
-        if os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1':
-            ceiling = _stage_trial(db, store, now, opening_floor, key_stop) or LIFETIME_CAP
-        row = db.execute("SELECT state, opening_micros, prepaid_remaining_micros, cap_micros, checked_at, expires_at, spend_proof_sha, pricing_proof_sha, model, pricing_url, tools_pricing_url FROM ai_budget_control WHERE id=1").fetchone()
-        if not row or row[0] != 'enabled':
-            raise ResearchHeld('paid_research_held_pending_budget_reconciliation')
-        _, opening, remaining, cap, checked, expiry, spend_sha, price_sha, model, purl, turl = row
-        checked, expiry = _time(checked), _time(expiry)
-        if not (checked <= now < expiry <= min(checked+PRICE_EVIDENCE_MAX_AGE,key_stop)):
-            raise ResearchHeld('research_budget_or_pricing_proof_expired')
-        if not (_digest(spend_sha) and _digest(price_sha) and spend_sha != price_sha and model==MODEL and purl==PRICING_URL and turl==TOOLS_PRICING_URL):
-            raise ResearchHeld('research_missing_verified_budget_or_pricing_reference')
-        if not all(_valid_int(n) for n in (opening,remaining,cap)) or not opening_floor <= opening <= cap <= min(ceiling, opening+remaining):
-            raise ResearchHeld('research_invalid_opening_budget')
+        if external:
+            # OpenAI controls spend. Preserve the operator stop switch and the
+            # original audit references without renewing a dated local budget.
+            row = db.execute("SELECT state, model, spend_proof_sha, pricing_proof_sha "
+                             "FROM ai_budget_control WHERE id=1").fetchone()
+            if not row or row[0] != 'enabled' or row[1] != MODEL:
+                raise ResearchHeld('research_provider_control_held')
+            spend_sha, price_sha = row[2:]
+            if not (_digest(spend_sha) and _digest(price_sha) and spend_sha != price_sha):
+                raise ResearchHeld('research_missing_verified_budget_or_pricing_reference')
+        else:
+            opening_floor, key_stop = required_operator_floor_and_deadline()
+            ceiling = LIFETIME_CAP
+            if os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1':
+                ceiling = _stage_trial(db, store, now, opening_floor, key_stop) or LIFETIME_CAP
+            row = db.execute("SELECT state, opening_micros, prepaid_remaining_micros, cap_micros, checked_at, expires_at, spend_proof_sha, pricing_proof_sha, model, pricing_url, tools_pricing_url FROM ai_budget_control WHERE id=1").fetchone()
+            if not row or row[0] != 'enabled':
+                raise ResearchHeld('paid_research_held_pending_budget_reconciliation')
+            _, opening, remaining, cap, checked, expiry, spend_sha, price_sha, model, purl, turl = row
+            checked, expiry = _time(checked), _time(expiry)
+            if not (checked <= now < expiry <= min(checked+PRICE_EVIDENCE_MAX_AGE,key_stop)):
+                raise ResearchHeld('research_budget_or_pricing_proof_expired')
+            if not (_digest(spend_sha) and _digest(price_sha) and spend_sha != price_sha and model==MODEL and purl==PRICING_URL and turl==TOOLS_PRICING_URL):
+                raise ResearchHeld('research_missing_verified_budget_or_pricing_reference')
+            if not all(_valid_int(n) for n in (opening,remaining,cap)) or not opening_floor <= opening <= cap <= min(ceiling, opening+remaining):
+                raise ResearchHeld('research_invalid_opening_budget')
         if db.execute("SELECT 1 FROM ai_research_claims WHERE state='pending' LIMIT 1").fetchone():
             raise ResearchHeld('research_pending_reconciliation')
         if db.execute(store._sql('SELECT 1 FROM ai_research_claims WHERE event_key=?'),(key,)).fetchone():
             raise ResearchHeld('research_game_already_attempted')
-        if provider_managed():
+        if external:
             # Record identity before I/O. A crash cannot retry this game or
             # block unrelated games. No local money is set aside.
             db.execute(store._sql("INSERT INTO ai_research_claims VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)"),
