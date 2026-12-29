@@ -203,6 +203,8 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
 
 def _research(client, receipt, now, upcoming=None):
     try:
+        from .ai_budget import reconcile_search_receipts
+        receipt['reconciledSearches'] = reconcile_search_receipts(client.store)
         if upcoming is None:
             # Without a new market scan require a fresh, exact provider listing.
             # Never transfer a saved report across a changed opponent or time.

@@ -103,6 +103,7 @@ def budget_health(db, now):
         odds = conn.execute("SELECT state,expected_used,quota_limit,period FROM provider_control WHERE provider='odds'").fetchone()
         pending = conn.execute("SELECT COUNT(*) FROM provider_claims WHERE state='pending'").fetchone()[0]
         ai = conn.execute('SELECT state,opening_micros,cap_micros,expires_at FROM ai_budget_control WHERE id=1').fetchone()
+        external = bool(conn.execute('SELECT 1 FROM ai_research_claims WHERE reserved_micros=0 LIMIT 1').fetchone())
         ai_pending, accounted = conn.execute("SELECT COALESCE(SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END),0),COALESCE(SUM(accounted_micros),0) FROM ai_research_claims").fetchone()
     valid_odds = bool(odds and period_contains(odds[3],now) and 0<=odds[1]<=odds[2])
     valid_ai = bool(ai and timestamp(ai[3]) and now<timestamp(ai[3]) and 0<=ai[1]<=ai[2])
@@ -113,15 +114,15 @@ def budget_health(db, now):
         alerts.append({'kind':'odds_budget','detail':'Odds credit reservations have reached at least 80% of a local limit.'})
     if valid_odds and odds[1]>=odds[2]*.8:
         alerts.append({'kind':'odds_budget','detail':'The reconciled provider period is at least 80% used.'})
-    if valid_ai and ai[1]+accounted>=ai[2]*.8:
+    if valid_ai and not external and ai[1]+accounted>=ai[2]*.8:
         alerts.append({'kind':'ai_budget','detail':'Accounted AI spending has reached at least 80% of the authorized cap.'})
     return {'odds':{**usage,'dailyLimit':daily,'monthlyLimit':monthly,'pendingClaims':pending,
                     'ledgerState':odds[0] if valid_odds else 'unverified',
                     'reconciledUsed':odds[1] if valid_odds else None,
                     'reconciledLimit':odds[2] if valid_odds else None},
-            'ai':{'ledgerState':ai[0] if valid_ai else 'unverified','pendingClaims':ai_pending,
-                  'accountedMicros':ai[1]+accounted if valid_ai else None,
-                  'capMicros':ai[2] if valid_ai else None},
+            'ai':{'ledgerState':('provider_managed' if external and ai[0]=='enabled' else ai[0]) if valid_ai else 'unverified','pendingClaims':ai_pending,
+                  'accountedMicros':ai[1]+accounted if valid_ai and not external else None,
+                  'capMicros':ai[2] if valid_ai and not external else None},
             'railwayBilling':'not_connected','supabaseBilling':'not_connected','alerts':alerts}
 
 

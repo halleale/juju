@@ -20,6 +20,9 @@ def validate_acquisition_policy(role, schema):
     ai = os.getenv('JUJU_LIVE_AI_RESEARCH', '0')
     pilot = os.getenv('JUJU_STAGING_ODDS_PILOT', '0')
     trial = os.getenv('JUJU_STAGING_RESEARCH_PILOT', '0')
+    control = os.getenv('JUJU_AI_SPEND_CONTROL', 'local')
+    if control not in ('local', 'openai') or (control == 'openai' and (role != 'worker' or trial != '1')):
+        raise ValueError('Provider spend control requires an explicit research pilot worker.')
     if any(value not in ('0', '1') for value in (live, ai, pilot, trial)):
         raise ValueError('Acquisition flags must be exactly 0 or 1.')
     if role == 'web' and (live != '0' or ai != '0' or pilot != '0'):
