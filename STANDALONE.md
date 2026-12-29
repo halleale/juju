@@ -466,3 +466,17 @@ only for identical league, ordered teams and UTC start. Reused IDs at other
 times remain ambiguous. This reporting rule never assigns a price or result
 to a different ID. When a newer provider listing changes a frozen matchup,
 the reader hides earlier offers and the worker omits it from paid research.
+
+An operator may increase an initialized trial's total allocation on the
+worker only with `JUJU_AI_TRIAL_CAP_MICROS`. Use an explicitly approved total
+in integer millionths of a dollar, including the opening floor and every prior
+charge. The first successful reservation updates the cap atomically. The
+amount cannot exceed the prepaid evidence or the trial ceiling. The original
+approval, expiration and pending-claim protections remain mandatory. Removing
+the setting after expansion holds further research. It never renews the trial.
+
+With an expanded trial, eligible games are processed sequentially in league
+rounds, up to six per cycle, prioritizing games approaching the end of their
+research window. The first unsuccessful result stops the batch. A local odds
+cycle budget limit alone allows research for saved games with matching fresh
+provider listings. Other odds holds still stop the cycle.

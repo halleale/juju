@@ -375,6 +375,10 @@ def coverage_receipt(snapshot, rows, now, refresh_failed=False):
             'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
 
 
+class CycleBudgetExceeded(BudgetExceeded):
+    """Local odds limits cannot cover the next cycle before any paid call."""
+
+
 def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
@@ -395,7 +399,7 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             caps=db.usage('odds',at)
             if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
                 before+budget>monthly_credit_limit()):
-                raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
+                raise CycleBudgetExceeded('Juju budget cannot accommodate this daily cycle.')
         prefetched={}
         checks={}
         if collect:

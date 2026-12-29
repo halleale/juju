@@ -95,3 +95,21 @@ class ClvPerformanceWorkerTests(TestCase):
         with self.store.exclusive('agent'):
             self.assertEqual(cycle(self.client, collect=False)['status'], 'busy')
         self.assertEqual(self.store.latest('scheduler-receipt', 'worker'), previous)
+
+    def test_separate_research_only_on_local_ceiling_with_matching_schedule(self):
+        from unittest.mock import patch
+        from backend.agent_cycle import CycleBudgetExceeded
+        from backend.store import BudgetExceeded
+        row = self.quotes('nba')[0]
+        self.store.save('provider-events','nba',dict(events=[row],source='The Odds API events',
+                        providerCoverageOnly=True),self.now)
+        env = {'JUJU_STAGING_RESEARCH_PILOT':'1','JUJU_AI_TRIAL_CAP_MICROS':'6000000'}
+        with patch.dict('os.environ',env), patch('backend.worker.run',side_effect=CycleBudgetExceeded()) as run_cycle, \
+             patch('backend.worker.saved_upcoming_all',return_value=[row,dict(row,away='Wrong')]), \
+             patch('backend.web_research.refresh_slate_research',return_value=[]) as research:
+            result = cycle(self.client, collect=True)
+            self.assertEqual(result['status'],'budget_blocked')
+            self.assertEqual([g['away'] for g in research.call_args.args[1]],['Away'])
+            run_cycle.side_effect = BudgetExceeded()
+            cycle(self.client,collect=True)
+            research.assert_called_once()

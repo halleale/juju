@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import time
 
-from .agent_cycle import run
+from .agent_cycle import CycleBudgetExceeded, run
 from .learning import ensure_lifecycle, evaluate_slate
 from .lessons import record_lessons
 from .postmortem import weekly_postmortem
@@ -114,6 +114,11 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                         'detail': 'Odds provider usage does not match the ledger. Live collection remains held pending reconciliation.',
                     })
         _record_validation(client, receipt)
+        if (research and collect and isinstance(exc, CycleBudgetExceeded)
+                and not receipt.get('oddsQuotaDiagnostic')
+                and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1'
+                and os.getenv('JUJU_AI_TRIAL_CAP_MICROS')):
+            _research(client, receipt, client.clock())
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
         return record_worker_receipt(client.store, receipt, client.clock())
@@ -162,31 +167,7 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     _record_validation(client, receipt)
     upcoming = saved_upcoming_all(client.store, now)
     if research:
-        try:
-            from .web_research import refresh_slate_research
-            from .card_brief import spread_index, research_line
-            indices = {name: spread_index(client.store.latest('odds', f'{name}:spreads'), now)
-                       for name in LEAGUES}
-            research_rows = []
-            for row in upcoming:
-                if row.get('sample'):
-                    continue
-                index = indices[row['league']]
-                line = research_line(row, index)
-                research_rows.append({
-                    'league': row.get('league'), 'eventId': row.get('eventId'),
-                    'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
-                    'line': line, 'marketObservedAt': index[0].isoformat() if line is not None else None,
-                    'materialMove': bool(row.get('moves')),
-                    'edge': 0,
-                })
-            receipt['webResearch'] = [
-                {'eventId': item.get('eventId'), 'state': item.get('state'), 'reason': item.get('reason')}
-                for item in refresh_slate_research(client.store, research_rows, now)
-            ]
-        except Exception:
-            receipt['webResearch'] = [{'state': 'unavailable', 'reason': 'research_failed'}]
-            receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
+        _research(client, receipt, now, upcoming)
     if upcoming:
         evaluate_slate(client.store, upcoming, now)
     now = client.clock()
@@ -218,6 +199,43 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                    durationSeconds=(now - started).total_seconds())
     _alert(client.store, receipt, now)
     return record_worker_receipt(client.store, receipt, client.clock())
+
+
+def _research(client, receipt, now, upcoming=None):
+    try:
+        if upcoming is None:
+            # Without a new market scan require a fresh, exact provider listing.
+            # Never transfer a saved report across a changed opponent or time.
+            from .legacy_schedule import provider_schedule
+            from .fixture_coverage import identity
+            listed = {(r['eventId'], identity(r)) for league in LEAGUES
+                      for r in provider_schedule(client.store, league, now)}
+            upcoming = [r for r in saved_upcoming_all(client.store, now)
+                        if (r['eventId'], identity(r)) in listed]
+        from .web_research import refresh_slate_research
+        from .card_brief import spread_index, research_line
+        indices = {name: spread_index(client.store.latest('odds', f'{name}:spreads'), now)
+                   for name in LEAGUES}
+        research_rows = []
+        for row in upcoming:
+            if row.get('sample'):
+                continue
+            index = indices[row['league']]
+            line = research_line(row, index)
+            research_rows.append({
+                'league': row.get('league'), 'eventId': row.get('eventId'),
+                'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
+                'line': line, 'marketObservedAt': index[0].isoformat() if line is not None else None,
+                'materialMove': bool(row.get('moves')),
+                'edge': 0,
+            })
+        receipt['webResearch'] = [
+            {'eventId': item.get('eventId'), 'state': item.get('state'), 'reason': item.get('reason')}
+            for item in refresh_slate_research(client.store, research_rows, now)
+        ]
+    except Exception:
+        receipt['webResearch'] = [{'state': 'unavailable', 'reason': 'research_failed'}]
+        receipt['alerts'].append({'kind': 'web_research', 'detail': 'Live web research did not finish. The slate stays available.'})
 
 
 def _record_validation(client, receipt):

@@ -17,6 +17,7 @@ from .collection_control import live_worker, worker_owns_cycle
 
 MODEL = 'gpt-5.4-mini-2026-03-17'
 LIFETIME_CAP = 4_500_000
+MAX_TRIAL_TOTAL = 15_000_000
 RESERVATION = 750_000
 MAX_OUTPUT = 1000
 MAX_INPUT_REPORTED = 410_000   # one full context window plus bounded initial prompt/tool overhead
@@ -162,9 +163,26 @@ def _stage_trial(db, store, now, floor, deadline):
             or cap > min(LIFETIME_CAP, floor + prepaid)):
         raise ResearchHeld('research_trial_history_mismatch')
     if old[0][0] == 'charged_unverified':
-        if tuple(row[1:]) != (floor, deadline.isoformat(), spend, prices, cap, prepaid, checked):
+        # An explicit worker-only total can expand the current dated trial.
+        # Bind to the original approval, including its immutable deadline.
+        total = cap
+        raw = os.getenv('JUJU_AI_TRIAL_CAP_MICROS')
+        if raw is not None:
+            if not re.fullmatch(r'[1-9][0-9]{0,7}', raw) or not cap < int(raw) <= min(
+                    MAX_TRIAL_TOTAL, floor + prepaid):
+                raise ResearchHeld('research_trial_total_invalid')
+            total = int(raw)
+        if (tuple(row[1:5]) != (floor, deadline.isoformat(), spend, prices)
+                or row[5] not in (cap, total) or tuple(row[6:]) != (prepaid, checked)):
             raise ResearchHeld('research_trial_approval_changed')
-        return
+        if row[5] != total:
+            # Same transaction as the claim. Any pending, duplicate, expired
+            # or otherwise invalid reservation rolls the change back.
+            db.execute(store._sql("UPDATE ai_budget_control SET cap_micros=? WHERE id=1 AND cap_micros=?"),
+                       (total, cap))
+        return total
+    if os.getenv('JUJU_AI_TRIAL_CAP_MICROS') is not None:
+        raise ResearchHeld('research_trial_not_initialized')
     if (old[0][0] != 'pending' or _time(row[2]) > _time(checked) or row[3] == spend
             or db.execute('SELECT COUNT(*) FROM ai_research_claims').fetchone()[0] != 1):
         raise ResearchHeld('research_trial_history_mismatch')
@@ -186,8 +204,9 @@ def _reserve(store, game, now, body):
     key = f'{league}:{eid}'
     opening_floor, key_stop = required_operator_floor_and_deadline()
     with _lock(store) as db:
+        ceiling = LIFETIME_CAP
         if os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1':
-            _stage_trial(db, store, now, opening_floor, key_stop)
+            ceiling = _stage_trial(db, store, now, opening_floor, key_stop) or LIFETIME_CAP
         row = db.execute("SELECT state, opening_micros, prepaid_remaining_micros, cap_micros, checked_at, expires_at, spend_proof_sha, pricing_proof_sha, model, pricing_url, tools_pricing_url FROM ai_budget_control WHERE id=1").fetchone()
         if not row or row[0] != 'enabled':
             raise ResearchHeld('paid_research_held_pending_budget_reconciliation')
@@ -197,7 +216,7 @@ def _reserve(store, game, now, body):
             raise ResearchHeld('research_budget_or_pricing_proof_expired')
         if not (_digest(spend_sha) and _digest(price_sha) and spend_sha != price_sha and model==MODEL and purl==PRICING_URL and turl==TOOLS_PRICING_URL):
             raise ResearchHeld('research_missing_verified_budget_or_pricing_reference')
-        if not all(_valid_int(n) for n in (opening,remaining,cap)) or not opening_floor <= opening <= cap <= min(LIFETIME_CAP, opening+remaining):
+        if not all(_valid_int(n) for n in (opening,remaining,cap)) or not opening_floor <= opening <= cap <= min(ceiling, opening+remaining):
             raise ResearchHeld('research_invalid_opening_budget')
         if db.execute("SELECT 1 FROM ai_research_claims WHERE state='pending' LIMIT 1").fetchone():
             raise ResearchHeld('research_pending_reconciliation')
