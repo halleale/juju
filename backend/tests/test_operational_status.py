@@ -154,6 +154,17 @@ class OperationsTests(TestCase):
         self.assertEqual(inv['nativeOddsSnapshots'],0)
         self.assertFalse(inv['trainingReady'])
 
+    def test_capacity_requires_one_whole_reservation_and_a_clear_ledger(self):
+        from backend.check_operations import research_capacity
+        from backend.ai_budget import RESERVATION
+        ai = dict(ledgerState='enabled', pendingClaims=0, capMicros=RESERVATION+100, accountedMicros=100)
+        self.assertEqual(research_capacity(ai)['state'], 'reservation_fits')
+        low = research_capacity(dict(ai, accountedMicros=101))
+        self.assertEqual(low['state'], 'insufficient_reservation')
+        self.assertEqual(low['remainingMicros'], RESERVATION-1)
+        self.assertEqual(research_capacity(dict(ai, pendingClaims=1))['state'], 'pending_reconciliation')
+        self.assertIsNone(research_capacity(dict(ai, ledgerState='unverified'))['remainingMicros'])
+
     def test_schema_check_never_repairs_old_database(self):
         with self.db.connect() as c:
             c.execute('DELETE FROM schema_migrations')

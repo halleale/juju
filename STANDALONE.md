@@ -447,3 +447,9 @@ including late responses. Half-hour costs cover only slots serving the window.
 These are timing opportunities, excluding other worker traffic, availability
 of prices and context, and cache policy. Do not use them as a billing forecast.
 The command changes no schedule, credits, grades or validation records.
+
+The default operator check and `--collection` also report `researchCapacity`.
+Compare the remaining authorization and the per-request reservation in
+millionths of a dollar. A positive balance can still be too small for one
+request. This diagnostic never authorizes a call, changes a cap or fails
+the odds check when the separate research budget runs out.

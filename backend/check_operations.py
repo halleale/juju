@@ -12,6 +12,20 @@ from .release_verification import valid_revision, verify_staging_release
 from .store import open_store, utcnow
 
 
+def research_capacity(ai):
+    """Operator-only budget arithmetic. Eligibility remains with the worker."""
+    from .ai_budget import RESERVATION
+    remaining = None
+    if ai['pendingClaims']:
+        state = 'pending_reconciliation'
+    elif ai['ledgerState'] != 'enabled':
+        state = 'unverified_or_held'
+    else:
+        remaining = max(0, ai['capMicros'] - ai['accountedMicros'])
+        state = 'insufficient_reservation' if remaining < RESERVATION else 'reservation_fits'
+    return {'state': state, 'remainingMicros': remaining, 'requiredMicros': RESERVATION}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', help='Existing local offline database only')
@@ -55,9 +69,11 @@ def main(argv=None):
                 healthy = result['worker']['healthy']
                 if args.collection:
                     result['collection'] = collection_health(db, now, result['worker'])
+                    result['researchCapacity'] = research_capacity(budget_health(db, now)['ai'])
                     healthy = result['collection']['healthy']
                 elif not args.probe:
                     result.update(budget=budget_health(db, now), pregameAlerts=pregame_alerts(db, now))
+                    result['researchCapacity'] = research_capacity(result['budget']['ai'])
                     if args.inventory:
                         result['archive'] = archive_inventory(db)
         print(json.dumps(result, allow_nan=False))
