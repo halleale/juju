@@ -202,3 +202,72 @@ class AgentCycleTests(unittest.TestCase):
         self.assertIn('Market refresh failed',coverage_caption({'coverage':failed}))
         missing=coverage_receipt(None,[],self.now)
         self.assertIn('No saved market scan',coverage_caption({'coverage':missing}))
+
+    def test_pilot_low_budget_still_captures_cutoff_spreads(self):
+        from unittest.mock import patch
+        import os
+        self.now = self.start - timedelta(minutes=65)
+        self.store.reserve('odds',238,240,19000,self.now)
+        self.client.events=lambda league: self.quotes(league) if league=='nba' else []
+        calls=[]
+        def odds(league,scope,**kwargs):
+            calls.append((league,scope,kwargs))
+            self.store.reserve('odds',2,240,19000,self.now)
+            self.store.save('odds','nba:spreads',{'quotes':self.quotes('nba')},self.now)
+            return self.store.latest('odds','nba:spreads')
+        self.client.odds=odds
+        from backend.agent_cycle import CycleBudgetExceeded
+        with patch.dict(os.environ,{'JUJU_STAGING_ODDS_PILOT':'1','ODDS_DAILY_CREDIT_LIMIT':'240'}), \
+                patch('backend.agent_cycle.available_credits',return_value=15000):
+            report=run(self.client,collect=True,include_context=False)
+            self.assertEqual(calls,[('nba','spreads',dict(ttl=0,closing=False))])
+            self.assertEqual(report['oddsCreditsReserved'],2)
+            self.assertEqual(len(report['leagues']['nba']['decisions']),1)
+            with self.assertRaises(CycleBudgetExceeded):
+                run(self.client,collect=True,include_context=False)
+            self.assertEqual(len(calls),1)
+
+    def test_no_score_polls_while_playing_or_after_recent_check(self):
+        from unittest.mock import patch
+        self.store.save('odds','nba:spreads',{'quotes':self.quotes('nba')},self.now)
+        run(self.client)
+        self.client.events=lambda _: []
+        with patch('backend.agent_cycle.available_credits',return_value=200), \
+             patch('backend.agent_cycle.collect_finals') as scores:
+            self.now=self.start+timedelta(minutes=85)
+            run(self.client,collect=True,include_context=False)
+            scores.assert_not_called()
+            self.now=self.start+timedelta(hours=3)
+            self.store.save('odds-finals','nba',dict(results=[]),self.now-timedelta(minutes=90))
+            run(self.client,collect=True,include_context=False)
+            scores.assert_not_called()
+            self.now+=timedelta(minutes=31)
+            run(self.client,collect=True,include_context=False)
+            scores.assert_called_once_with(self.client,'nba')
+
+    def test_pacing_reserves_future_windows_and_honors_actual_room(self):
+        from backend.poll_plan import allocate_scans
+        from backend.odds_config import odds_credit_cost
+        events={'nba':[{'kickoff':(self.now+timedelta(minutes=m)).isoformat()} for m in [5,65,65]],
+                'ncaab':[{'kickoff':(self.now+timedelta(minutes=95)).isoformat()}]}
+        plans,scores=allocate_scans(self.now,events,{},['nba'],4,240,200)
+        self.assertEqual(plans['nba']['markets'],'spreads')
+        self.assertEqual(plans['ncaab']['reason'],'budget_deferred')
+        self.assertFalse(scores)
+        for room in range(0,30):
+            plans,scores=allocate_scans(self.now,events,{},['nfl','nba'],room,240,160)
+            cost=sum(odds_credit_cost(p['markets']) for p in plans.values() if not p['skip'])
+            self.assertLessEqual(cost+2*len(scores),room)
+
+    def test_preserves_credit_for_larger_window_before_utc_reset(self):
+        from backend.poll_plan import allocate_scans
+        now=datetime(2026,12,10,23,26,tzinfo=timezone.utc)
+        games={'nba':[dict(eventId='a',kickoff=(now+timedelta(minutes=64)).isoformat())],
+               'ncaab':[dict(eventId=str(i),kickoff=(now+timedelta(minutes=94)).isoformat())
+                        for i in range(15)]}
+        plans,scores=allocate_scans(now,games,{},['nba'],2,240,238)
+        self.assertTrue(all(p['skip'] for p in plans.values()))
+        self.assertFalse(scores)
+        plans,scores=allocate_scans(now+timedelta(minutes=30),games,{},['nba'],2,240,238)
+        self.assertEqual(plans['ncaab']['markets'],'spreads')
+        self.assertFalse(scores)

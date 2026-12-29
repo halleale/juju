@@ -201,3 +201,26 @@ class ProspectiveTests(TestCase):
             self.assertEqual(len(refresh_slate_research(self.db,games,self.now,transport)),0)
             research_game(self.db,{**games[0],'away':'Different'},self.now,transport)
         self.assertEqual(len(calls),9)
+
+    def test_site_from_pregame_schedule_enables_private_evaluation(self):
+        from backend.schedule_feed import source_url
+        self.row.pop('basketballResearch')
+        self.setup_game()
+        day='2026-12-25'
+        game=dict(home='Home',away='Away',eventId='espn:ncaab:123',sourceEventId='123',
+                  kickoff=self.tip.isoformat(),neutralSite=True)
+        self.db.save('basketball-sites','ncaab:'+day,dict(games=[game],sourceUrl=source_url('ncaab',day)),
+                     self.now-timedelta(minutes=1))
+        record=register_due(self.db,self.now)[0]
+        self.assertEqual(record['neutralSite']['site'],'neutral')
+        self.assertFalse(record['recommendationsEnabled'])
+        self.assertIn(record['status'], {'test_lean','test_pass'})
+
+    def test_incomplete_first_book_does_not_hide_a_valid_pair(self):
+        self.setup_game()
+        quotes=self.quotes(self.now)
+        self.db.save('odds','ncaab:spreads',{'quotes':[dict(quotes[0],bookKey='draftkings')]
+                     + [dict(q,bookKey='fanduel') for q in quotes]},self.now)
+        record=register_due(self.db,self.now)[0]
+        self.assertEqual(record['evaluation']['evaluatedOffer']['bookKey'],'fanduel')
+        self.assertEqual(len(record['offers']),3)

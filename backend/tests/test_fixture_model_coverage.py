@@ -176,3 +176,16 @@ class CoverageModelTests(TestCase):
         self.assertEqual(set(frozen['modelComparison']['alternativeProbabilities']),{'without_passing','without_pressure'})
         self.db.save('nfl-margin-forecast',day,{**artifact,'trainingLastSeason':2026},self.now)
         self.assertEqual(_nfl(self.db,row,self.now)['reason'],'forecast_training_provenance_unverified')
+
+    def test_history_uses_only_sites_frozen_before_tip(self):
+        tip=self.now-timedelta(days=1)
+        final=dict(self.fixture,kickoff=tip.isoformat(),homeScore=90,awayScore=86,
+                   providerUpdatedAt=(tip+timedelta(hours=3)).isoformat())
+        self.db.save('odds-finals','nba',{'results':[final]},self.now)
+        for minutes, expected in [(1,0),(-65,1)]:
+            frozen=tip+timedelta(minutes=minutes)
+            record=dict(self.fixture,league='nba',kickoff=tip.isoformat(),registeredAt=frozen.isoformat(),
+                        neutralSite=dict(site='home',status='verified',sourceUrl='https://example.com/venue',
+                                         observedAt=frozen.isoformat()))
+            self.db.save('agent-validation-nba','g1',record,frozen)
+            self.assertEqual(len(as_of_finals(self.db,'nba',self.now,90)[0]),expected)

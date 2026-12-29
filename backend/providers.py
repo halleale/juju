@@ -180,6 +180,8 @@ class Providers:
                 'closingCapture': bool(closing), 'providerQuota': quota}
         self.store.save('odds', target, data, now)
         for part in markets.split(','):
+            if target == f'{league}:{part}':
+                continue  # A single-market pull was already saved above.
             sliced = [q for q in quotes if q['market'] == MARKETS[part]]
             self.store.save('odds', f'{league}:{part}', {**data, 'quotes': sliced, 'marketScope': part}, now)
         if closing:

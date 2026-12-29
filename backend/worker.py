@@ -91,13 +91,19 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     # inside the live worker lock; a failed source must not stop odds research.
     from .providers import request
     if collect and client.transport is request and os.getenv('JUJU_PUBLIC_SCHEDULE', '1') == '1':
-        from .schedule_feed import collect_one, failure_reason
+        from .schedule_feed import collect_one, collect_sites, failure_reason
         receipt['scheduleDiscovery'] = {}
         for league in LEAGUES:
             try:
                 receipt['scheduleDiscovery'][league] = collect_one(client, league)
             except (ProviderError, ValueError, OSError) as exc:
                 receipt['scheduleDiscovery'][league] = {'status': 'unavailable', 'reason': failure_reason(exc)}
+        receipt['basketballSites'] = {}
+        for league in ('nba','ncaab'):
+            try:
+                receipt['basketballSites'][league] = collect_sites(client, league)
+            except (ProviderError, ValueError, OSError) as exc:
+                receipt['basketballSites'][league] = failure_reason(exc)
     try:
         report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
     except BudgetExceeded as exc:

@@ -115,3 +115,28 @@ class ScheduleFeedTests(TestCase):
         with self.assertRaises(ProviderError):collect_one(client,'ncaab')
         self.assertTrue(self.db.latest(PROVIDER+'-attempt','ncaab:2026-12-27'))
         self.assertEqual(observed(self.db,'ncaab',NOW)[1]['observedDays'],[])
+
+    def test_only_explicit_unique_pregame_site_with_matching_teams(self):
+        from backend.schedule_feed import court, collect_sites
+        raw=json.loads(fixture(team='Oklahoma State Cowboys'))
+        game={'league':'ncaab','home':'Oklahoma St Cowboys','away':'Michigan Wolverines',
+              'kickoff':'2026-12-26T21:00:00Z'}
+        def save(flag):
+            raw['events'][0]['competitions'][0]['neutralSite']=flag
+            self.db.save('basketball-sites','ncaab:'+DAY,dict(games=parse(json.dumps(raw),'ncaab',DAY),
+                         sourceUrl=source_url('ncaab',DAY)),NOW)
+        for flag in (None, 'false',0,1):
+            save(flag)
+            self.assertIsNone(court(self.db,game,NOW))
+        save(False)
+        self.assertEqual(court(self.db,game,NOW)['site'],'home')
+        self.assertIsNone(court(self.db,dict(game,away='Other'),NOW))
+        self.assertIsNone(court(self.db,dict(game,kickoff=DAY+'T21:20:00Z'),NOW))
+        self.assertIsNone(court(self.db,game,NOW-timedelta(seconds=1)))
+        save(True)
+        self.assertEqual(court(self.db,game,NOW)['site'],'neutral')
+        raw['events'].append(dict(raw['events'][0],id='99999'))
+        save(True)
+        self.assertIsNone(court(self.db,game,NOW))
+        client=Providers(self.db,transport=lambda _:self.fail('duplicate request'),clock=lambda:NOW)
+        self.assertEqual(collect_sites(client,'ncaab'),'cached')

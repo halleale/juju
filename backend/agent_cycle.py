@@ -235,6 +235,11 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
             row['basketballResearch']=nba_rotation(row, db.latest('nba-minutes', event) or db.latest('nba-minutes', league))
         if league=='ncaab':
             row['basketballResearch']=college_context(row, db.latest('ncaab-ratings', event) or db.latest('ncaab-ratings', league))
+        if league in ('nba','ncaab'):
+            from .schedule_feed import court
+            site = court(db, row, timestamp(row['savedAt']))
+            if site and (row['basketballResearch'].get('neutralSite') or {}).get('status') != 'verified':
+                row['basketballResearch']['neutralSite'] = site
         row['nextCheck']=next_check(row)
         row['writeup']=narrative(row)
         row['reasoning']=grounded_brief(row)
@@ -325,18 +330,24 @@ def enrich_saved_college(client, visible, reader):
 
 
 
-def _refresh_league_odds(client, league, current, checks):
-    from .poll_plan import league_poll_plan
-    now = client.clock()
+def _league_events(client, league, current, checks):
     try:
-        events = client.events(league)
-        kickoffs = [row['kickoff'] for row in events]
+        return client.events(league)
     except (ProviderError, ValueError, OSError, AttributeError):
         events = ((current or {}).get('data') or {}).get('quotes') or []
-        kickoffs = [q.get('kickoff') for q in events]
         checks[league] = 'schedule_unavailable'
+        return events
+
+
+def _refresh_league_odds(client, league, current, checks, prepared=None):
+    from .poll_plan import league_poll_plan
+    now = client.clock()
+    if prepared is None:
+        events = _league_events(client, league, current, checks)
+        plan = league_poll_plan(now, [q.get('kickoff') for q in events], (current or {}).get('ingestedAt'))
+    else:
+        events, plan = prepared
     last_close = client.store.latest('odds', f'{league}:close')
-    plan = league_poll_plan(now, kickoffs, (current or {}).get('ingestedAt'))
     closing = plan['kind'] == 'closing'
     captured = timestamp((last_close or {}).get('ingestedAt'))
     if plan['skip'] or (closing and captured and (now - captured).total_seconds() < plan['ttl']):
@@ -390,28 +401,50 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
         from .odds_config import daily_credit_limit, monthly_credit_limit, odds_credit_cost
         from .settlement_review import plan_settlements
         plans = {name: plan_settlements(db, name, rows, at) for name, rows in pending.items()}
-        score_due = {name for name, plan in plans.items()
-                     if any(item['reason'] == 'missing_final' for item in plan.values())}
-        budget=odds_credit_cost('all')*len(LEAGUES)+2*len(score_due)
+        score_due = set()
+        for name, rows in pending.items():
+            # Do not poll a two-day result feed every half hour while games
+            # are still playing, or repeatedly for a missing historical result.
+            last = timestamp((db.latest('odds-finals', name) or {}).get('ingestedAt'))
+            if last and at - last < timedelta(hours=2):
+                continue
+            wait = timedelta(hours=3 if name == 'nfl' else 2)
+            if any(plans[name][row['decisionKey']]['reason'] == 'missing_final'
+                   and at - timestamp(row['kickoff']) >= wait for row in rows):
+                score_due.add(name)
+        prefetched, checks, prepared = {}, {}, {}
         if collect:
-            if available_credits(client)<budget:
-                raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
-            caps=db.usage('odds',at)
-            if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
-                before+budget>monthly_credit_limit()):
-                raise CycleBudgetExceeded('Juju budget cannot accommodate this daily cycle.')
-        prefetched={}
-        checks={}
-        if collect:
+            remaining = available_credits(client)
+            caps = db.usage('odds', at)
+            if os.getenv('JUJU_STAGING_ODDS_PILOT') == '1':
+                from .poll_plan import allocate_scans
+                latest = {name: db.latest('odds', f'{name}:spreads') for name in LEAGUES}
+                events = {name: _league_events(client, name, latest[name], checks) for name in LEAGUES}
+                room = min(daily_credit_limit() - caps['dailyReservedCredits'], monthly_credit_limit() - before)
+                if remaining < 2:
+                    raise BudgetExceeded('Provider credits insufficient for a spread scan.')
+                allocation, score_due = allocate_scans(client.clock(), events, latest, score_due,
+                                                       min(room,remaining),daily_credit_limit(),caps['dailyReservedCredits'])
+                if not score_due and all(p['skip'] for p in allocation.values()) and (
+                        room < 2 or any(p.get('reason') == 'budget_deferred' for p in allocation.values())):
+                    raise CycleBudgetExceeded('Odds budget reserved for upcoming pregame windows.')
+                prepared = {name:(events[name], allocation[name]) for name in allocation}
+            else:
+                budget=odds_credit_cost('all')*len(LEAGUES)+2*len(score_due)
+                if remaining < budget:
+                    raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
+                if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
+                    before+budget>monthly_credit_limit()):
+                    raise CycleBudgetExceeded('Juju budget cannot accommodate this daily cycle.')
             def pull(league):
                 older=db.recent('odds',f'{league}:spreads',1)
                 current=older[0] if older else None
                 try:
-                    return league, _refresh_league_odds(client, league, current, checks), None
+                    return league, _refresh_league_odds(client, league, current, checks, prepared.get(league)), None
                 except ProviderError as exc:
                     return league, None, exc
             # Shared quota reconciliation serializes paid provider traffic.
-            for league in LEAGUES:
+            for league in (prepared or LEAGUES):
                 league, snap, error = pull(league)
                 prefetched[league]=(snap, error)
         for league in LEAGUES:

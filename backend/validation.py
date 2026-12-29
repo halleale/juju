@@ -58,7 +58,29 @@ def register_due(db, now):
                         view = {**row, 'offers': offers, 'savedAt': snapshot['ingestedAt']}
                         record['snapshotId'] = snapshot['snapshotId']
                         record['offers'] = offers
-                        result = _nfl(db, view, now) if league == 'nfl' else _basketball(db, view, now, history_cache=history_cache)
+                        if league == 'nfl':
+                            result = _nfl(db, view, now)
+                        else:
+                            from .schedule_feed import court
+                            site = court(db, row, captured)
+                            research = dict(row.get('basketballResearch') or {})
+                            prior = research.get('neutralSite') or {}
+                            if site and prior.get('status') == 'verified' and prior.get('site') != site['site']:
+                                research['neutralSite'] = {'status':'conflict'}
+                            elif site:
+                                research['neutralSite'] = site
+                            view['basketballResearch'] = research
+                            record['neutralSite'] = research.get('neutralSite')
+                            # Select the first complete, current pair in fixed book
+                            # order. Never choose a book based on the forecast.
+                            from .pregame_features import BOOK_ORDER, _pairs
+                            pairs = _pairs(offers, view, now)
+                            book = next((b for b in BOOK_ORDER if b in pairs), None)
+                            if book:
+                                view['offers'] = list(pairs[book][:2])
+                                result = _basketball(db, view, now, history_cache=history_cache)
+                            else:
+                                result = {'status':'not_evaluated', 'reason':'no_current_spread_pair'}
                         record.update(result)
                 try:
                     record['pregameFeatures'] = feature_reader.freeze(
