@@ -117,6 +117,10 @@ def collection_summary(db, now):
         if 'windowDays' in result:
             parts.append(f"{league.upper()} history: {result['successfulDates']} dates checked, "
                          f"{result['pendingRetry']} to retry, {result['unseenDates']} remaining")
+        until = timestamp(result.get('backfillHeldUntil'))
+        if until and until > now:
+            parts.append(f"{league.upper()} history paused until {until.astimezone(ET):%I:%M %p} ET "
+                         f"({result.get('holdReason', 'source unavailable')})")
     return ' · '.join(parts)
 
 

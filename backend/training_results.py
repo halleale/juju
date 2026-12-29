@@ -34,9 +34,22 @@ def collect(client, league, *, limit=2):
     provider = 'training-finals-' + league
     unseen, retry, attempted, successful = _dates(client.store, league, now)
     limit = min(4, max(1, limit))
-    # Reserve at most one retry slot while new dates remain.
-    queue = retry[:1] + unseen + retry[1:]
+    # Freshly completed dates take precedence over retries of older archives.
+    newest = (now.astimezone(ET).date() - timedelta(days=1)).isoformat()
+    fresh = [newest] if newest in unseen else []
+    queue = fresh + retry[:1] + [day for day in unseen if day != newest] + retry[1:]
     summary = {'dates': 0, 'games': 0, 'failed': 0, 'windowDays': CONFIG[league][0]}
+    denied = {'http_401','http_403','http_429'}
+    for item in client.store.recent(provider, limit=32):
+        at = timestamp(item['ingestedAt'])
+        if at and now - at >= timedelta(hours=6):
+            break
+        if at and item['data'].get('reason') in denied:
+            summary['backfillHeldUntil'] = (at + timedelta(hours=6)).isoformat()
+            summary['holdReason'] = item['data']['reason']
+            queue = []
+            break
+    newly_attempted = 0
     for day in queue[:limit]:
         url = source_url(league, day)
         try:
@@ -49,13 +62,19 @@ def collect(client, league, *, limit=2):
             reason = failure_reason(exc)
             summary.setdefault('failures', {})[day] = reason
             data = dict(day=day, sourceUrl=url, games=[], ok=False, reason=reason)
-        client.store.save(provider, day, data, client.clock())
+        stored = client.clock()
+        client.store.save(provider, day, data, stored)
         summary['dates'] += 1
         if day in unseen:
             attempted += 1
+            newly_attempted += 1
+        if data.get('reason') in denied:
+            summary['backfillHeldUntil'] = (stored + timedelta(hours=6)).isoformat()
+            summary['holdReason'] = data['reason']
+            break
     summary['successfulDates'] = successful + summary['dates'] - summary['failed']
     summary['pendingRetry'] = attempted - summary['successfulDates']
-    summary['unseenDates'] = len(unseen) - sum(d in unseen for d in queue[:limit])
+    summary['unseenDates'] = len(unseen) - newly_attempted
     return summary
 
 

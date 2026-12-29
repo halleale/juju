@@ -60,6 +60,23 @@ class TrainingCoverageTests(TestCase):
         self.assertNotIn(calls[-1], calls[:4])
         self.assertNotIn(calls[-2], calls[-1:])
 
+    def test_access_denial_stops_batch_and_new_day_precedes_archive_retry(self):
+        calls = []
+        def denied(url):
+            calls.append(url)
+            raise ProviderError('Provider returned HTTP 403')
+        client = Providers(self.db, denied, lambda:NOW)
+        result = collect(client,'ncaab',limit=4)
+        self.assertEqual(result['dates'],1)
+        self.assertEqual(result['holdReason'],'http_403')
+        self.assertEqual(result['unseenDates'],119)
+        client.clock = lambda:NOW+timedelta(hours=5)
+        self.assertEqual(collect(client,'ncaab')['dates'],0)
+        client.clock = lambda:NOW+timedelta(days=1)
+        self.assertEqual(collect(client,'ncaab')['dates'],1)
+        self.assertEqual(len(calls),2)
+        self.assertIn('dates=20261226',calls[-1])
+
     def test_full_model_lookback_and_bounded_retry(self):
         from backend.training_results import _dates
         for league, window in [('nba',90),('ncaab',120)]:
