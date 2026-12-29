@@ -237,3 +237,36 @@ class BudgetTests(TestCase):
         self.assertEqual(_linked_report(payload)['state'],'unavailable')
         note['start_index'] = len(text)+1
         self.assertEqual(_linked_report(payload)['state'],'unavailable')
+
+    def test_trial_total_preserves_prior_usage_deadline_and_approval(self):
+        with patch.dict(os.environ, self.trial()):
+            self.run_fake('first')
+            before = self.claims()
+            for bad in ('', '0', '6000001', '3250000', '1e6'):
+                with patch.dict(os.environ, {'JUJU_AI_TRIAL_CAP_MICROS': bad}), self.assertRaises(ResearchHeld):
+                    self.run_fake('new')
+            with patch.dict(os.environ, {'JUJU_AI_TRIAL_CAP_MICROS':'6000000'}):
+                with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                    self.run_fake('first')
+                with self.db.connect() as db:
+                    self.assertEqual(db.execute('SELECT cap_micros FROM ai_budget_control').fetchone()[0],3250000)
+                self.run_fake('next')
+                self.run_fake('another')
+                self.assertTrue(all(row in self.claims() for row in before))
+                with self.db.connect() as db:
+                    cap, expiry = db.execute('SELECT cap_micros,expires_at FROM ai_budget_control').fetchone()
+                self.assertEqual((cap,expiry),(6000000,(NOW+timedelta(days=1)).isoformat()))
+                with patch.dict(os.environ, {'JUJU_AI_AUTHORIZED_UNTIL':(NOW+timedelta(hours=23)).isoformat()}), self.assertRaises(ResearchHeld):
+                    self.run_fake('changed')
+            with self.assertRaisesRegex(ResearchHeld,'approval_changed'):
+                self.run_fake('removed')
+
+    def test_expanded_queue_balances_leagues_urgency_and_duplicate_games(self):
+        from backend.web_research import refresh_slate_research
+        games = [game(str(i)) for i in range(8)]
+        games += [dict(game('urgent'),kickoff=(NOW+timedelta(minutes=20)).isoformat())]*2
+        games.append(dict(game('other'),league='nfl'))
+        with patch.dict(os.environ,{'JUJU_STAGING_RESEARCH_PILOT':'1','JUJU_AI_TRIAL_CAP_MICROS':'6000000'}), \
+             patch('backend.web_research.research_game',side_effect=lambda db,g,now: dict(g,state='live')):
+            results = refresh_slate_research(self.db,games,NOW)
+        self.assertEqual([r['eventId'] for r in results],['urgent','other','0','1','2','3'])

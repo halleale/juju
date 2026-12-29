@@ -318,16 +318,27 @@ def refresh_slate_research(db, games, now, transport=None):
         # The lifetime ledger retains global pending-claim and duplicate protection.
         if os.getenv('JUJU_STAGING_RESEARCH_PILOT') != '1':
             return [research_game(db, game, now) for game in selected]
-        # Try at most one new game per league. Stop on the first failed
+        # Give each represented league a first turn. Stop on the first failed
         # response so a formatting problem cannot consume a full slate.
         with db.connect() as conn:
             attempted = {row[0] for row in conn.execute('SELECT event_key FROM ai_research_claims').fetchall()}
-        results, seen = [], set()
+        expanded = os.getenv('JUJU_AI_TRIAL_CAP_MICROS') is not None
+        if expanded:
+            # Prioritize games with no later half-hour opportunity.
+            ranked.sort(key=lambda g: timestamp(g['kickoff']) - now >= timedelta(minutes=40))
+        queue, counts = [], {}
         for game in ranked:
             league = game.get('league')
-            if league in seen or f"{league}:{game.get('eventId')}" in attempted:
+            key = f"{league}:{game.get('eventId')}"
+            if key in attempted:
                 continue
-            seen.add(league)
+            attempted.add(key)
+            turn = counts.get(league, 0)
+            if turn == 0 or expanded:
+                queue.append((turn, game))
+            counts[league] = turn + 1
+        results = []
+        for _, game in sorted(queue, key=lambda pair: pair[0])[:MAX_GAMES]:
             result = research_game(db, game, now)
             results.append(result)
             if result.get('state') != 'live' or len(results) >= MAX_GAMES:
