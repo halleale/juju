@@ -134,6 +134,12 @@ def cadence_replay(db, now):
                            'creditsPerSpreadPull': odds_credit_cost('spreads'), 'scenarios': scenarios}}
 
 
+def _latest_dispatch(last):
+    """Most recent staging :25 or :55 slot, including day rollover."""
+    shifted = last - 25 * MINUTE
+    return shifted.replace(minute=shifted.minute // 30 * 30, second=0, microsecond=0) + 25 * MINUTE
+
+
 def next_windows(db, now):
     """Preview the next 24 hours of fresh provider listings. No jobs are queued."""
     from .fixture_coverage import conflicting, schedule_status
@@ -164,8 +170,8 @@ def next_windows(db, now):
             start, end = tip - WINDOW[1], tip - WINDOW[0]
             target = tip - 70 * MINUTE
             last = end - delay
-            slot = last.replace(minute=last.minute // 30 * 30, second=0, microsecond=0)
-            reachable = slot >= now and slot + delay >= start
+            slot = _latest_dispatch(last)
+            reachable = slot >= max(now, start)
             windows.append({'kickoff': tip.isoformat(), 'games': len(events),
                             'opensAt': start.isoformat(), 'closesAt': end.isoformat(),
                             'target70At': target.isoformat() if target >= now else None,
@@ -177,4 +183,4 @@ def next_windows(db, now):
                                              if not w['halfHourSlot'] and not w['windowClosed']),
                           'target70SpreadCredits': odds_credit_cost('spreads') *
                                                    sum(bool(w['target70At']) for w in windows)}
-    return {'assumedDelayMinutes': delay // MINUTE, 'leagues': result}
+    return {'dispatchMinutesUtc': [25, 55], 'assumedDelayMinutes': delay // MINUTE, 'leagues': result}

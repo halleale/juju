@@ -325,3 +325,63 @@ class BudgetTests(TestCase):
                                  + [('provider_complete',0,0)]*15)
             with self.assertRaisesRegex(ResearchHeld, 'provider_history'):
                 self.run_fake('f')
+
+    def test_external_after_local_expiration_preserves_stop_and_history(self):
+        from backend.operational_status import budget_health
+        self.provision(checked=NOW-timedelta(days=3))
+        with self.assertRaisesRegex(ResearchHeld, 'expired'):
+            self.run_fake()
+        env={'JUJU_STAGING_RESEARCH_PILOT':'1', 'JUJU_AI_SPEND_CONTROL':'openai'}
+        with patch.dict(os.environ, env, clear=True):
+            self.run_fake()
+            self.assertEqual(self.claims()[0][1:4], ('provider_complete',0,0))
+            self.assertEqual(budget_health(self.db,NOW)['ai']['ledgerState'],'provider_managed')
+            with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                self.run_fake()
+            with self.db.connect() as db:
+                db.execute("UPDATE ai_budget_control SET state='held'")
+            with self.assertRaisesRegex(ResearchHeld,'provider_control_held'):
+                self.run_fake('b')
+        self.assertEqual(len(self.calls),1)
+
+    def test_provider_queue_handles_peak_skips_missing_evidence_and_stops_on_outage(self):
+        from backend.web_research import refresh_slate_research
+        games = [dict(game(str(i)),league='ncaab') for i in range(20)]
+        games += [game('pro'),dict(game('next'),league='nfl'),
+                  dict(game('urgent'),kickoff=(NOW+timedelta(minutes=20)).isoformat())]
+        env={'JUJU_STAGING_RESEARCH_PILOT':'1','JUJU_AI_SPEND_CONTROL':'openai'}
+        with patch.dict(os.environ, env, clear=True), patch('backend.web_research.research_game') as run:
+            run.side_effect=lambda db,g,now: dict(g,state='unavailable',reason='research_missing_native_citations')
+            rows=refresh_slate_research(self.db,games+games,NOW)
+            self.assertEqual(len(rows),18)
+            self.assertEqual(len({row['eventId'] for row in rows}),18)
+            self.assertEqual(rows[0]['eventId'],'urgent')
+            self.assertEqual({row['league'] for row in rows[:4]},{'ncaab','nfl','nba'})
+            run.side_effect=[dict(state='unavailable',reason='research_http_429')]
+            self.assertEqual(len(refresh_slate_research(self.db,games,NOW)),1)
+            run.side_effect=None
+            run.return_value=dict(state='live')
+            with patch('backend.web_research.monotonic',side_effect=[10,11,490]):
+                self.assertEqual(len(refresh_slate_research(self.db,games,NOW)),1)
+
+    def test_rejected_evidence_is_removed_on_write_and_read(self):
+        from backend.web_research import _linked_report, cached_research
+        facts=['The hosts lead the series 51-27.', 'The team lists no players on its injury report.',
+               'The game tips at 1:00 PM.', 'The visitors played twice this week.']
+        parts=[]
+        for i, fact in enumerate(facts):
+            line='Matchup: '+fact+' [source]'
+            note=dict(type='url_citation',url='https://example.org/'+str(i),
+                      start_index=line.index('['),end_index=len(line))
+            parts.append(dict(text=line,annotations=[note]))
+        report=_linked_report(dict(output=[dict(type='message',content=parts)]))
+        self.assertEqual(report['summary'],facts[-1])
+        old_url='https://example.org/opponent-history/team'
+        report['summary']=' '.join(facts)
+        report['sources'].append(old_url)
+        report['matchup'].append(dict(detail=facts[0],sourceUrl=old_url))
+        self.db.save('web-research','nba:a',report,NOW)
+        filtered=cached_research(self.db,'nba','a')
+        self.assertEqual(filtered['summary'],facts[-1])
+        self.assertEqual(filtered['sources'],['https://example.org/3'])
+        self.assertIn(old_url,self.db.latest('web-research','nba:a')['data']['sources'])

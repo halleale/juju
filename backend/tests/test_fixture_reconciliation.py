@@ -92,7 +92,7 @@ class ReconciliationTests(TestCase):
         from backend.cadence_replay import next_windows
         games = [dict(self.row,eventId=str(i),home=f'Team {i}',
                       kickoff=(self.now+timedelta(minutes=m)).isoformat())
-                 for i,m in enumerate([90,90,100,59,110,1441])]
+                 for i,m in enumerate([80,80,100,59,110,1441])]
         self.db.save('provider-events','nba',dict(events=games,source='The Odds API events',
                      providerCoverageOnly=True),self.now)
         self.db.save('agent-validation-nba','4',games[4],self.now)
@@ -105,5 +105,12 @@ class ReconciliationTests(TestCase):
         past, risk, on_time = nba['windows']
         self.assertTrue(past['windowClosed'])
         self.assertIsNone(risk['halfHourSlot'])
-        self.assertEqual(on_time['halfHourSlot'],(self.now+timedelta(minutes=30)).isoformat())
+        self.assertEqual(on_time['halfHourSlot'],(self.now+timedelta(minutes=25)).isoformat())
         self.assertEqual(next_windows(self.db,self.now+timedelta(hours=13))['leagues']['nba']['windows'],[])
+
+    def test_staging_dispatch_boundaries(self):
+        from backend.cadence_replay import _latest_dispatch
+        midnight = self.now.replace(hour=0,minute=0,second=0,microsecond=0)
+        for minute, expected in [(24,-5),(25,25),(54,25),(55,55)]:
+            self.assertEqual(_latest_dispatch(midnight+timedelta(minutes=minute,seconds=59)),
+                             midnight+timedelta(minutes=expected))

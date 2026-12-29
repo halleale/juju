@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -14,6 +16,9 @@ CACHE_TTL = timedelta(hours=3)
 LINE_MOVE = 0.5
 WINDOW = timedelta(hours=36)
 MAX_GAMES = 6
+# Sequential calls share the worker lock. Leave time for grading and alerts.
+PROVIDER_BATCH = 18
+RESEARCH_SECONDS = 8 * 60
 
 
 def research_model():
@@ -103,11 +108,28 @@ def _evidence_prompt(game):
         'Give up to three short, factual lines, one fact per line. Start each line with '
         'Injury: or Schedule: or Matchup: and name the relevant team. End each line with '
         'its native inline web citation. No headings, raw URLs, JSON, picks or odds. '
-        'Only include current, sourced lineup news, rest or matchup facts for this game. '
+        'Prefer official team or league reports for this date and opponent. '
+        'Prioritize named player availability, recent rest, travel or current-season matchup statistics. '
+        'No historical series, past meetings, blanket health assurances or inferred injuries. '
+        'Do not repeat the tip time or venue. Never infer stats from score tables. '
         'Omit uncertain claims. If nothing matches return NONE.\n'
         f"League: {game.get('league')}\nAway: {game.get('away')}\nHome: {game.get('home')}\n"
         f"Start (UTC): {game.get('kickoff')}\n"
     )
+
+
+# A valid link establishes provenance, not the interpretation of a box score.
+# The app already displays the canonical start time from the fixture.
+_EXCLUDED = re.compile(
+    r"\b(?:all[- ]time|series|head[- ]to[- ]head|last (?:meeting|matchup)|previous meeting|"
+    r"first meeting|opponent history|fully healthy|clean bill of health|no (?:known |reported |listed )?"
+    r"(?:injuries|absences|injury|players|one listed)|injury[- ]free|no one on the injury report)\b"
+    r"|\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b", re.I)
+
+
+def _allowed_fact(detail, url):
+    return (isinstance(detail, str) and isinstance(url, str)
+            and not _EXCLUDED.search(detail) and '/opponent-history/' not in url.lower())
 
 
 def _linked_report(payload):
@@ -125,7 +147,7 @@ def _linked_report(payload):
         label, _, detail = line.partition(':')
         kind = categories.get(label.strip(' *').lower())
         detail = detail.strip(' *([\t')
-        if (not kind or not 8 <= len(detail) <= 400 or detail in facts
+        if (not kind or not _allowed_fact(detail, url) or not 8 <= len(detail) <= 400 or detail in facts
                 or '://' in detail or '' in detail):
             continue
         facts.append(detail)
@@ -225,7 +247,20 @@ def _post(body, key):
 
 def cached_research(db, league, event_id):
     latest = db.latest(RESEARCH_PROVIDER, f'{league}:{event_id}')
-    return latest['data'] if latest else None
+    report = latest['data'] if latest else None
+    if not report or report.get('researchConfidence') != 'source_linked_ai_report_not_model_forecast':
+        return report
+    # Apply the same evidence rules to legacy reports without mutating history.
+    groups = {}
+    for kind in ('injuries', 'situational', 'matchup'):
+        groups[kind] = [item for item in report.get(kind, []) if isinstance(item, dict)
+                        and _allowed_fact(item.get('detail'), item.get('sourceUrl'))
+                        and item['sourceUrl'] in report.get('sources', [])]
+    facts = [item for group in groups.values() for item in group]
+    if not facts:
+        return {**report, **unavailable('research_no_usable_evidence')}
+    return {**report, **groups, 'summary': ' '.join(item['detail'] for item in facts),
+            'sources': list(dict.fromkeys(item['sourceUrl'] for item in facts))}
 
 
 def matches_game(saved, game):
@@ -321,7 +356,9 @@ def refresh_slate_research(db, games, now, transport=None):
         # Skip known unusable searches. Other failures stop the current batch.
         with db.connect() as conn:
             attempted = {row[0] for row in conn.execute('SELECT event_key FROM ai_research_claims').fetchall()}
-        expanded = os.getenv('JUJU_AI_TRIAL_CAP_MICROS') is not None
+        from .ai_budget import provider_managed
+        external = provider_managed()
+        expanded = external or os.getenv('JUJU_AI_TRIAL_CAP_MICROS') is not None
         if expanded:
             # Prioritize games with no later half-hour opportunity.
             ranked.sort(key=lambda g: timestamp(g['kickoff']) - now >= timedelta(minutes=40))
@@ -337,11 +374,34 @@ def refresh_slate_research(db, games, now, transport=None):
                 queue.append((turn, game))
             counts[league] = turn + 1
         results = []
-        for _, game in sorted(queue, key=lambda pair: pair[0])[:MAX_GAMES]:
-            result = research_game(db, game, now)
-            results.append(result)
-            if result.get('state') != 'live' and result.get('reason') != 'research_unverified_search':
+        limit = PROVIDER_BATCH if external else MAX_GAMES
+        started = monotonic()
+        def priority(pair):
+            turn, game = pair
+            if not external:
+                return (turn,)
+            tip = timestamp(game['kickoff'])
+            return (tip - now >= timedelta(minutes=40), turn, tip)
+
+        for _, game in sorted(queue, key=priority):
+            if len(results) >= limit:
                 break
+            elapsed = monotonic() - started
+            if external and elapsed >= RESEARCH_SECONDS:
+                break
+            current = now + timedelta(seconds=elapsed) if external else now
+            if timestamp(game['kickoff']) - current < timedelta(minutes=10):
+                continue
+            result = research_game(db, game, current)
+            results.append(result)
+            if result.get('state') == 'live' or result.get('reason') == 'research_unverified_search':
+                continue
+            # Missing evidence for one fixture is not a provider outage.
+            if external and result.get('reason') in {'research_missing_native_citations',
+                    'research_terminal_truncated', 'research_outside_pregame_window',
+                    'research_game_already_attempted'}:
+                continue
+            break
         return results
     from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []

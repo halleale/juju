@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import time
 
+from .ai_budget import provider_managed
 from .agent_cycle import CycleBudgetExceeded, run
 from .learning import ensure_lifecycle, evaluate_slate
 from .lessons import record_lessons
@@ -117,7 +118,7 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         if (research and collect and isinstance(exc, CycleBudgetExceeded)
                 and not receipt.get('oddsQuotaDiagnostic')
                 and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1'
-                and os.getenv('JUJU_AI_TRIAL_CAP_MICROS')):
+                and (provider_managed() or os.getenv('JUJU_AI_TRIAL_CAP_MICROS'))):
             _research(client, receipt, client.clock())
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
@@ -204,6 +205,7 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
 def _research(client, receipt, now, upcoming=None):
     try:
         from .ai_budget import reconcile_search_receipts
+        receipt['researchSpendControl'] = 'openai' if provider_managed() else 'local'
         receipt['reconciledSearches'] = reconcile_search_receipts(client.store)
         if upcoming is None:
             # Without a new market scan require a fresh, exact provider listing.
