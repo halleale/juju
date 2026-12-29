@@ -488,7 +488,7 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
       <span className="thesis-line">{highlight.detail}</span>
       <small>{highlight.kind==='web'?'AI summary':'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
     </div> : <PickPanel game={game} enabled={enabled} compact/>}
-    <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
+    <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
     <span className="card-cta">{game.scheduleOnly?'View matchup':'View research'} <span>→</span></span>
   </Link></article>;
@@ -586,6 +586,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div><WatchButton league={game.league} eventId={game.eventId}/>
       <PickPanel game={game}/>
+      {game.scheduleChanged && <p role="status">The matchup listing changed. Earlier prices and research are hidden until the new listing is verified.</p>}
       <p>{game.scheduleSource ? `Fixture listed by ${game.scheduleSource}.` : 'Schedule verified.'} No verified matchup briefing or current quote is shown yet.</p>
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}

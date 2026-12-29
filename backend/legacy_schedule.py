@@ -122,7 +122,7 @@ def schedule_game(db, league, event_id, now):
                  if row['eventId']==event_id),None)
 
 
-def provider_schedule(db, league, now, native_rows=()):
+def provider_schedule(db, league, now, native_rows=(), *, include_started=False):
     """Read actual worker-captured event metadata, not guaranteed official slate coverage."""
     if league not in LEAGUES:
         return []
@@ -142,7 +142,7 @@ def provider_schedule(db, league, now, native_rows=()):
                 or event['home'] == event['away']):
             continue
         tip=timestamp(event['kickoff'])
-        if not tip or tip <= now or tip.astimezone(ET).date() > end:
+        if not tip or (not include_started and tip <= now) or tip.astimezone(ET).date() > end:
             continue
         if any(row.get('eventId') == event['eventId'] and row.get('league') == league and
                row.get('home') == event['home'] and row.get('away') == event['away'] and

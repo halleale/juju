@@ -105,6 +105,7 @@ export type Game = {
   away: string;
   kickoff: string;
   scheduleOnly?: boolean;
+  scheduleChanged?: boolean;
   scheduleSource?: string;
   savedAt: string;
   sourceUrl?: string;

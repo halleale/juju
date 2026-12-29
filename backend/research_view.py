@@ -25,7 +25,7 @@ from .web_research import RESEARCH_PROVIDER, cached_research, research_configure
 from .sample_data import ensure_sample_data, live_snapshot_present, sample_data_enabled
 from .store import utcnow
 from .legacy_schedule import upcoming_schedule, schedule_game, provider_schedule
-from .fixture_coverage import schedule_status
+from .fixture_coverage import identity, schedule_status
 from .schedule_feed import observed as public_schedule
 
 ET = ZoneInfo('America/New_York')
@@ -121,7 +121,7 @@ def compose_decision(db, row, now, slate_rows=None):
 def _slate_card(row):
     """Project saved research without recomputing market, model, or learning traces."""
     fields = ('decisionKey', 'eventId', 'league', 'home', 'away', 'kickoff',
-              'savedAt', 'sample', 'scheduleOnly', 'scheduleSource', 'sourceUrl')
+              'savedAt', 'sample', 'scheduleOnly', 'scheduleChanged', 'scheduleSource', 'sourceUrl')
     card = {key: row[key] for key in fields if key in row}
     offers = row.get('offers') or []
     featured = _featured_offer(offers, row['home'])
@@ -133,16 +133,46 @@ def _slate_card(row):
     return card
 
 
-def _odds_schedule_rows(snap, league, now, known=()):
+def _odds_schedule_rows(snap, league, now, known=(), excluded=()):
     """Fallback: a saved market observation proves a listed event, not a current quote."""
     if not snap or (snap.get('data') or {}).get('sample'):
         return []
-    known_ids = {row['eventId'] for row in known}
+    known_ids = {row['eventId'] for row in known}.union(excluded)
     return [{**row, 'league': league, 'decisionKey': 'odds-schedule:' + row['eventId'],
              'scheduleOnly': True, 'scheduleSource': 'Saved market listing',
              'researchStatus': 'not_evaluated', 'verdictLabel': 'Not evaluated',
              'offers': [], 'featuredOffer': None, 'recommendationsEnabled': False, 'publishPicks': False}
             for row in upcoming(snap, now) if row['eventId'] not in known_ids]
+
+
+def _reader_rows(db, league, now):
+    """Prefer a newer conflicting listing over a brief for an obsolete start.
+
+    The fixture ledger still sees both observations. No quote, research or
+    settlement is transferred to the replacement time or opponent.
+    """
+    saved = saved_upcoming(db, league, now)
+    listings = provider_schedule(db, league, now, include_started=True)
+    excluded = set()
+    original = {row['eventId']: row for row in saved}
+    visible = dict(original)
+    schedule = []
+    for listing in listings:
+        event = listing['eventId']
+        prior = original.get(event)
+        if prior:
+            if identity(prior) == identity(listing):
+                continue
+            if timestamp(listing['scheduleObservedAt']) < timestamp(prior['savedAt']):
+                continue
+            visible.pop(event, None)
+            listing = {**listing, 'scheduleChanged': True}
+        if timestamp(listing['kickoff']) <= now:
+            if prior:
+                excluded.add(event)
+            continue
+        schedule.append(listing)
+    return list(visible.values()), schedule, excluded
 
 
 def slate_summary(db, league=None, now=None):
@@ -154,13 +184,13 @@ def slate_summary(db, league=None, now=None):
     groups = {}
     for name in ([league] if league in LEAGUES else LEAGUES):
         snap = db.latest('odds', f'{name}:spreads')
-        raw = [r for r in saved_upcoming(db, name, now) if not (hide_sample and r.get('sample'))]
+        raw, provider, excluded = _reader_rows(db, name, now)
+        raw = [r for r in raw if not (hide_sample and r.get('sample'))]
         if name == 'ncaab':
             updates = context_updates(db, now)
             raw = [apply_college_context(row, updates.get(row['decisionKey'])) for row in raw]
-        provider = provider_schedule(db, name, now, native_rows=raw)
         schedule = upcoming_schedule(db, name, now, native_rows=raw + provider)
-        fallback = _odds_schedule_rows(snap, name, now, raw + provider + schedule)
+        fallback = _odds_schedule_rows(snap, name, now, raw + provider + schedule, excluded)
         public_rows, public_coverage = public_schedule(db, name, now, raw + provider + schedule + fallback)
         db.prefetch_latest(RESEARCH_PROVIDER, (f"{name}:{row['eventId']}" for row in raw))
         index = spread_index(snap, now)
@@ -198,7 +228,8 @@ def slate(db, league=None, now=None):
     leagues = [league] if league in LEAGUES else list(LEAGUES)
     # The global research-status summary also examines all three leagues.
     # Share those saved rows and prefetch the per-event research in one batch.
-    saved = {name: saved_upcoming(db, name, now) for name in LEAGUES}
+    reconciled = {name: _reader_rows(db, name, now) for name in LEAGUES}
+    saved = {name: rows for name, (rows, _, _) in reconciled.items()}
     db.prefetch_latest(RESEARCH_PROVIDER, (
         f"{name}:{row['eventId']}" for name, rows in saved.items() for row in rows
         if row.get('eventId')))
@@ -211,9 +242,9 @@ def slate(db, league=None, now=None):
             raw = [row for row in raw if not row.get('sample')]
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
-        provider_rows = provider_schedule(db, name, now, native_rows=visible)
+        provider_rows = reconciled[name][1]
         schedule_rows = upcoming_schedule(db, name, now, native_rows=visible + provider_rows)
-        fallback = _odds_schedule_rows(snap, name, now, visible + provider_rows + schedule_rows)
+        fallback = _odds_schedule_rows(snap, name, now, visible + provider_rows + schedule_rows, reconciled[name][2])
         public_rows, public_coverage = public_schedule(db, name, now, visible + provider_rows + schedule_rows + fallback)
         all_games = sorted(visible + provider_rows + schedule_rows + fallback + public_rows, key=lambda row: (row['kickoff'], row['eventId']))
         groups[name] = {
@@ -248,7 +279,7 @@ def _web_research_status(db, now, saved=None):
     current = stale = 0
     latest_failure = None
     for league in LEAGUES:
-        for row in (saved[league] if saved is not None else saved_upcoming(db, league, now)):
+        for row in (saved[league] if saved is not None else _reader_rows(db, league, now)[0]):
             if row.get('sample'):
                 continue
             research = cached_research(db, league, row.get('eventId'))
@@ -301,7 +332,7 @@ def _odds_quota(db, now):
 def saved_upcoming_all(db, now):
     rows = []
     for league in LEAGUES:
-        rows.extend(saved_upcoming(db, league, now))
+        rows.extend(_reader_rows(db, league, now)[0])
     return rows
 
 
@@ -312,17 +343,22 @@ def game(db, league, event_id, now=None):
     if sample_data_enabled():
         ensure_sample_data(db, now)
     hide_sample = live_snapshot_present(db)
-    raw = [row for row in saved_upcoming(db, league, now) if not (hide_sample and row.get('sample'))]
+    raw, listings, excluded = _reader_rows(db, league, now)
+    if event_id in excluded:
+        return None
+    raw = [row for row in raw if not (hide_sample and row.get('sample'))]
     match = next((row for row in raw if row['eventId'] == event_id), None)
     if match:
         return compose_decision(db, match, now, slate_rows=raw)
+    listing = next((row for row in listings if row['eventId'] == event_id), None)
+    if listing:
+        return listing
     for item in db.recent('agent-decision', league, 1024):
         if item['data'].get('eventId') == event_id:
             if live_snapshot_present(db) and item['data'].get('sample'):
                 continue
             return compose_decision(db, item['data'], now)
-    return (next((row for row in provider_schedule(db, league, now) if row['eventId'] == event_id), None)
-            or schedule_game(db, league, event_id, now)
+    return (schedule_game(db, league, event_id, now)
             or next((row for row in _odds_schedule_rows(db.latest('odds', f'{league}:spreads'), league, now)
                      if row['eventId'] == event_id), None)
             or next((row for row in public_schedule(db, league, now)[0] if row['eventId'] == event_id), None))
