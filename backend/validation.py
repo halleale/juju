@@ -13,7 +13,7 @@ EVALUATED = {'test_lean', 'test_pass'}
 OFFER_KEYS = ('selection', 'line', 'odds', 'bookKey', 'capturedAt')
 
 
-def register_due(db, now):
+def register_due(db, now, *, existing_briefs_for=None):
     """Register the first worker visit in the 75–60m window; never backfill.
 
     Earlier game briefings remain immutable. The validation record captures a
@@ -25,17 +25,23 @@ def register_due(db, now):
     from .pregame_features import Reader
     created = []
     for league in ('nfl', 'nba', 'ncaab'):
+        if existing_briefs_for is not None and league not in existing_briefs_for:
+            continue
         provider = f'agent-validation-{league}'
         snapshot = db.latest('odds', f'{league}:spreads')
         captured = timestamp((snapshot or {}).get('ingestedAt'))
         history_cache = {}
         feature_reader = Reader(db,league)
         rows = known_rows(db, league, now)
-        observe(db, rows, now)
+        if existing_briefs_for is None:
+            observe(db, rows, now)
         ambiguous = conflicting(rows)
         for row in rows:
             tip = timestamp(row.get('researchCutoff') or row.get('kickoff'))
             if identity(row) in ambiguous or not tip or not timedelta(0) < tip - now <= WINDOW[1]:
+                continue
+            # First pass after scans must never preempt a newly created brief.
+            if existing_briefs_for is not None and (row.get('scheduleOnly') or tip - now < WINDOW[0]):
                 continue
             event = row['eventId']
             if db.latest(provider, event):

@@ -50,6 +50,20 @@ class ProspectiveTests(TestCase):
             self.db.save('odds-finals','ncaab',{'results':finals},
                          self.now+timedelta(minutes=1) if future_history else self.now-timedelta(hours=1))
 
+    def test_first_pass_preserves_early_offer_without_preempting_new_briefs(self):
+        self.setup_game()
+        extra = dict(self.row, eventId='second',home='Other')
+        self.db.save('provider-events','ncaab',dict(source='The Odds API events',
+                     providerCoverageOnly=True,events=[extra]),self.now)
+        self.assertEqual(register_due(self.db,self.now,existing_briefs_for=('nba',)),[])
+        early = register_due(self.db,self.now,existing_briefs_for=('ncaab',))
+        self.assertEqual([r['eventId'] for r in early],['game'])
+        self.assertIn(early[0]['status'],('test_pass','test_lean'))
+        self.assertIsNone(self.db.latest('agent-validation-ncaab','second'))
+        later = self.now+timedelta(minutes=12)
+        self.assertEqual([r['eventId'] for r in register_due(self.db,later)],['second'])
+        self.assertEqual(self.db.latest('agent-validation-ncaab','game')['data']['registeredAt'],self.now.isoformat())
+
     def test_cutoff_registers_one_separate_actual_forecast_and_grades_exact_offer(self):
         self.setup_game()
         registered = register_due(self.db, self.now)

@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import timedelta
 
 from .providers import ProviderError, timestamp
-from .schedule_feed import ET, normalize, parse, source_url
+from .schedule_feed import ET, failure_reason, normalize, parse, source_url
 
 
 def collect(client, league):
@@ -26,9 +26,11 @@ def collect(client, league):
             rows = parse(body, league, day, finals=True)
             data = dict(day=day, sourceUrl=url, games=rows, ok=True)
             summary['games'] += len(rows)
-        except (ProviderError, ValueError, OSError):
+        except (ProviderError, ValueError, OSError) as exc:
             summary['failed'] += 1
-            data = dict(day=day, sourceUrl=url, games=[], ok=False)
+            reason = failure_reason(exc)
+            summary.setdefault('failures', {})[day] = reason
+            data = dict(day=day, sourceUrl=url, games=[], ok=False, reason=reason)
         client.store.save(provider, day, data, client.clock())
         summary['dates'] += 1
         if summary['dates'] == 2:
