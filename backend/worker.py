@@ -164,15 +164,19 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     if research:
         try:
             from .web_research import refresh_slate_research
+            from .card_brief import spread_index, research_line
+            indices = {name: spread_index(client.store.latest('odds', f'{name}:spreads'), now)
+                       for name in LEAGUES}
             research_rows = []
             for row in upcoming:
                 if row.get('sample'):
                     continue
-                offer = next((item for item in row.get('offers') or [] if item.get('selection') == row.get('home')), None)
+                index = indices[row['league']]
+                line = research_line(row, index)
                 research_rows.append({
                     'league': row.get('league'), 'eventId': row.get('eventId'),
                     'home': row.get('home'), 'away': row.get('away'), 'kickoff': row.get('kickoff'),
-                    'line': None if not offer else offer.get('line'),
+                    'line': line, 'marketObservedAt': index[0].isoformat() if line is not None else None,
                     'materialMove': bool(row.get('moves')),
                     'edge': 0,
                 })

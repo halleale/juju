@@ -132,5 +132,19 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.store.latest('odds', 'nfl')['data']['quotes'], ['revised'])
 
 
+class IngestionClockTests(unittest.TestCase):
+    @patch.dict(os.environ, {'ODDS_API_KEY':'fixture-only'}, clear=True)
+    def test_quote_and_snapshot_share_one_clock_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(Path(root)/'clock.sqlite')
+            times = iter(NOW+timedelta(milliseconds=i) for i in range(100))
+            client = Providers(store, lambda _: (json.dumps([EVENT]).encode(),{}), lambda: next(times))
+            snap = client.odds('nfl')
+            spreads = store.latest('odds','nfl:spreads')
+            self.assertEqual(snap['ingestedAt'],spreads['ingestedAt'])
+            self.assertEqual({q['ingestedAt'] for q in spreads['data']['quotes']},{snap['ingestedAt']})
+            self.assertEqual(spreads['data']['quotes'][0]['providerUpdatedAt'],AT)
+
+
 if __name__ == '__main__':
     unittest.main()
