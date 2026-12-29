@@ -453,3 +453,16 @@ Compare the remaining authorization and the per-request reservation in
 millionths of a dollar. A positive balance can still be too small for one
 request. This diagnostic never authorizes a call, changes a cap or fails
 the odds check when the separate research budget runs out.
+
+The cadence report's `nextDay` section previews fresh provider listings over
+the next 24 hours. It groups starts by league and UTC instant. A missing
+half-hour slot means no remaining scheduled dispatch fits with a five-minute
+delay. Closed windows, registered IDs and conflicting listings are separate.
+The 70-minute estimate covers only future first requests for spreads.
+A stale or unavailable listing cannot establish that there are no games.
+
+Fixture reports count one public scoreboard ID and one market ID together
+only for identical league, ordered teams and UTC start. Reused IDs at other
+times remain ambiguous. This reporting rule never assigns a price or result
+to a different ID. When a newer provider listing changes a frozen matchup,
+the reader hides earlier offers and the worker omits it from paid research.

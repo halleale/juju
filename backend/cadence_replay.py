@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from .fixture_coverage import LEAGUES, LIMIT, conflicting, identity
+from .fixture_coverage import LEAGUES, LIMIT, fixture_history, identity
 from .odds_config import odds_credit_cost
 from .pregame_features import _pairs
 from .providers import quote_status, timestamp
@@ -19,33 +19,26 @@ RETRY = 3 * MINUTE
 def _history(db, league, now):
     observations = db.recent(f'agent-fixture-{league}', limit=LIMIT)
     records = db.recent(f'agent-validation-{league}', limit=LIMIT)
-    first, known, rows = None, {}, []
-    for item in observations:
-        row = item['data']
-        at, key = timestamp(item['ingestedAt']), identity(row)
-        event = row.get('eventId')
-        if (not key or row.get('league') != league or row.get('sample')
-                or not isinstance(event, str) or not event or not at or at > now
-                or timestamp(row.get('observedAt')) != at or at >= timestamp(row['kickoff'])):
-            continue
-        first = min(first or at, at)
-        rows.append(row)
-        known[key] = min(known.get(key, at), at)
-    # Also check other known starts outside the study period for reschedules.
-    conflicts = conflicting(rows)
-    games = {k: at for k, at in known.items() if now - HORIZON < timestamp(k[-1]) <= now}
-    eligible = {identity(r): r for r in rows if identity(r) in games and identity(r) not in conflicts}
+    history, conflicts, aliases, first = fixture_history(observations, league, now)
+    games = {k: events for k, events in history.items() if now - HORIZON < timestamp(k[-1]) <= now}
+    eligible = {k: events for k, events in games.items() if k not in conflicts}
     frozen = defaultdict(list)
     for item in records:
         row = item['data']
         key, at = identity(row), timestamp(item['ingestedAt'])
-        if (key in eligible and row.get('eventId') == eligible[key]['eventId']
+        if (key in eligible and row.get('eventId') in eligible[key]
                 and at and at <= now and row.get('protocol') == PROTOCOL):
             frozen[key].append(item)
     outcomes, ages, sample = Counter(), [], []
-    for key, row in eligible.items():
-        tip, seen = timestamp(row['kickoff']), games[key]
+    for key, events in eligible.items():
+        tip = timestamp(key[-1])
+        seen = min(timestamp(row['observedAt']) for row in events.values())
         sample.append((league, tip, seen))
+        # A public listing can establish the timing opportunity but cannot
+        # backdate when the registered provider ID was actually known.
+        if frozen[key]:
+            event = frozen[key][0]['data']['eventId']
+            seen = timestamp(events[event]['observedAt'])
         status, age = _audit(frozen[key], seen, tip)
         outcomes[status] += 1
         if age is not None:
@@ -54,6 +47,7 @@ def _history(db, league, now):
         'earliestObservation': first.isoformat() if first else None,
         'historySpansWeek': bool(first and first <= now - HORIZON),
         'historyLimitReached': LIMIT in (len(observations), len(records)),
+        'crossSourceMatches': len(aliases.intersection(games)),
         'ambiguousMatchupsExcluded': len(games) - len(sample),
         'games': len(sample), 'lateDiscovery': sum(at > tip - WINDOW[0] for _, tip, at in sample),
         'registeredEvidence': dict(outcomes),
@@ -135,6 +129,52 @@ def cadence_replay(db, now):
                  for delay in DELAYS]
     return {'fromExclusive': (now - HORIZON).isoformat(), 'through': now.isoformat(),
             'basis': 'observed_starts_only', 'officialComplete': False,
-            'games': len(games), 'leagues': leagues,
+            'games': len(games), 'leagues': leagues, 'nextDay': next_windows(db, now),
             'simulation': {'windowOnly': True, 'retryAfterMinutes': RETRY // MINUTE,
                            'creditsPerSpreadPull': odds_credit_cost('spreads'), 'scenarios': scenarios}}
+
+
+def next_windows(db, now):
+    """Preview the next 24 hours of fresh provider listings. No jobs are queued."""
+    from .fixture_coverage import conflicting, schedule_status
+    from .legacy_schedule import provider_schedule
+    delay = 5 * MINUTE
+    result = {}
+    for league in LEAGUES:
+        status = schedule_status(db, league, now)
+        rows = provider_schedule(db, league, now)
+        conflicts = conflicting(rows)
+        registered = {item['data'].get('eventId') for item in
+                      db.recent(f'agent-validation-{league}', limit=LIMIT)
+                      if (at := timestamp(item['ingestedAt'])) and at <= now}
+        groups = defaultdict(list)
+        excluded = recorded = 0
+        for row in rows:
+            tip = timestamp(row['kickoff'])
+            if tip > now + DAY:
+                continue
+            if identity(row) in conflicts:
+                excluded += 1
+            elif row['eventId'] in registered:
+                recorded += 1
+            else:
+                groups[tip].append(row['eventId'])
+        windows = []
+        for tip, events in sorted(groups.items()):
+            start, end = tip - WINDOW[1], tip - WINDOW[0]
+            target = tip - 70 * MINUTE
+            last = end - delay
+            slot = last.replace(minute=last.minute // 30 * 30, second=0, microsecond=0)
+            reachable = slot >= now and slot + delay >= start
+            windows.append({'kickoff': tip.isoformat(), 'games': len(events),
+                            'opensAt': start.isoformat(), 'closesAt': end.isoformat(),
+                            'target70At': target.isoformat() if target >= now else None,
+                            'halfHourSlot': slot.isoformat() if reachable else None,
+                            'windowClosed': now > end})
+        result[league] = {'listing': status['state'], 'alreadyRegistered': recorded,
+                          'conflictingRows': excluded, 'windows': windows,
+                          'atRiskGames': sum(w['games'] for w in windows
+                                             if not w['halfHourSlot'] and not w['windowClosed']),
+                          'target70SpreadCredits': odds_credit_cost('spreads') *
+                                                   sum(bool(w['target70At']) for w in windows)}
+    return {'assumedDelayMinutes': delay // MINUTE, 'leagues': result}
