@@ -9,6 +9,28 @@ from backend.worker import main
 
 
 class WorkerCadenceTests(TestCase):
+    def test_staging_cron_delay_is_bounded_and_does_not_roll_late_runs(self):
+        from datetime import datetime, timezone
+        from backend.worker import dispatch_delay
+        for minute, expected in ((19,0),(20,300),(23,120),(25,0),(28,0),(50,300),(55,0),(59,0)):
+            self.assertEqual(dispatch_delay(datetime(2026,12,29,23,minute,tzinfo=timezone.utc)), expected)
+
+    def test_prestart_waits_before_opening_store_and_runs_once(self):
+        from datetime import datetime, timezone
+        env = dict(JUJU_RUNTIME_ROLE='worker',JUJU_WORKER_EXECUTION='cron',
+                   JUJU_WORKER_INTERVAL='1800',JUJU_STAGING_ODDS_PILOT='1')
+        started = datetime(2026,12,29,23,51,20,tzinfo=timezone.utc)
+        with (patch.dict(os.environ,env,clear=True), patch('backend.runtime_preflight.validate_environment'),
+              patch('backend.worker.utcnow',return_value=started),
+              patch('backend.worker.open_store') as factory,
+              patch('backend.worker.time.sleep',side_effect=lambda _:factory.assert_not_called()) as sleep,
+              patch('backend.worker.cycle',return_value={'status':'ok','validationStatus':'ok'}) as cycle,
+              redirect_stdout(StringIO())):
+            main(['--once','--collect'])
+            sleep.assert_called_once_with(220)
+            cycle.assert_called_once()
+            self.assertEqual(cycle.call_args.args[0].launch_time,started)
+
     def test_standalone_rejects_single_run_or_invalid_interval_before_database(self):
         for args in (['--once'], ['--interval','0'], ['--interval','29'], ['--interval','3601']):
             with self.subTest(args=args), patch.dict(os.environ, {'JUJU_RUNTIME_ROLE':'worker'}, clear=True), \

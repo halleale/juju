@@ -87,6 +87,9 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
         'reevaluations': [], 'recommendationsEnabled': False,
     }
+    if getattr(client, 'launch_time', None):
+        receipt['launchedAt'] = client.launch_time.isoformat()
+        receipt['dispatchWaitSeconds'] = client.dispatch_wait
     # Public schedule discovery is independent of paid odds quota. Run only
     # inside the live worker lock; a failed source must not stop odds research.
     from .providers import request
@@ -231,7 +234,7 @@ def _training(client, receipt, live):
     receipt['trainingResults'] = {}
     for league in ('nba','ncaab'):
         try:
-            receipt['trainingResults'][league] = collect(client, league)
+            receipt['trainingResults'][league] = collect(client, league, limit=4)
         except Exception:
             receipt['trainingResults'][league] = {'status':'unavailable'}
 
@@ -310,6 +313,14 @@ def _alert(db, receipt, now):
         receipt.setdefault('alerts', []).append({'kind': 'alert_hook_failed', 'detail': 'Alert webhook could not be reached.'})
 
 
+def dispatch_delay(now):
+    """A prestarted half-hour cron waits outside the DB and provider locks."""
+    minute = now.minute % 30
+    if 20 <= minute < 25:
+        return (25 - minute) * 60 - now.second - now.microsecond / 1_000_000
+    return 0
+
+
 def main(argv=None):
     role = os.getenv('JUJU_RUNTIME_ROLE')
     parser = argparse.ArgumentParser(description=__doc__)
@@ -339,8 +350,19 @@ def main(argv=None):
         except ValueError:
             parser.error('Standalone worker configuration is invalid.')
     os.umask(0o077)
+    launched = None
+    if (role == 'worker' and execution == 'cron' and cadence == 1800
+            and args.collect and os.getenv('JUJU_STAGING_ODDS_PILOT') == '1'):
+        launched = utcnow()
+        delay = dispatch_delay(launched)
+        print(json.dumps({'launchedAt':launched.isoformat(), 'dispatchWaitSeconds':delay}), flush=True)
+        if delay:
+            time.sleep(delay)
     store = open_store(args.db)
     client = Providers(store)
+    if launched:
+        client.launch_time = launched
+        client.dispatch_wait = delay
     while True:
         try:
             receipt = cycle(client, collect=args.collect, college_official_notes=args.college_official_notes,
