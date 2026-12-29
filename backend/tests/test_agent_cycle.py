@@ -219,7 +219,12 @@ class AgentCycleTests(unittest.TestCase):
         from backend.agent_cycle import CycleBudgetExceeded
         with patch.dict(os.environ,{'JUJU_STAGING_ODDS_PILOT':'1','ODDS_DAILY_CREDIT_LIMIT':'240'}), \
                 patch('backend.agent_cycle.available_credits',return_value=15000):
-            report=run(self.client,collect=True,include_context=False)
+            frozen = []
+            def after_scans(leagues):
+                frozen.append((leagues, bool(self.store.latest('odds','nba:spreads')),
+                               bool(self.store.latest('agent-decision','nba'))))
+            report=run(self.client,collect=True,include_context=False,after_scans=after_scans)
+            self.assertEqual(frozen,[(('nba',),True,False)])
             self.assertEqual(calls,[('nba','spreads',dict(ttl=0,closing=False))])
             self.assertEqual(report['oddsCreditsReserved'],2)
             self.assertEqual(len(report['leagues']['nba']['decisions']),1)

@@ -104,8 +104,19 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                 receipt['basketballSites'][league] = collect_sites(client, league)
             except (ProviderError, ValueError, OSError) as exc:
                 receipt['basketballSites'][league] = failure_reason(exc)
+    def register_after_scans(leagues):
+        # Freeze existing briefs before other leagues' context and future
+        # game analysis consume the remaining time in the validation window.
+        from .validation import register_due
+        try:
+            early = register_due(client.store, client.clock(), existing_briefs_for=leagues)
+            receipt['earlyRegistrations'] = len(early)
+        except Exception:
+            receipt['alerts'].append({'kind':'validation_retry', 'detail':'Retrying in normal validation pass.'})
+
     try:
-        report = run(client, collect=collect, college_official_notes=college_official_notes, include_context=include_context, locked=True)
+        report = run(client, collect=collect, college_official_notes=college_official_notes,
+                     include_context=include_context, locked=True, after_scans=register_after_scans)
     except BudgetExceeded as exc:
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
         if collect and client.transport is request:
@@ -269,7 +280,7 @@ def _record_validation(client, receipt):
     from .validation import register_due, grade_due
     try:
         at = client.clock()
-        receipt['validationRegistrations'] = len(register_due(client.store, at))
+        receipt['validationRegistrations'] = receipt.get('earlyRegistrations', 0) + len(register_due(client.store, at))
         grade_due(client.store, client.clock())
         receipt['validationStatus'] = 'ok'
     except Exception:

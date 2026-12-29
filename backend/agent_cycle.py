@@ -390,7 +390,7 @@ class CycleBudgetExceeded(BudgetExceeded):
     """Local odds limits cannot cover the next cycle before any paid call."""
 
 
-def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False):
+def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False, after_scans=None):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
             'recommendationsEnabled':False,'leagues':{}}
@@ -447,6 +447,12 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             for league in (prepared or LEAGUES):
                 league, snap, error = pull(league)
                 prefetched[league]=(snap, error)
+            if after_scans and prepared:
+                due = tuple(name for name, (_, plan) in prepared.items()
+                            if name in ('nba','ncaab') and plan['kind'] == 'validation'
+                            and prefetched[name][1] is None and prefetched[name][0])
+                if due:
+                    after_scans(due)
         for league in LEAGUES:
             warnings=[]
             odds_refresh_failed=False
