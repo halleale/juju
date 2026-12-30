@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
+  it('shows team form as historical context without suggesting a pick', () => {
+    const through='2026-12-19T18:00:00Z';
+    const g={...base,archiveForm:{away:{wins:3,through},home:{wins:0,through}}};
+    expect(formRecord(g,'away')).toBe('3–2');
+    expect(formRecord(g,'home')).toBe('0–5');
+    expect(hasResearch(g)).toBe(true);
+    expect(gameSignal(g).label).toBe('Team results');
+    expect(pickSummary(g).status).toBe('unpublished');
+    expect(formRecord({...g,scheduleOnly:true},'away')).toBeNull();
+    expect(formRecord({...g,kickoff:through},'away')).toBeNull();
+  });
   it('shows worker-reported timing only for eligible upcoming games missing research', () => {
     const game = {...base, researchWindowMinutes:165};
     const tip = Date.parse(game.kickoff);

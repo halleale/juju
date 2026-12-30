@@ -28,8 +28,15 @@ export function relativeAge(timestamp?: string | null, now = Date.now()): string
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
   return `${Math.floor(minutes / 1440)}d ago`;
 }
+export function formRecord(game:Game, side:'home'|'away') {
+  const row = game.archiveForm?.[side];
+  if (game.sample || game.scheduleOnly || game.scheduleChanged || !row || !Number.isInteger(row.wins) ||
+      row.wins<0 || row.wins>5 || !(Date.parse(row.through)<Date.parse(game.kickoff))) return null;
+  return row.wins+'–'+(5-row.wins);
+}
+
 export function hasResearch(game: Game): boolean {
-  return !game.scheduleOnly && (!!game.brief?.web || !!game.brief?.move ||
+  return !game.scheduleOnly && (!!game.archiveForm || !!game.brief?.web || !!game.brief?.move ||
     game.researchStatus === 'sourced' || game.researchStatus === 'partial');
 }
 
@@ -42,6 +49,7 @@ export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   if (market?.state === 'observed' && Math.abs(market.consensus?.lineMove ?? 0) > 0) return { label: 'Saved line movement', tone: 'info', priority: 2 };
+  if (game.archiveForm) return {label:'Team results',tone:'neutral',priority:0};
   return { label: game.researchStatus === 'sourced' ? 'Research available' : game.researchStatus === 'partial' ? 'Partial research' : 'Market data only', tone: 'neutral', priority: 0 };
 }
 export function relevantGames(games: Game[], now: string): Game[] {
@@ -88,7 +96,7 @@ export function discoverResearch(games: Game[], watched: string[], now: number, 
   if (!Number.isFinite(now)) return [];
   const date = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
   const dayAt = (at:number) => {const p=date.formatToParts(at);return ['year','month','day'].map(k=>p.find(part=>part.type===k)?.value).join('-');};
-  const score = (g: Game) => g.brief?.move && g.brief.web ? 5 : g.brief?.move ? 4 : g.brief?.web ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' ? 1 : 0;
+  const score = (g: Game) => g.brief?.move && g.brief.web ? 5 : g.brief?.move ? 4 : g.brief?.web ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' || g.archiveForm ? 1 : 0;
   const unique = new Map<string,Game>();
   for (const g of games) {
     const start = Date.parse(g.kickoff);

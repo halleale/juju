@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { bookLabel, formRecord, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -200,12 +200,13 @@ function LoginBox() {
   );
 }
 
-function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly' | 'brief'>) {
+function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly' | 'brief' | 'archiveForm'>) {
   if (game.sample) return 'Sample';
   if (game.scheduleOnly) return 'Scheduled';
   if (game.brief?.web) return 'AI research';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
+  if (game.archiveForm) return 'Team results';
   return 'Market only';
 }
 
@@ -378,7 +379,7 @@ function DiscoverPage() {
       <MarketNotice status={data.marketUpdates}/>
       {(!data.marketUpdates||data.marketUpdates==='scheduled')&&groups.some(g=>g.marketSnapshotStatus==='stale'||g.coverage.marketSnapshotStatus==='stale')&&<p className="notice warn">Some saved market data is stale.</p>}
       <div className="page-heading discover-heading"><h3>Matchups to explore</h3><span className="meta">{research.length} shown</span></div>
-      {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result">{!game.brief&&<p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p>}<GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
+      {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result">{!game.brief&&!game.archiveForm&&<p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p>}<GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
       <section className="panel discover-more"><h3>More research</h3><p>Explore upcoming games, followed matchups and saved updates.</p><div className="discover-links"><Link className="chip" to={league==='all'?'/?when=upcoming':`/?when=upcoming&league=${league}`}>Upcoming games</Link><Link className="chip" to="/watchlist">Watchlist</Link><Link className="chip" to="/feed">Research updates</Link></div></section>
     </>}
   </section>;
@@ -409,7 +410,9 @@ function MatchupComparison({game}: {game:Game}) {
 
 function TeamHistoryPanel({game}: {game:Game}) {
   const [period,setPeriod]=useState<'5'|'10'|'season'>('5');
-  const history=game.teamHistory;
+  const [latest,setLatest]=useState(false);
+  const both=game.archiveHistory && game.teamHistory?.state==='available';
+  const history=latest && both ? game.teamHistory : game.archiveHistory || game.teamHistory;
   if(game.sample)return null;
   const groups=history?.teams;
   const getRows=(side:'away'|'home')=>(groups?.[side]?.games || []).filter(r=>Number.isFinite(r.points)&&Number.isFinite(r.allowed)&&r.points>=0&&r.allowed>=0);
@@ -421,16 +424,22 @@ function TeamHistoryPanel({game}: {game:Game}) {
     const known=counts.reduce((sum,n)=>sum+n,0);
     return known?counts.join('–')+' ('+known+'/'+rows.length+')':'—';
   };
+  const wins=(rows:typeof away)=>rows.length?rows.filter(r=>r.points>r.allowed).length+'–'+rows.filter(r=>r.points<r.allowed).length:'—';
   const hasSpread=[...away,...home].some(r=>r.ats);
   const hasTotal=[...away,...home].some(r=>r.totalResult);
   const formatAverage=(rows:typeof away,key:'points'|'allowed')=>rows.length?(rows.reduce((total,r)=>total+r[key],0)/rows.length).toFixed(1):'—';
   return <section className="panel history-panel" aria-label="Recent team results">
     <h3>Recent team results</h3>
+    {both&&<div className="history-period" aria-label="Results source">
+      <button type="button" className={'chip '+(!latest?'active':'')} aria-pressed={!latest} onClick={()=>setLatest(false)}>Season archive</button>
+      <button type="button" className={'chip '+(latest?'active':'')} aria-pressed={latest} onClick={()=>setLatest(true)}>Other saved finals</button>
+    </div>}
     {history?.state!=='available'||!groups?<p className="empty">No verified saved results are available for these teams. Historical coverage is still being built.</p>:<>
       <p className="meta">{game.league==='nfl'?history.season:`${history.season}–${(history.season||0)+1}`} season · {history.source} · {history.observedAt?relativeAge(history.observedAt):'Observation time unavailable'}. Saved results only; schedule completeness is unconfirmed.</p>
       <div className="history-period" aria-label="History timeframe">{(['5','10','season'] as const).map(p=><button key={p} type="button" className={'chip '+(p===period?'active':'')} aria-pressed={period===p} onClick={()=>setPeriod(p)}>{p==='season'?'Season saved':'Last '+p+' saved'}</button>)}</div>
       <div className="comparison-table history-summary" role="table" aria-label="Saved scoring averages">
         <div className="comparison-row comparison-head" role="row"><span role="columnheader">{game.away}</span><span role="columnheader">Metric</span><span role="columnheader">{game.home}</span></div>
+        {game.league!=='nfl'&&<div className="comparison-row" role="row"><strong role="cell">{wins(away)}</strong><span role="cell">Wins–losses</span><strong role="cell">{wins(home)}</strong></div>}
         <div className="comparison-row" role="row"><strong role="cell">{away.length}</strong><span role="cell">Games shown</span><strong role="cell">{home.length}</strong></div>
         <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'points')}</strong><span role="cell">Points scored / game</span><strong role="cell">{formatAverage(home,'points')}</strong></div>
         <div className="comparison-row" role="row"><strong role="cell">{formatAverage(away,'allowed')}</strong><span role="cell">Points allowed / game</span><strong role="cell">{formatAverage(home,'allowed')}</strong></div>
@@ -474,6 +483,8 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
   },[returnTo,path,id]);
   const timing = researchTiming(game);
   const highlight = game.brief?.web || game.brief?.move;
+  const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
+  const showForm = !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
   const book = game.featuredOffer?.bookKey;
   const offers = (game.offers || []).filter(o => o.bookKey === book);
   
@@ -484,11 +495,12 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
         returnTo.remember({path, id, scroll:window.scrollY});
     }} to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>
     <p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p>
-    {[game.away, game.home].map(team => { const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{!game.scheduleOnly&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
+    {showForm && <small className="form-label">Last 5 archived games · W–L through date shown</small>}
+    {([ 'away', 'home' ] as const).map(side => { const team=game[side]; const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{showForm&&<span className="form-record">{formRecord(game,side)}<small>{game.archiveForm&&resultDate.format(new Date(game.archiveForm[side].through))}</small></span>}{!game.scheduleOnly&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
     {highlight && !game.publishPicks ? <div className="card-highlight">
       <span className="thesis-line">{highlight.detail}</span>
       <small>{highlight.kind==='web'?'AI summary':'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
-    </div> : <PickPanel game={game} enabled={enabled} compact/>}
+    </div> : showForm ? <small className="meta">hoopR · No published pick</small> : <PickPanel game={game} enabled={enabled} compact/>}
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
     {timing && !highlight && <p className="meta">{timing}</p>}
@@ -641,12 +653,13 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
     </div>
     <div role="tabpanel" id="panel-overview" hidden={tab!=='overview'} tabIndex={0} aria-labelledby="tab-overview">
       {tab === 'overview' && <div className="stack">
+        {game.archiveHistory&&<TeamHistoryPanel game={game}/>}
         <MatchupComparison game={game}/>
         <section className="panel"><h3>What we know</h3><p>{game.reasoning?.thesis || game.thesis?.bull || 'No sourced briefing is stored yet.'}</p><Sources urls={game.reasoning?.citations.map(c => c.sourceUrl) || []}/></section>
         <section className="panel"><h3>What could change</h3><p>{game.reasoning?.countercase || game.thesis?.bear || 'No verified countercase is stored yet.'}</p><p className="muted">{game.nextCheck?.detail || 'No further check is stored.'}</p>{game.latestReeval?.trigger && <p className="meta">Rechecked: {game.latestReeval.trigger.replaceAll('_', ' ')}{game.latestReeval.at ? ` · ${formatKickoff(game.latestReeval.at)}` : ''}</p>}</section>
         <section className="panel"><h3>Research activity</h3><ol className="activity-list"><li><strong>Brief saved</strong><small>{formatKickoff(game.savedAt)} · {coverageLabel(game)}</small></li>{game.latestReeval?.at && <li><strong>Research rechecked</strong><small>{formatKickoff(game.latestReeval.at)} · {game.latestReeval.trigger?.replaceAll('_',' ') || 'Saved recheck'}</small></li>}{game.nextCheck?.detail && <li><strong>{game.nextCheck.status === 'resolved' ? 'Follow-up resolved' : 'Research follow-up'}</strong><small>{game.nextCheck.detail}</small></li>}</ol></section>
         <section className="panel"><h3>Player availability</h3>{availability.length ? <ul className="evidence-list">{availability.map((item,i) => <li key={i}>{String(item.detail || item.kind)}<Sources urls={typeof item.sourceUrl === 'string' ? [item.sourceUrl] : []}/></li>)}</ul> : <p className="empty">No verified player availability in the saved briefing. Missing reports do not mean healthy.</p>}{!!game.latestReeval?.availability?.length && <><h4>At last recheck</h4><p className="meta">Saved update, not a current status guarantee.</p><ul className="evidence-list">{game.latestReeval.availability.map((item,i) => <li key={i}>{item.detail}<Sources urls={item.sourceUrl ? [item.sourceUrl] : []}/></li>)}</ul></>}</section>
-        <TeamHistoryPanel game={game}/>
+        {!game.archiveHistory&&<TeamHistoryPanel game={game}/>}
         <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : timing || 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{timing ? 'Only findings with supporting sources appear here.' : research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
       </div>}
     </div>

@@ -565,6 +565,37 @@ def discovery_and_comparison(browser):
 
 
 
+def archived_team_form(browser):
+    ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
+    try:
+        row=f.data["leagues"]["ncaab"]["games"][0]
+        row['researchStatus']='market_only'
+        row['archiveForm']={side:dict(wins=wins,through=AT) for side,wins in [('away',5),('home',0)]}
+        teams={side:dict(name=row[side],totalSaved=6,games=[
+            dict(eventId=str(i),kickoff=(NOW-timedelta(days=i)).isoformat(),opponent='Opponent',
+                 points=80 if side=='away' else 70,allowed=70 if side=='away' else 80) for i in range(6)])
+            for side in ('home','away')}
+        row['archiveHistory']=dict(state='available',season=2026,source='Archive fixture',
+                                   observedAt=AT,coverageComplete=False,teams=teams)
+        row['teamHistory']=dict(row['archiveHistory'],source='Separate fixture')
+        page.goto(ORIGIN+'/discover')
+        card=page.locator('.game-card').filter(has_text='Last 5 archived games')
+        expect(card.locator('.form-record')).to_have_count(2)
+        expect(card).to_contain_text('No published pick')
+        no_overflow(page)
+        card.locator('.game-card-link').click()
+        panel=page.get_by_role('region',name='Recent team results')
+        expect(panel.get_by_role('cell',name='5–0',exact=True)).to_be_visible()
+        expect(panel.get_by_role('cell',name='0–5',exact=True)).to_be_visible()
+        expect(panel).to_contain_text('Archive fixture')
+        panel.get_by_role('button',name='Other saved finals').click()
+        expect(panel).to_contain_text('Separate fixture')
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def history_charts(browser):
     ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
     try:
@@ -670,6 +701,7 @@ def main():
                 discovery_and_comparison(browser)
                 research_cards(browser)
                 history_charts(browser)
+                archived_team_form(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)
             finally:
