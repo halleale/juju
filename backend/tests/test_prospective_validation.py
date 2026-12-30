@@ -64,6 +64,34 @@ class ProspectiveTests(TestCase):
         self.assertEqual([r['eventId'] for r in register_due(self.db,later)],['second'])
         self.assertEqual(self.db.latest('agent-validation-ncaab','game')['data']['registeredAt'],self.now.isoformat())
 
+    def test_forecast_status_is_private_and_matches_the_frozen_fixture(self):
+        from backend.forecast_status import describe
+        from backend.api import _research_reader_view
+        from types import SimpleNamespace
+        self.setup_game()
+        before = describe(self.db,self.row,self.now)
+        self.assertEqual(before['opensAt'],(self.tip-timedelta(minutes=75)).isoformat())
+        register_due(self.db,self.now)
+        saved = describe(self.db,self.row,self.now)
+        self.assertEqual(saved,dict(state='recorded',recordedAt=self.now.isoformat()))
+        for change in [dict(home='Other'),dict(decisionKey='changed'),dict(sample=True),
+                       dict(kickoff=(self.tip+timedelta(minutes=1)).isoformat())]:
+            self.assertIsNone(describe(self.db,dict(self.row,**change),self.now))
+        reader = SimpleNamespace(state=SimpleNamespace(auth={'mode':'user','subject':'unrelated-reader'}))
+        self.assertEqual(_research_reader_view(reader,{'forecastStatus':saved}),{})
+        self.assertIsNone(describe(self.db,self.row,self.tip))
+
+    def test_forecast_review_counts_skips_and_rejects_duplicate_records(self):
+        from backend.forecast_status import describe
+        from backend.coverage_board import recent_forecasts
+        self.setup_game(history=False)
+        row = register_due(self.db,self.now)[0]
+        self.assertEqual(describe(self.db,self.row,self.now)['state'],'skipped')
+        self.assertIn('1 skipped',recent_forecasts(self.db,self.tip))
+        self.db.save('agent-validation-ncaab','game',row,self.now)
+        self.assertIsNone(describe(self.db,self.row,self.now))
+        self.assertIn('ambiguous registrations',recent_forecasts(self.db,self.tip))
+
     def test_archive_forecast_requires_separate_matching_postgame_grade(self):
         from backend.season_archive import FILES, SOURCE, url
         from backend.schedule_feed import ET

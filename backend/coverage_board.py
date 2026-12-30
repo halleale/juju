@@ -134,7 +134,9 @@ def collection_summary(db, now):
     return ' · '.join(parts)
 
 
-def render(db, now):
+def render(db, now, *, history=False):
+    review = (recent_forecasts(db, now) if history else
+              '<a href="/api/ops/coverage?history=true">Review forecasts and grades from the last 24 hours</a>')
     games, totals = coverage(db, now)
     stats = [(len(games),'Listed'), (sum(g['pair'] for g in games),'Fresh spreads'),
              (sum(g['research']=='Current' for g in games),'Current reports'),
@@ -163,10 +165,38 @@ small{{display:block;margin-bottom:4px}}article{{grid-template-columns:2.6fr 1fr
 @media(max-width:860px){{header,article{{grid-template-columns:1fr 1fr}}article div,article span:last-child{{grid-column:1/-1}}}}
 </style><main><small>JUJU / OPERATOR</small><h1>Game coverage</h1>
 <p>Next 24 hours · {now.astimezone(ET):%b %d, %I:%M %p} ET · <a href="/api/ops/coverage">Refresh</a></p>
-<p>{escape(collection_summary(db, now))}</p><header>{cards}</header><p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
+<p>{escape(collection_summary(db, now))}</p><header>{cards}</header>{review}<p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
 Saved data only. A fresh spread requires both sides at one book.
 Research opens {_window(db)} minutes before tip. Validation runs 75–60 minutes before tip.
 An evaluation can result in a pass. Picks remain private.</p>
 <p>Training finals · NBA {totals['nba']} · NCAAB {totals['ncaab']}. Minimum 20 per league and 3 per team.
 Team counts appear away / home. Venue shows the latest scoreboard observation.</p>
 {''.join(body) or '<p>No upcoming fixtures observed.</p>'}</main></html>"""
+
+
+def recent_forecasts(db, now):
+    """Use the audited result join. A graded market observation is not a forecast."""
+    from .validation import report
+    from .forecast_status import REASONS
+    sections = []
+    for league in ('nba','ncaab','nfl'):
+        result = report(db, league, now, days=1)
+        waiting = result['pendingGrades']
+        total = result['forecastedGames']
+        missing = result['fixtureCoverage']['missingRegistration']
+        fixtures = result['fixtureCoverage']
+        if not (result['registeredGames'] or fixtures['observedGames'] or result['ambiguousRegistrations']):
+            continue
+        reasons = ' '.join(f'{n} × {escape(REASONS.get(reason, reason.replace("_"," ")))}'
+                           for reason,n in Counter(result['abstentionReasons']).most_common())
+        issues = [(missing,'missing registrations'), (fixtures['lateDiscovery'],'late discoveries'),
+                  (fixtures['ambiguousIdentity'],'ambiguous fixtures'),(result['ambiguousRegistrations'],'ambiguous registrations'),
+                  (result['invalidGrades'],'invalid grades'),(result['duplicateGrades'],'duplicate grades')]
+        warnings = [f'{n} {label}' for n,label in issues if n]
+        if result['validationHistoryLimited'] or fixtures['historyLimitReached']:
+            warnings.append('History limit reached')
+        sections.append(f'<p><strong>{league.upper()}</strong> · {total} forecasts · {total-waiting} graded'
+                        f' · {waiting} pending · {result["abstainedGames"]} skipped'
+                        f'<small>{reasons}</small><small class="gaps">{" · ".join(warnings)}</small></p>')
+    return ('<details open><summary>Forecasts for games started in the last 24 hours</summary>'
+            + (''.join(sections) or '<p>No registrations or missed checks found.</p>') + '</details>')
