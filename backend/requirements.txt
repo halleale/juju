@@ -18,3 +18,4 @@ tzdata==2025.3
 uvicorn==0.54.0
 
 pywebpush==2.5.0
+pyarrow==23.0.1

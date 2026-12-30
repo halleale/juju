@@ -231,8 +231,14 @@ def _training(client, receipt, live):
     if (not live or client.transport is not request or os.getenv('JUJU_PUBLIC_SCHEDULE','1') != '1'
             or os.getenv('JUJU_STAGING_ODDS_PILOT') != '1'):
         return
+    from .season_archive import collect as archive
+    receipt['seasonArchive'] = {}
     receipt['trainingResults'] = {}
     for league in ('nba','ncaab'):
+        try:
+            receipt['seasonArchive'][league] = archive(client, league)
+        except Exception:
+            receipt['seasonArchive'][league] = {'status':'unavailable'}
         try:
             receipt['trainingResults'][league] = collect(client, league, limit=4)
         except Exception:
