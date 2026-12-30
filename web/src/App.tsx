@@ -317,7 +317,7 @@ function SlatePage({watched=false}: {watched?:boolean}) {
       {!data.demoFixtures&&<MarketNotice status={data.marketUpdates}/>}
       {data.demoFixtures&&<div className="notice warn">Sample data — not real games or offers.</div>}
       <section className="slate-overview" aria-label="Research overview"><div><strong>{games.length}</strong><span>Games</span></div><div><strong>{researched}</strong><span>With context</span></div><div><strong>{marketOnly}</strong><span>Market only</span></div><div><strong>{games.length-researched-marketOnly}</strong><span>Schedule only</span></div></section>
-      <div className="slate-caption"><span>{data.recommendationsEnabled?'Saved research':'No picks published'} · Loaded {relativeAge(data.generatedAt)}</span><Link to="/picks">Picks →</Link><Link to="/feed">Updates →</Link></div>
+      <div className="slate-caption"><span><Link to="/picks">{data.recommendationsEnabled?'View picks →':'No validated picks published'}</Link> · Loaded {relativeAge(data.generatedAt)}</span><Link to="/feed">Updates →</Link></div>
       {watchOnly&&!games.length&&<p className="empty">No followed games match these filters. <Link to="/">Browse games</Link></p>}
       {groups.filter(group=>!watchOnly||group.games.length).map(group=><section className="league-block" key={group.league}>
         <div className="league-head"><h2>{group.title} <span className="count-label">{group.games.length}</span></h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p></div>
