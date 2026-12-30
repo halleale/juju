@@ -137,6 +137,8 @@ def collect_one(client, league):
         else:
             body, _ = client.transport(url)
             games = parse(body,league,day)
+            if league == 'ncaab':
+                _save_finals(client, league, day, body)
         client.store.save(PROVIDER,key,{'source':source,'league':league,'day':day,'sourceUrl':url,'games':games},client.clock())
         return {'day':day,'status':'observed','scheduled':len(games)}
     return {'status':'cached_or_retry_delayed'}
@@ -247,6 +249,25 @@ def observed(db, league, now, native_rows=()):
                   'matchedExisting':matched,'unmatchedScheduleOnly':len(rows),'completeCoverageVerified':False}
 
 
+def _save_finals(client, league, day, body):
+    """Reuse the existing response without marking an unfinished day as complete."""
+    now = client.clock()
+    if day != now.astimezone(ET).date().isoformat():
+        return
+    try:
+        games = parse(body, league, day, finals=True)
+    except ScheduleFeedError:
+        return  # Bad final data must not suppress a valid pregame schedule.
+    games = [g for g in games if timestamp(g['kickoff']) < now]
+    if not games:
+        return
+    provider = 'intraday-finals-' + league
+    data = dict(ok=True, day=day, sourceUrl=source_url(league, day), games=games)
+    previous = client.store.latest(provider, day)
+    if not previous or previous['data'] != data:
+        client.store.save(provider, day, data, now)
+
+
 def collect_sites(client, league):
     """Read today's explicit court designations without changing NBA schedule authority."""
     now = client.clock()
@@ -259,6 +280,7 @@ def collect_sites(client, league):
     url = source_url(league, day)
     body, _ = client.transport(url)
     rows = parse(body, league, day)
+    _save_finals(client, league, day, body)
     client.store.save('basketball-sites', key, {'games': rows, 'sourceUrl': url}, client.clock())
     return 'observed'
 

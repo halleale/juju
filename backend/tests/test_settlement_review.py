@@ -182,3 +182,35 @@ class SettlementReviewTests(TestCase):
         self.db.save('agent-decision','nba',dict(self.row,decisionKey='other'),self.frozen)
         self.assertEqual(recover_late(self.db,self.now),0)
         self.assertIsNone(self.db.latest('agent-settlement'))
+
+    def test_same_day_site_response_grades_without_completing_the_archive_day(self):
+        from backend.schedule_feed import collect_sites, ET, source_url
+        from backend.providers import Providers
+        from backend.agent_cycle import run
+        day = self.tip.astimezone(ET).date().isoformat()
+        self.save(dict(self.final,kickoff=(self.tip+timedelta(minutes=3)).isoformat()))
+        now = self.tip+timedelta(hours=6)
+        def event(key, home, away, state):
+            return dict(id=key,date=self.tip.isoformat(),competitions=[dict(date=self.tip.isoformat(),
+                neutralSite=False,status=dict(type=dict(state=state,completed=state=='post',
+                name='STATUS_FINAL' if state=='post' else 'STATUS_IN_PROGRESS')),
+                competitors=[dict(team=dict(displayName=name),homeAway=side,score=score)
+                             for name,side,score in [(home,'home','94'),(away,'away','90')]])])
+        calls = []
+        events = [event('123','Other','Visitors','post'),event('456','Home','Away','in')]
+        def transport(url):
+            calls.append(url)
+            return json.dumps(dict(leagues=[dict(slug='nba')],events=events)), {}
+        client = Providers(self.db,transport,lambda:now)
+        collect_sites(client,'nba')
+        self.assertEqual(self.review()['reason'],'start_mismatch')
+        # Reuse another scheduled observation, without advancing the game date.
+        events[1] = event('456','Home','Away','post')
+        from backend.schedule_feed import _save_finals
+        _save_finals(client,'nba',day,json.dumps(dict(leagues=[dict(slug='nba')],events=events)))
+        run(client)
+        self.assertEqual(self.review()['queue'],'closed')
+        self.assertIsNone(self.db.latest('training-finals-nba',day))
+        self.assertEqual(calls,[source_url('nba',day)])
+        self.scoreboard(awayScore=89)
+        self.assertEqual(self.review()['reason'],'correction_review')
