@@ -326,6 +326,28 @@ class BudgetTests(TestCase):
             with self.assertRaisesRegex(ResearchHeld, 'provider_history'):
                 self.run_fake('f')
 
+    def test_unfinished_page_is_isolated_only_in_provider_mode(self):
+        self.provision()
+        from backend.ai_budget import receipt_account
+        from backend.web_research import refresh_slate_research
+        partial = unfinished_search()
+        partial['output'][1]['action']['type'] = 'open_page'
+        with self.assertRaisesRegex(ResearchHeld, 'unverified_tool_count'):
+            receipt_account(partial)
+        env = {'JUJU_STAGING_RESEARCH_PILOT':'1', 'JUJU_AI_SPEND_CONTROL':'openai'}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(ResearchHeld, 'unverified_search'):
+                self.run_fake('a', transport=lambda *_: partial)
+            self.assertEqual(self.claims()[0][1:4], ('provider_rejected',0,0))
+            with patch('backend.web_research.research_game', side_effect=[
+                    dict(state='unavailable', reason='research_unverified_search'),
+                    dict(state='live'), dict(state='unavailable', reason='research_unverified_response')]):
+                results = refresh_slate_research(self.db, [game(k) for k in 'abcde'], NOW)
+                self.assertEqual([r['state'] for r in results], ['unavailable','live','unavailable'])
+            partial['output'][1]['status'] = 'completed'
+            with self.assertRaisesRegex(ResearchHeld, 'unverified_tool_count'):
+                receipt_account(partial, external=True)
+
     def test_external_after_local_expiration_preserves_stop_and_history(self):
         from backend.operational_status import budget_health
         self.provision(checked=NOW-timedelta(days=3))
