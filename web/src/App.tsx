@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, forecastExplanation, formRecord, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { rankedPicks, bookLabel, forecastExplanation, formRecord, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -90,6 +90,7 @@ export default function App() {
       <ReturnContext.Provider value={cardNavigation}>
       <Routes>
         <Route path="/" element={<SlatePage key="games" />} />
+        <Route path="/picks" element={<DiscoverPage picks />} />
         <Route path="/discover" element={<DiscoverPage />} />
         <Route path="/watchlist" element={<SlatePage key="watchlist" watched />} />
         <Route path="/games/:league/:eventId" element={<GamePage />} />
@@ -316,7 +317,7 @@ function SlatePage({watched=false}: {watched?:boolean}) {
       {!data.demoFixtures&&<MarketNotice status={data.marketUpdates}/>}
       {data.demoFixtures&&<div className="notice warn">Sample data — not real games or offers.</div>}
       <section className="slate-overview" aria-label="Research overview"><div><strong>{games.length}</strong><span>Games</span></div><div><strong>{researched}</strong><span>With context</span></div><div><strong>{marketOnly}</strong><span>Market only</span></div><div><strong>{games.length-researched-marketOnly}</strong><span>Schedule only</span></div></section>
-      <div className="slate-caption"><span>{data.recommendationsEnabled?'Saved research':'No validated picks published'} · Loaded {relativeAge(data.generatedAt)}</span><Link to="/feed">Updates →</Link></div>
+      <div className="slate-caption"><span>{data.recommendationsEnabled?'Saved research':'No validated picks published'} · Loaded {relativeAge(data.generatedAt)}</span><Link to="/picks">Picks →</Link><Link to="/feed">Updates →</Link></div>
       {watchOnly&&!games.length&&<p className="empty">No followed games match these filters. <Link to="/">Browse games</Link></p>}
       {groups.filter(group=>!watchOnly||group.games.length).map(group=><section className="league-block" key={group.league}>
         <div className="league-head"><h2>{group.title} <span className="count-label">{group.games.length}</span></h2><p className="meta">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p></div>
@@ -329,21 +330,72 @@ function SlatePage({watched=false}: {watched?:boolean}) {
 }
 
 
-function DiscoverPage() {
+function PicksBoard({games,enabled,now,league,filter}: {
+  games:Game[]; enabled:boolean; now:number; league:string; filter:(value:string)=>void;
+}) {
+  const picks=rankedPicks(games,enabled,now);
+  const listed=new Set(picks.map(p=>watchId(p.game.league,p.game.eventId)));
+  const upcoming=games.filter(g=>!g.sample&&!g.scheduleOnly&&!g.scheduleChanged&&!listed.has(watchId(g.league,g.eventId)))
+    .sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
+  const list=league==='all'?'/':'/?league='+league;
+  const state={slatePath:'/picks',slateSearch:league==='all'?'':'?league='+league};
+  return <div className="stack picks-board">
+    <div className="sport-tabs" aria-label="Filter picks by sport">{LEAGUES.map(item=>
+      <button key={item} className={'chip '+(league===item?'active':'')} aria-pressed={league===item}
+        onClick={()=>filter(item)}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
+    {picks.length>0 ? <>
+      <p className="meta">Plays first, then leans. Each group is sorted by estimated cover probability.</p>
+      {picks.map(({game,summary,confidence,captured,risk})=><article className="panel" key={watchId(game.league,game.eventId)}>
+        <div className="card-top"><span className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</span>
+          <WatchButton league={game.league} eventId={game.eventId}/></div>
+        <p>{game.away} at {game.home}</p>
+        <div className={'pick-panel pick-'+summary.status}><strong className="pick-title">{summary.title}</strong>
+          <span className="pick-price">{summary.price} · {relativeAge(new Date(captured).toISOString(),now)}</span>
+          <span>Estimated cover probability · {(confidence*100).toFixed(1)}%</span></div>
+        <h3>Why this side</h3><p>{summary.detail}</p>
+        <h3>What could change it</h3><p>{risk}</p>
+        <Link className="card-cta" to={'/games/'+game.league+'/'+encodeURIComponent(game.eventId)} state={state}>View matchup →</Link>
+      </article>)}
+    </> : <section className="panel picks-empty">
+      <p className="eyebrow">Today · Eastern time</p>
+      <h3>No published picks</h3>
+      <p>{!games.length?'No upcoming games listed for this filter today.':enabled?
+        'No upcoming game has a qualifying recommendation at a current price.':
+        'Juju is testing forecasts against actual results. Picks stay private until each league and market passes review.'}</p>
+      <Link className="chip" to="/performance">View results →</Link>
+    </section>}
+    <div className="slate-caption"><h3>Upcoming research</h3><Link to={list}>All games →</Link></div>
+    {upcoming.length>0 && <section className="panel research-queue">
+      <p className="meta">By start time · Research only</p>
+      {upcoming.map(g=><Link key={watchId(g.league,g.eventId)} to={'/games/'+g.league+'/'+encodeURIComponent(g.eventId)} state={state}>
+        <span className="eyebrow">{leagueShort(g.league)} · {formatKickoff(g.kickoff)}</span>
+        <strong>{g.away} at {g.home}</strong>
+        {g.brief?.web?.detail || g.brief?.move?.detail ?
+          <span>{g.brief.web?.detail || g.brief.move?.detail}</span> :
+          <span className="meta">{coverageLabel(g)}</span>}
+        {researchTiming(g,now)&&<small>{researchTiming(g,now)}</small>}
+      </Link>)}
+    </section>}
+  </div>;
+}
+
+function DiscoverPage({picks=false}:{picks?:boolean}) {
   const {data,setData}=useContext(SlateCache);
   const {ids}=useContext(WatchContext);
   const [params,setParams]=useSearchParams();
   const raw=params.get('league');
   const league=LEAGUES.includes(raw as League)?raw:'all';
   const [error,setError]=useState('');
+  const [now,setNow]=useState(Date.now);
   const [refreshing,setRefreshing]=useState(false);
+  const [verified,setVerified]=useState(false);
   const active=useRef(false);
   const pending=useRef(false);
   const reload=useCallback(async()=>{
     if(pending.current)return;
     pending.current=true;setRefreshing(true);setError('');
-    try {const result=await loadSlateSummary();if(active.current)setData(result);}
-    catch(e){if(active.current){if([401,403].includes((e as {status?:number}).status || 0))setData(null);setError(e instanceof Error?e.message:'Unable to load saved research.');}}
+    try {const result=await loadSlateSummary();if(active.current){setData(result);setNow(Date.now());setVerified(true);}}
+    catch(e){if(active.current){setVerified(false);if([401,403].includes((e as {status?:number}).status || 0))setData(null);setError(e instanceof Error?e.message:'Unable to load saved research.');}}
     finally{pending.current=false;if(active.current)setRefreshing(false);}
   },[setData]);
   useEffect(()=>{
@@ -352,7 +404,6 @@ function DiscoverPage() {
     const poll=window.setInterval(()=>{if(!document.hidden)void reload();},60_000);
     return()=>{active.current=false;window.clearTimeout(timer);window.clearInterval(poll);};
   },[reload]);
-  const [now,setNow]=useState(Date.now);
   useEffect(()=>{
     const timer=window.setInterval(()=>setNow(Date.now()), 30_000);
     return ()=>window.clearInterval(timer);
@@ -360,6 +411,16 @@ function DiscoverPage() {
   const today=dateKey(new Date(now).toISOString());
   const groups=Object.values(data?.leagues || {}).filter(g=>league==='all'||g.league===league);
   const todayGames=groups.flatMap(g=>g.games).filter(g=>!g.sample&&Number.isFinite(Date.parse(g.kickoff))&&Date.parse(g.kickoff)>now&&dateKey(g.kickoff)===today);
+  if (picks) return <section>
+    <div className="page-heading"><h2 className="page-title">Picks</h2>
+      <button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':'Refresh'}</button></div>
+    {error?<p className="notice warn" role="alert">Could not verify current picks. Refresh to try again.</p>:
+      !data||!verified?<Skeleton/>:<>
+        <MarketNotice status={data.marketUpdates}/>
+        <PicksBoard games={todayGames} enabled={data.recommendationsEnabled===true && data.marketUpdates==='scheduled' && !data.demoFixtures}
+          now={now} league={league || 'all'} filter={item=>setParams(item==='all'?{}:{league:item},{replace:true})}/>
+      </>}
+  </section>;
   const research=discoverResearch(todayGames,ids,now,today);
   const withContext=todayGames.filter(hasResearch).length;
   const compact=research.some(g=>g.brief?.web||g.brief?.move);
@@ -381,7 +442,7 @@ function DiscoverPage() {
       {(!data.marketUpdates||data.marketUpdates==='scheduled')&&groups.some(g=>g.marketSnapshotStatus==='stale'||g.coverage.marketSnapshotStatus==='stale')&&<p className="notice warn">Some saved market data is stale.</p>}
       <div className="page-heading discover-heading"><h3>Matchups to explore</h3><span className="meta">{research.length} shown</span></div>
       {!research.length?<div className="panel"><p>No sourced matchup research is available for the remaining games today.</p><Link className="chip" to={slateLink}>Browse the full slate</Link></div>:<div className="cards discover-cards">{research.map(game=><div key={watchId(game.league,game.eventId)} className="discover-result">{!game.brief&&!game.archiveForm&&<p className="meta discover-reason">{ids.includes(watchId(game.league,game.eventId))?'Following · ':''}{game.researchStatus==='sourced'?'Sourced context':'Partial context'} · Brief {relativeAge(game.savedAt)}</p>}<GameCard game={game} enabled={data.recommendationsEnabled}/></div>)}</div>}
-      <section className="panel discover-more"><h3>More research</h3><p>Explore upcoming games, followed matchups and saved updates.</p><div className="discover-links"><Link className="chip" to={league==='all'?'/?when=upcoming':`/?when=upcoming&league=${league}`}>Upcoming games</Link><Link className="chip" to="/watchlist">Watchlist</Link><Link className="chip" to="/feed">Research updates</Link></div></section>
+      <section className="panel discover-more"><h3>More research</h3><p>Explore upcoming games, followed matchups and saved updates.</p><div className="discover-links"><Link className="chip" to="/picks">Picks</Link><Link className="chip" to={league==='all'?'/?when=upcoming':`/?when=upcoming&league=${league}`}>Upcoming games</Link><Link className="chip" to="/watchlist">Watchlist</Link><Link className="chip" to="/feed">Research updates</Link></div></section>
     </>}
   </section>;
 }
@@ -576,7 +637,7 @@ type ResearchTab = typeof researchTabs[number];
 
 function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   const location = useLocation();
-  const backTo = (location.state?.slatePath === "/watchlist" ? "/watchlist" : location.state?.slatePath === "/discover" ? "/discover" : "/") + (typeof location.state?.slateSearch === "string" && location.state.slateSearch.startsWith("?") ? location.state.slateSearch : location.state?.slatePath ? "" : `?league=${league || "all"}`);
+  const backTo = (location.state?.slatePath === "/picks" ? "/picks" : location.state?.slatePath === "/watchlist" ? "/watchlist" : location.state?.slatePath === "/discover" ? "/discover" : "/") + (typeof location.state?.slateSearch === "string" && location.state.slateSearch.startsWith("?") ? location.state.slateSearch : location.state?.slatePath ? "" : `?league=${league || "all"}`);
   const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<ResearchTab>('overview');
@@ -616,7 +677,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   const timing = researchTiming(game);
   const sourcedClaims = [...(research?.injuries || []), ...(research?.situational || []), ...(research?.matchup || [])];
   return <article>
-    <Link className="back" to={backTo}>← Slate</Link>
+    <Link className="back" to={backTo}>← {location.state?.slatePath==='/picks'?'Picks':'Slate'}</Link>
     {!game.sample&&<MarketNotice status={game.marketUpdates}/>}
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
@@ -895,6 +956,12 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
       {!diagnostics && <>
       <p className="page-copy">Last 28 days of graded research. These are not placed bets or proof of a profitable model.</p>
       <div className="notice warn">Prediction validation is in progress. No model has been approved for publication.</div>
+      <section className="panel"><div className="slate-caption"><h3>Private forecasts</h3><Link to="/picks">Picks →</Link></div>
+        <p className="meta">Last 28 days · A game can have many quotes but only one forecast. Pick win rate and ROI require published picks.</p>
+        {Object.values(learning.segments).map(({league,prospective:p})=><div key={league} className="stat-row">
+          <span>{leagueShort(league)}</span><strong>{p ? (p.forecastedGames-p.pendingGrades)+' graded · '+p.pendingGrades+' pending · '+p.abstainedGames+' skipped' : 'Unavailable'}</strong>
+        </div>)}
+      </section>
       <div className="slate-stats">
         <div><span>Graded matchups</span><strong>{games}</strong></div>
         <div><span>Saved offers graded</span><strong>{graded}</strong></div>
