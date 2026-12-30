@@ -98,6 +98,8 @@ export type Game = {
   researchWindowMinutes?: number | null;
   marketUpdates?: MarketUpdates;
   teamHistory?: TeamHistory;
+  archiveHistory?: TeamHistory;
+  archiveForm?: Record<'home'|'away',{wins:number;through:string}>;
   decisionKey: string;
   sample?: boolean;
   eventId: string;

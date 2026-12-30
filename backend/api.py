@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
 from backend.auth import COOKIE, gateway_enabled, hash_password, identify, is_operator, issue_token, verify_password, local_auth_mode
-from backend import email_auth
+from backend import email_auth, archive_form
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -454,7 +454,7 @@ def _research_reader_view(request, payload):
         if not isinstance(value, dict):
             return value
         private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
-                   'oddsConfigured', 'budgetHealth', 'providerClaims'}
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm'}
         result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
         if 'ops' in value and isinstance(value['ops'], dict):
             # Keep the public availability indication without operational
@@ -471,7 +471,21 @@ def _research_reader_view(request, payload):
 
 @app.get('/api/slate')
 def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
-    payload = read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+    def read(db):
+        if not summary:
+            return research_slate(db, league)
+        now = utcnow()
+        data = slate_summary(db, league, now)
+        auth = getattr(request.state, 'auth', {}) or {}
+        if is_operator(auth.get('mode'), auth.get('subject')):
+            for name, group in data['leagues'].items():
+                if not group['games']:
+                    continue
+                form = archive_form.index(db, name, now)
+                for card in group['games']:
+                    archive_form.project(card, form, now)
+        return data
+    payload = read_saved_view(read)
     return _research_reader_view(request, payload)
 
 
@@ -485,6 +499,9 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
             row = {**row, 'teamHistory': team_history(db, row, now),
                    'marketUpdates': market_update_status(health),
                    'researchWindowMinutes': research_window(health)}
+            auth = getattr(request.state, 'auth', {}) or {}
+            if is_operator(auth.get('mode'), auth.get('subject')):
+                archive_form.project(row, archive_form.index(db, league, now), now, detail=True)
         return row
     row = read_saved_view(detail)
     if not row:

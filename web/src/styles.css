@@ -691,3 +691,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 }
 .brief-actions .source { min-width:0; }
 [role="tabpanel"]:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+
+.form-label { color:var(--body); font-size:12px; }
+.team-row:has(.form-record) { display:grid; grid-template-columns:minmax(0,1fr) auto 52px; gap:8px; }
+.form-record { font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--body); font-size:13px; text-align:center; }
+.form-record small { display:block; color:var(--dim); font-size:10px; }
+.form-record + .team-price { text-align:right; }
