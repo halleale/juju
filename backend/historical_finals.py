@@ -95,7 +95,10 @@ def as_of_finals(db, league, cutoff, days):
     from .training_results import supplement
     original_count = len(games)
     supplement(db, league, cutoff, days, games, excluded)
+    from .season_archive import supplement as archive_supplement
+    archive_count = archive_supplement(db, league, cutoff, days, games)
     digest = sha256(json.dumps(games, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     return games, {'historyAsOf': cutoff.isoformat(), 'historyDigest': digest,
-                   'historyGames': len(games), 'scoreboardGames': len(games) - original_count, 'excluded': dict(excluded),
+                   'historyGames': len(games), 'scoreboardGames': len(games) - original_count - archive_count,
+                   'archiveGames': archive_count, 'excluded': dict(excluded),
                    'sourceSnapshotLimitReached': len(snapshots) == MAX_SNAPSHOTS}
