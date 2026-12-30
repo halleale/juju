@@ -172,6 +172,7 @@ export type Game = {
     odds?: number | null;
     bookKey?: string;
     edge?: number | null;
+    coverProbability?: number | null;
     why?: string;
     countercase?: string;
     sources?: string[];

@@ -427,6 +427,16 @@ def pick_presentation(browser):
         expect(page.locator(".hero .pick-price")).to_have_count(0)
         expect(page.locator(".hero .pick-panel")).to_contain_text("Forecast skipped. No current spread")
         no_overflow(page)
+        f.data["marketUpdates"] = "scheduled"
+        game_row["pick"].update(coverProbability=.56, countercase="Synthetic risk.")
+        page.goto(ORIGIN + "/picks")
+        expect(page.locator(".picks-board .pick-play")).to_have_count(1)
+        expect(page.get_by_text("Synthetic risk.", exact=True)).to_be_visible()
+        no_overflow(page)
+        page.get_by_role("button", name="NBA", exact=True).click()
+        expect(page.get_by_text("No published picks", exact=True)).to_be_visible()
+        expect(page.locator(".picks-board .pick-play")).to_have_count(0)
+        no_overflow(page)
         f.check()
     finally:
         ctx.close()

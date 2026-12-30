@@ -697,3 +697,12 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .form-record { font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--body); font-size:13px; text-align:center; }
 .form-record small { display:block; color:var(--dim); font-size:10px; }
 .form-record + .team-price { text-align:right; }
+
+.picks-board .panel { overflow-wrap:anywhere; }
+.picks-board .slate-caption { margin:4px 0 0; }
+.slate-caption h3 { font-size:16px; color:var(--body); margin:0; }
+.picks-empty { background:linear-gradient(120deg,var(--panel),var(--panel-2)); }
+.picks-empty h3 { font-size:22px; margin:10px 0; }
+.research-queue a { display:grid; gap:6px; padding:16px 0; border-top:1px solid var(--line); color:inherit; }
+.research-queue a:last-child { padding-bottom:0; }
+.research-queue small { color:var(--dim); }

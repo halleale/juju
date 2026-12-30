@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { rankedPicks, forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
@@ -121,5 +121,28 @@ describe('saved research highlights', () => {
     expect(discoverResearch([base, linked],['nfl:x'],now,'2026-12-26')).toEqual([base,linked]);
     expect(gameSignal(linked).label).toBe('AI research');
     expect(pickSummary(linked,true,now).status).toBe('unpublished');
+  });
+});
+
+describe('picks board',()=>{
+  const capturedAt='2026-12-26T17:00:00Z';
+  const now=Date.parse(capturedAt);
+  const offer={selection:'Away',bookKey:'fanduel',line:3.5,odds:-110,capturedAt};
+  const pick={...offer,tier:'PLAY',label:'Play',market:'Spread',modelValidated:true,
+    recommendationsEnabled:true,coverProbability:.55,why:'Reason',countercase:'Risk'} as const;
+  const game:Game={...base,publishPicks:true,recommendationsEnabled:true,offers:[offer],pick};
+  it('orders by tier then probability',()=>{
+    const games:Game[]=[game,{...game,eventId:'y',pick:{...pick,tier:'LEAN',coverProbability:.6}},
+      {...game,eventId:'z',pick:{...pick,coverProbability:.57}}];
+    expect(rankedPicks(games,true,now).map(row=>row.game.eventId)).toEqual(['z','x','y']);
+  });
+  it('rejects drafts, duplicates, changed games, incomplete reasoning and mismatched quotes',()=>{
+    expect(rankedPicks([game],false,now)).toEqual([]);
+    expect(rankedPicks([game,game],true,now)).toEqual([]);
+    const invalid:Game[]=[{...game,publishPicks:false},{...game,scheduleChanged:true},
+      {...game,pick:{...pick,coverProbability:undefined}},{...game,pick:{...pick,countercase:''}},
+      {...game,offers:[{...offer,bookKey:'other'}]},{...game,offers:[{...offer,odds:-115}]}];
+    for(const row of invalid) expect(rankedPicks([row],true,now)).toEqual([]);
+    for(const at of [now-1,now+300001]) expect(rankedPicks([game],true,at)).toEqual([]);
   });
 });

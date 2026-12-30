@@ -159,3 +159,29 @@ export function matchupComparisons(game:Game, now=Date.now()):ComparisonMetric[]
   }
   return metrics;
 }
+
+/** Require an explicit, current, exact quote and publication approval at both levels. */
+export function rankedPicks(games: Game[], enabled:boolean, now:number) {
+  if (!enabled || !Number.isFinite(now)) return [];
+  const counts = new Map<string,number>();
+  for (const g of games) {
+    const id=watchId(g.league,g.eventId);
+    counts.set(id,(counts.get(id)||0)+1);
+  }
+  return games.flatMap(game=>{
+    const pick=game.pick;
+    if (!pick || !game.eventId || game.scheduleChanged || counts.get(watchId(game.league,game.eventId))!==1) return [];
+    const summary=pickSummary(game,enabled,now);
+    if (summary.status!=='play' && summary.status!=='lean') return [];
+    const confidence=pick.coverProbability;
+    if (typeof confidence!=='number'||!Number.isFinite(confidence)||confidence<0||confidence>1||
+        !pick.why?.trim()||!pick.countercase?.trim()||!Number.isInteger(pick.odds)||
+        typeof pick.line!=='number'||pick.line%0.5!==0) return [];
+    const matches=(game.offers||[]).filter(q=>q.selection===pick.selection && q.bookKey===pick.bookKey);
+    if (matches.length!==1 || matches[0].line!==pick.line || matches[0].odds!==pick.odds) return [];
+    const captured=Date.parse(matches[0].capturedAt||'');
+    if (!(captured<=now && now-captured<=300_000)) return [];
+    return [{game,summary,confidence,captured,risk:pick.countercase}];
+  }).sort((a,b)=>Number(b.summary.status==='play')-Number(a.summary.status==='play') ||
+    b.confidence-a.confidence || Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff));
+}
