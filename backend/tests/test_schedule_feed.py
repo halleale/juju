@@ -26,6 +26,18 @@ class ScheduleFeedTests(TestCase):
         tmp=TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.db=Store(Path(tmp.name)/'test.sqlite')
 
+    def test_college_name_variants_preserve_order_time_and_school(self):
+        from backend.schedule_feed import same_fixture
+        game = dict(home='Loyola (MD) Greyhounds', away='Boston Univ. Terriers', kickoff=NOW.isoformat())
+        official = dict(game, home='Loyola Maryland Greyhounds', away='Boston University Terriers')
+        self.assertTrue(same_fixture(game, official))
+        self.assertFalse(same_fixture(game, dict(official, home='Loyola Chicago Ramblers')))
+        self.assertFalse(same_fixture(game, dict(official, away='Boston College Eagles')))
+        self.assertFalse(same_fixture(game, dict(official, home=official['away'], away=official['home'])))
+        self.assertFalse(same_fixture(game, dict(official, kickoff=(NOW+timedelta(hours=1)).isoformat())))
+        self.assertTrue(same_fixture(dict(game, home='Cleveland St Vikings', away='Wright St Raiders'),
+                                     dict(game, home='Cleveland State Vikings', away='Wright State Raiders')))
+
     def test_privateers_alias_is_limited_to_the_verified_team(self):
         from backend.schedule_feed import same_fixture
         game = dict(home='Kansas Jayhawks', away='New Orleans Privateers', kickoff=NOW.isoformat())

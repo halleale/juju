@@ -145,6 +145,16 @@ def collect_one(client, league):
 # Exact, full team labels observed across the two college feeds. Never
 # expand every 'St' (Saint and State are both common).
 _COLLEGE_NAMES = {
+    'army knights': 'army black knights',
+    'loyola md greyhounds': 'loyola maryland greyhounds',
+    'boston univ terriers': 'boston university terriers',
+    'american eagles': 'american university eagles',
+    'fort wayne mastodons': 'purdue fort wayne mastodons',
+    'iupui jaguars': 'iu indianapolis jaguars',
+    'arkansas little rock trojans': 'little rock trojans',
+    'loyola chi ramblers': 'loyola chicago ramblers',
+    'gw revolutionaries': 'george washington revolutionaries',
+    'tenn martin skyhawks': 'ut martin skyhawks',
     'lsu new orleans privateers': 'new orleans privateers',
     'texas a m cc islanders': 'texas a m corpus christi islanders',
     'liu sharks': 'long island university sharks',
@@ -160,7 +170,8 @@ _COLLEGE_NAMES = {
         'chicago st cougars', 'illinois st redbirds', 'kansas st wildcats',
         'michigan st spartans', 'murray st racers', 'morgan st bears',
         'arizona st sun devils', 'fresno st bulldogs', 'south dakota st jackrabbits',
-        'san diego st aztecs')},
+        'east tennessee st buccaneers', 'youngstown st penguins', 'cleveland st vikings',
+        'wright st raiders', 'colorado st rams', 'morehead st eagles', 'san diego st aztecs')},
 }
 
 
