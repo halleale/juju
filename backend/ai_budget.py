@@ -73,7 +73,7 @@ def _ceil(n, d):
     return (n+d-1)//d
 
 
-def receipt_account(payload):
+def receipt_account(payload, *, external=False):
     """Return conservative charged micros and terminal status after exact bounds.
     Invalid/missing usage remains globally ambiguous, never automatically clears."""
     if not isinstance(payload, dict) or payload.get('model') != MODEL or payload.get('status') not in {'completed','incomplete'}:
@@ -99,8 +99,10 @@ def receipt_account(payload):
     # original reservation with the pinned rates and token bounds.
     if (payload['status'] == 'completed' and payload.get('max_tool_calls') == 1
             and [c.get('status') for c in calls] == ['completed', 'searching']
-            and all(isinstance(c.get('action'), dict) and c['action'].get('type') == 'search'
-                    for c in calls)):
+            and all(isinstance(c.get('action'), dict) for c in calls)
+            and calls[0]['action'].get('type') == 'search'
+            and (calls[1]['action'].get('type') == 'search'
+                 or (external and calls[1]['action'].get('type') == 'open_page'))):
         upper = (_ceil((inp + 2*MAX_SEARCH_CONTEXT)*INPUT_RATE_NUM, INPUT_RATE_DEN)
                  + _ceil(out*OUTPUT_RATE_NUM, OUTPUT_RATE_DEN) + 2*SEARCH_MICROS)
         if _ceil(upper*11, 10) <= RESERVATION:
@@ -337,7 +339,7 @@ def execute(store, game, prompt, now, key, *, offline_transport=None):
         raise ResearchHeld('research_receipt_too_large')
     receipt_sha = hashlib.sha256(raw.encode()).hexdigest()
     try:
-        cost, status = receipt_account(payload)
+        cost, status = receipt_account(payload, external=external)
     except ResearchHeld:
         if not external:
             with _lock(store) as db:
