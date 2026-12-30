@@ -247,6 +247,13 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     except Exception:
         receipt['alerts'].append({'kind':'ops_check','detail':'Operational diagnostics unavailable.'})
     _training(client, receipt, collect)
+    if collect:
+        from .settlement_review import recover_late
+        try:
+            receipt['lateSettlements'] = recover_late(client.store, client.clock())
+        except Exception:
+            receipt['alerts'].append({'kind': 'settlement_retry',
+                                      'detail': 'Late settlement review incomplete. Retry next cycle.'})
     now = client.clock()
     receipt.update(status='ok', finishedAt=now.isoformat(),
                    oddsCreditsReserved=report.get('oddsCreditsReserved', 0),

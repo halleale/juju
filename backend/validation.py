@@ -5,6 +5,7 @@ from math import isfinite, log
 import json
 
 from .providers import timestamp
+from .settlement_evidence import Scoreboards, grade_offers
 from .shadow_cycle import WINDOW, _basketball, _nfl
 from .briefing import active_quotes
 
@@ -103,16 +104,24 @@ def register_due(db, now, *, existing_briefs_for=None):
 
 def grade_due(db, now):
     """Only grade on an independently saved, identity-matched postgame result."""
-    from .agent_cycle import settle
+    from .agent_cycle import event_identity
+    from .fixture_coverage import conflicting, identity
     from .pregame_features import verified_packet, market_label_offer
     for league in ('nfl', 'nba', 'ncaab'):
         registrations = db.recent(f'agent-validation-{league}', limit=10000)
         completed = {r['data'].get('eventId') for r in db.recent(f'agent-validation-grade-{league}', limit=10000)}
+        boards = Scoreboards(db, league, now)
+        candidates = [r['data'] for r in registrations if r['data'].get('eventId')]
+        counts_by_event = Counter(r['eventId'] for r in candidates)
+        conflicts = conflicting(candidates)
         waiting = {}
         for item in reversed(registrations):
             row = item['data']
             event, tip = row.get('eventId'), timestamp(row.get('kickoff'))
-            if (event and event not in completed and tip and timedelta(0) < now - tip <= timedelta(days=28)
+            if (event and counts_by_event[event] == 1 and identity(row) not in conflicts
+                    and row.get('league') == league and not row.get('sample')
+                    and timestamp(row.get('registeredAt')) == timestamp(item['ingestedAt'])
+                    and event not in completed and tip and timedelta(0) < now - tip <= timedelta(days=28)
                     and row.get('protocol') == PROTOCOL and (
                         row.get('status') in EVALUATED or market_label_offer(row,verified_packet(row,timestamp(item['ingestedAt']))))):
                 waiting.setdefault(event, item)
@@ -145,7 +154,17 @@ def grade_due(db, now):
                 offers = [q for q in row.get('offers', []) if all(q.get(k) == evaluated[k] for k in OFFER_KEYS)]
                 if len(offers) != 1:
                     continue
-                grades = settle(offers, final)
+                if not event_identity(row) or event_identity(offers[0]) != event_identity(row):
+                    continue
+                proof = None
+                if event_identity(final) != event_identity(row):
+                    from .settlement_review import _valid_offer
+                    if not _valid_offer(offers[0], event_identity(row), frozen):
+                        continue
+                    proof = boards.confirm(row, frozen, final)
+                    if not proof:
+                        continue
+                grades = grade_offers(offers, final, proof)
                 if len(grades) == 1:
                     db.save(f'agent-validation-grade-{league}', event, {
                         'eventId': event, 'protocol': PROTOCOL, 'registrationId': item['snapshotId'],
@@ -212,6 +231,7 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
             grade_counts[row['eventId']] += 1
             grades.setdefault(row['eventId'], (row['offer'], at, row.get('finalSnapshotId')))
     grades = {event: grade for event, grade in grades.items() if grade_counts[event] == 1}
+    boards = Scoreboards(db, league, now)
     final_receipts = _final_receipts(db,league,(g[2] for g in grades.values()))
     abstentions = Counter()
     rows_by_version = {}
@@ -255,9 +275,12 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         valid_scores = all(type(offer.get(k)) is int and 0 <= offer[k] <= 250 for k in ('homeScore','awayScore'))
         receipt_at, finals = final_receipts.get(final_id,(None,{})) if type(final_id) is int else (None,{})
         source = finals.get(event,{})
+        same_start = event_identity(source) == event_identity(row)
+        proof = None if same_start else boards.confirm(row, frozen, source, graded_at=graded_at)
         source_matches = (
             receipt_at and updated and updated <= receipt_at <= graded_at
-            and event_identity(source) == event_identity(row)
+            and (same_start or proof)
+            and offer.get('reconciliation') == proof
             and source.get('league',league) == league
             and source.get('providerUpdatedAt') == offer.get('resultUpdatedAt')
             and all(source.get(k) == offer.get(k) for k in ('homeScore','awayScore'))

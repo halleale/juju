@@ -525,9 +525,11 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             for row in pending[league]:
                 entry = plan[row['decisionKey']]
                 if entry.get('grades'):
-                    settled=attach_settlement_clv(db, league, row,
-                        {'decisionKey':row['decisionKey'], 'eventId':row['eventId'],
-                         'finalSnapshotId':entry['finalSnapshotId'], 'offers':entry['grades']}, client.clock())
+                    settled = {'decisionKey':row['decisionKey'], 'eventId':row['eventId'],
+                               'finalSnapshotId':entry['finalSnapshotId'], 'offers':entry['grades']}
+                    # Shifted starts cannot establish a reliable closing quote.
+                    if not entry.get('reconciliation'):
+                        settled = attach_settlement_clv(db, league, row, settled, client.clock())
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             grades=recent_grades(db,league,client.clock())
