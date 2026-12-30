@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, formRecord, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { bookLabel, forecastExplanation, formRecord, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -225,11 +225,12 @@ function VerdictBadge({ game }: { game: Game }) {
 
 function PickPanel({game, compact=false, enabled=true}: {game:Game;compact?:boolean;enabled?:boolean}) {
   const summary=pickSummary(game,enabled);
+  const explanation=summary.status==='unpublished' && forecastExplanation(game);
   return <div className={`pick-panel pick-${summary.status} ${compact?'pick-compact':''}`} aria-label="Juju pick">
     <span className="pick-label">Juju pick</span>
     <strong className="pick-title">{summary.title}</strong>
     {summary.price && <span className="pick-price">{summary.price}</span>}
-    {!compact && <p>{summary.detail}{summary.price&&' The saved quote may have changed.'}</p>}
+    {explanation ? <p>{explanation}</p> : !compact && <p>{summary.detail}{summary.price&&' The saved quote may have changed.'}</p>}
   </div>;
 }
 

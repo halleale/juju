@@ -410,7 +410,8 @@ def pick_presentation(browser):
         })
         # A stored draft must never surface just because odds and a PLAY tier exist.
         other = f.data["leagues"]["nba"]["games"][0]
-        other.update(publishPicks=False, recommendationsEnabled=False, pick=deepcopy(game_row["pick"]))
+        other.update(publishPicks=False, recommendationsEnabled=False, pick=deepcopy(game_row["pick"]),
+                     forecastStatus=dict(state='skipped',reason='No current spread was saved during the check.'))
         page.goto(ORIGIN)
         expect(page.locator(".game-card .pick-title").first).to_have_text("NFL Fixture Away 00 +3.5")
         expect(page.locator(".game-card .pick-price").first).to_have_text("Pick · Spread · -110 · FanDuel")
@@ -424,6 +425,8 @@ def pick_presentation(browser):
         page.goto(ORIGIN + "/games/nba/nba-0")
         expect(page.locator(".hero .pick-title")).to_have_text("No published pick")
         expect(page.locator(".hero .pick-price")).to_have_count(0)
+        expect(page.locator(".hero .pick-panel")).to_contain_text("Forecast skipped. No current spread")
+        no_overflow(page)
         f.check()
     finally:
         ctx.close()

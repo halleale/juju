@@ -69,6 +69,24 @@ export function bookLabel(book?: string): string {
 
 /** Presentation only. Neither saved offers nor unpublished/shadow model output is a pick. */
 export type PickSummary = { title: string; detail: string; price?: string; status: 'pending' | 'unpublished' | 'pass' | 'play' | 'lean' };
+export function forecastExplanation(game:Game, now=Date.now()): string | null {
+  const status=game.forecastStatus;
+  const tip=Date.parse(game.kickoff);
+  if (!status || game.sample || game.scheduleOnly || game.scheduleChanged || game.publishPicks || !(tip>now)) return null;
+  if (status.state==='recorded') {
+    const at=Date.parse(status.recordedAt);
+    return at<=now ? 'Private forecast saved '+formatKickoff(status.recordedAt)+'. Accuracy testing is still underway.' : null;
+  }
+  if (status.state==='skipped') return 'Forecast skipped. '+status.reason;
+  if (status.state!=='waiting') return null;
+  const open=Date.parse(status.opensAt),close=Date.parse(status.closesAt);
+  if (!(open<close && close<tip)) return null;
+  if (now>close) return 'The forecast window closed. Refresh to check for a saved evaluation.';
+  if (game.marketUpdates!=='scheduled') return 'Forecast timing is unconfirmed while odds updates are unavailable.';
+  if (now>=open) return 'Private forecast window open until '+formatKickoff(status.closesAt)+'. A current spread is required.';
+  return 'Private forecast window opens '+formatKickoff(status.opensAt)+'. Picks remain unpublished during accuracy testing.';
+}
+
 export function pickSummary(game: Game, enabled = true, now = Date.now()): PickSummary {
   if (game.sample) return {title:'Sample only',detail:'Illustrative data, not a published pick.',status:'unpublished'};
   if (game.scheduleOnly) return {title:'Not evaluated',detail:'No verified market quote is available.',status:'pending'};

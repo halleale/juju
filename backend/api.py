@@ -454,7 +454,7 @@ def _research_reader_view(request, payload):
         if not isinstance(value, dict):
             return value
         private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
-                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm'}
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus'}
         result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
         if 'ops' in value and isinstance(value['ops'], dict):
             # Keep the public availability indication without operational
@@ -501,6 +501,8 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
                    'researchWindowMinutes': research_window(health)}
             auth = getattr(request.state, 'auth', {}) or {}
             if is_operator(auth.get('mode'), auth.get('subject')):
+                from .forecast_status import describe
+                row['forecastStatus'] = describe(db, row, now)
                 archive_form.project(row, archive_form.index(db, league, now), now, detail=True)
         return row
     row = read_saved_view(detail)
@@ -606,9 +608,9 @@ def api_ops():
 
 
 @app.get('/api/ops/coverage')
-def api_coverage():
+def api_coverage(history: bool = False):
     from .coverage_board import render
-    return HTMLResponse(read_saved_view(lambda db: render(db, utcnow())),
+    return HTMLResponse(read_saved_view(lambda db: render(db, utcnow(), history=history)),
                         headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"})
 
 

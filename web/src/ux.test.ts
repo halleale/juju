@@ -1,8 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
+  it('explains the private check without exposing a recommendation', () => {
+    const game:Game={...base,marketUpdates:'scheduled',forecastStatus:{state:'waiting',
+      opensAt:'2026-12-26T16:45:00Z',closesAt:'2026-12-26T17:00:00Z'}};
+    const at=Date.parse('2026-12-26T16:45:00Z');
+    expect(forecastExplanation(game,at-1)).toContain('window opens');
+    expect(forecastExplanation(game,at)).toContain('open until');
+    expect(forecastExplanation(game,at+901000)).toContain('window closed');
+    expect(forecastExplanation({...game,marketUpdates:'paused'},at)).toContain('unconfirmed');
+    expect(forecastExplanation({...game,sample:true},at)).toBeNull();
+    expect(forecastExplanation({...game,forecastStatus:{state:'skipped',reason:'Missing spread.'}},at)).toContain('Missing spread');
+    const recorded:Game={...game,forecastStatus:{state:'recorded',recordedAt:new Date(at).toISOString()}};
+    expect(forecastExplanation(recorded,at)).toContain('Private forecast saved');
+    expect(pickSummary(recorded,true,at).status).toBe('unpublished');
+  });
   it('shows team form as historical context without suggesting a pick', () => {
     const through='2026-12-19T18:00:00Z';
     const g={...base,archiveForm:{away:{wins:3,through},home:{wins:0,through}}};

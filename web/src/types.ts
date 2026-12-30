@@ -99,6 +99,8 @@ export type Game = {
   marketUpdates?: MarketUpdates;
   teamHistory?: TeamHistory;
   archiveHistory?: TeamHistory;
+  forecastStatus?: {state:'waiting';opensAt:string;closesAt:string} |
+    {state:'recorded';recordedAt:string} | {state:'skipped';reason:string} | null;
   archiveForm?: Record<'home'|'away',{wins:number;through:string}>;
   decisionKey: string;
   sample?: boolean;
