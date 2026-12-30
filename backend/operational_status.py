@@ -17,6 +17,12 @@ def worker_health(db, now):
     interval = data.get('intervalHintSeconds')
     execution = data.get('executionMode')
     limit = max(900, interval*3) if recurring_interval(interval) else 900
+    # Flag a missed half-hour cron after a 10-minute completion allowance.
+    # Anchor to start, so a slow prior job cannot hide a missing dispatch.
+    started = timestamp(data.get('startedAt'))
+    # Legacy receipts lack start times. Keep their original heartbeat policy.
+    if execution == 'cron' and interval == 1800 and started and finished and started <= finished:
+        limit = max(0, interval + 600 - (finished-started).total_seconds())
     age = (now-finished).total_seconds() if finished else None
     if not snap:
         state = 'not_run'
@@ -38,11 +44,20 @@ def worker_health(db, now):
         state = 'running_collection_held'
     else:
         state = 'failed'
-    return {'state':state, 'healthy':state in ('running','running_collection_held'),
+    window = data.get('researchWindowMinutes')
+    if state != 'running' or data.get('mode') != 'live' or type(window) is not int or window not in (110, 165):
+        window = None
+    return {'researchWindowMinutes': window, 'state':state, 'healthy':state in ('running','running_collection_held'),
             'lastFinishedAt':finished.isoformat() if finished else None,
             'ageSeconds':age,'maxAgeSeconds':limit,
             'intervalSeconds':interval if recurring_interval(interval) else None, 'executionMode':execution,
             'collectionHeld':state=='running_collection_held' or data.get('mode')=='saved_replay'}
+
+
+def research_window(health):
+    if market_update_status(health) != 'scheduled':
+        return None
+    return health.get('researchWindowMinutes')
 
 
 def market_update_status(health):
@@ -85,7 +100,7 @@ def collection_health(db, now, worker):
                            'recentChecks': checks[:2], 'repeatedFailure': failed,
                            'lastSuccessfulRefreshAt': good.isoformat() if good else None,
                            'successfulRefreshAgeSeconds': int((now - good).total_seconds()) if good else None}
-    # The web heartbeat tolerates three intervals. Independently flag two
+    # Independently flag two
     # absent cron receipts after five minutes of startup/completion grace.
     overdue = bool(worker['executionMode'] == 'cron' and worker['intervalSeconds']
                    and worker['ageSeconds'] is not None

@@ -247,7 +247,8 @@ def _training(client, receipt, live):
 
 def _research(client, receipt, now, upcoming=None):
     try:
-        from .ai_budget import reconcile_search_receipts
+        from .ai_budget import reconcile_search_receipts, research_window_minutes
+        receipt['researchWindowMinutes'] = research_window_minutes()
         receipt['researchSpendControl'] = 'openai' if provider_managed() else 'local'
         receipt['reconciledSearches'] = reconcile_search_receipts(client.store)
         if upcoming is None:

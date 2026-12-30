@@ -18,7 +18,7 @@ from .reeval import feed, latest_reeval
 from .research_pipeline import latest_trace, run_pipeline
 from .shadow_cycle import latest_shadow
 from .fair_value import sharp_fair_value
-from .operational_status import market_update_status, worker_health
+from .operational_status import market_update_status, worker_health, research_window
 from .odds_config import daily_credit_limit, monthly_credit_limit
 from .picks import build_pick
 from .web_research import RESEARCH_PROVIDER, cached_research, research_configured, needs_refresh, matches_game, unavailable
@@ -182,6 +182,8 @@ def slate_summary(db, league=None, now=None):
         ensure_sample_data(db, now)
     hide_sample = live_snapshot_present(db)
     groups = {}
+    health = worker_health(db, now)
+    window = research_window(health)
     for name in ([league] if league in LEAGUES else LEAGUES):
         snap = db.latest('odds', f'{name}:spreads')
         raw, provider, excluded = _reader_rows(db, name, now)
@@ -199,6 +201,8 @@ def slate_summary(db, league=None, now=None):
             card = _slate_card(row)
             report = report_baseline(db, row, cached_research(db, name, row['eventId']), now)
             card['brief'] = card_brief(row, report, index, now)
+            if window and not report and not row.get('sample'):
+                card['researchWindowMinutes'] = window
             cards.append(card)
         cards.extend(_slate_card(row) for row in provider + schedule + fallback + public_rows)
         coverage = coverage_receipt(snap, raw, now, False)
@@ -214,7 +218,7 @@ def slate_summary(db, league=None, now=None):
             'marketSnapshotStatus': coverage['marketSnapshotStatus'],
         }
     return {'generatedAt': now.isoformat(), 'recommendationsEnabled': False,
-            'marketUpdates': market_update_status(worker_health(db, now)),
+            'marketUpdates': market_update_status(health),
             'demoFixtures': any(row.get('sample') for group in groups.values() for row in group['games']),
             'message': 'Saved schedule and market information; no validated predictions.',
             'leagues': groups}

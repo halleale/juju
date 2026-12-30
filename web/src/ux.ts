@@ -1,5 +1,18 @@
 import type { Game, FeedEvent } from './types';
-import { formatLine, formatOdds } from './format';
+import { formatKickoff, formatLine, formatOdds } from './format';
+
+export function researchTiming(game: Game, now = Date.now()): string | null {
+  const minutes = game.researchWindowMinutes;
+  const tip = Date.parse(game.kickoff);
+  if ((minutes !== 110 && minutes !== 165) || game.sample || game.scheduleOnly || game.scheduleChanged ||
+      game.brief?.web || (game.marketUpdates && game.marketUpdates !== 'scheduled') ||
+      (game.webResearch && game.webResearch.reason !== 'not_researched') ||
+      !Number.isFinite(tip) || tip <= now) return null;
+  const opens = tip - minutes * 60000;
+  if (now < opens) return 'Web research window opens ' + formatKickoff(new Date(opens).toISOString());
+  if (tip - now < 10 * 60000) return 'Research window closed without a verified report.';
+  return 'Research window open · No verified report yet';
+}
 
 export const WATCH_KEY = 'juju.watchlist.v1';
 export const watchId = (league: string, eventId: string) => `${league}:${eventId}`;

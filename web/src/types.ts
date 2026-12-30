@@ -95,6 +95,7 @@ export type TeamHistory = {
 
 export type MarketUpdates = 'scheduled' | 'paused' | 'unavailable';
 export type Game = {
+  researchWindowMinutes?: number | null;
   marketUpdates?: MarketUpdates;
   teamHistory?: TeamHistory;
   decisionKey: string;
@@ -146,6 +147,7 @@ export type Game = {
   sharpTotal?: Game['sharpFair'];
   webResearch?: {
     state: string;
+    reason?: string;
     summary?: string;
     researchedAt?: string;
     verification?: string;
