@@ -3,8 +3,9 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from math import isfinite
 
-from .agent_cycle import LEAGUES, RESULT_WINDOW, event_identity, settle
+from .agent_cycle import LEAGUES, RESULT_WINDOW, event_identity
 from .providers import timestamp
+from .settlement_evidence import Scoreboards, grade_offers
 
 REVIEW_WINDOW = timedelta(days=28)
 MAX_RECORDS = 2048
@@ -34,7 +35,7 @@ def _incomplete(items, since):
     return not oldest or oldest > since
 
 
-def _preview(row, frozen, records, previous):
+def _preview(row, frozen, records, previous, boards=None):
     """Return one reason per decision. Never rewrite the original start or an existing grade."""
     identity = event_identity(row)
     if not identity or not frozen or frozen >= identity[-1]:
@@ -63,7 +64,14 @@ def _preview(row, frozen, records, previous):
         return {'reason': 'conflicting_scores'}
     _, receipt_id, final, actual_start = min(current, key=lambda item: item[1])
     evidence = {'finalSnapshotId': receipt_id, 'finalKickoff': final['kickoff']}
-    if actual_start != identity[-1]:
+    proof = None
+    if actual_start != identity[-1] and boards:
+        proof = boards.confirm(row, frozen, final)
+        if proof:
+            evidence['reconciliation'] = proof
+    if previous and any(o.get('reconciliation') != proof for o in previous.get('offers') or []):
+        return {**evidence, 'reason':'correction_review'}
+    if actual_start != identity[-1] and not proof:
         return {**evidence, 'reason': 'start_mismatch',
                 'driftSeconds': (actual_start - identity[-1]).total_seconds()}
     offers = row.get('offers') or []
@@ -71,7 +79,7 @@ def _preview(row, frozen, records, previous):
         return {**evidence, 'reason': 'invalid_offer'}
     if len({(q['bookKey'], q['selection']) for q in offers}) != len(offers):
         return {**evidence, 'reason': 'duplicate_offer'}
-    grades = settle(offers, final)
+    grades = grade_offers(offers, final, proof)
     if len(grades) != len(offers):
         return {**evidence, 'reason': 'incomplete_grade'}
     if previous:
@@ -113,6 +121,8 @@ def plan_settlements(db, league, pending, now):
     truncated = truncated or _incomplete(prior, now - RESULT_WINDOW) or _incomplete(decisions, now - REVIEW_WINDOW)
     for item in decisions:
         frozen[item['data'].get('decisionKey')].append(item)
+    boards = Scoreboards(db, league, now, (records, truncated))
+    events = Counter(item['data'].get('eventId') for item in decisions)
     plan = {}
     for row in pending:
         key = row['decisionKey']
@@ -123,10 +133,11 @@ def plan_settlements(db, league, pending, now):
             plan[key] = {'reason': 'identity_conflict'}
             continue
         matches = records[row['eventId']]
-        entry = _preview(row, timestamp(frozen[key][0]['ingestedAt']), matches, None)
+        entry = _preview(row, timestamp(frozen[key][0]['ingestedAt']), matches, None,
+                         boards if events[row['eventId']] == 1 else None)
         if entry['reason'] == 'ready_for_review':
             final = next(r[2] for r in matches if r[0] == entry['finalSnapshotId'])
-            entry['grades'] = settle(row['offers'], final)
+            entry['grades'] = grade_offers(row['offers'], final, entry.get('reconciliation'))
         plan[key] = entry
     return plan
 
@@ -146,6 +157,8 @@ def settlement_review(db, now):
             if at and at <= now and not item['data'].get('sample'):
                 by_key[item['data']['decisionKey']].append(item['data'])
         counts = Counter(item['data'].get('decisionKey') for item in decisions)
+        events = Counter(item['data'].get('eventId') for item in decisions)
+        boards = Scoreboards(db, league, now, (records, truncated))
         seen = set()
         for item in decisions:
             row = item['data']
@@ -165,7 +178,8 @@ def settlement_review(db, now):
             elif row.get('league') != league:
                 result = {'reason': 'identity_conflict'}
             else:
-                result = _preview(row, frozen, records[row['eventId']], prior[0] if prior else None)
+                result = _preview(row, frozen, records[row['eventId']], prior[0] if prior else None,
+                                  boards if events[row['eventId']] == 1 else None)
             if league in limited and result['reason'] == 'ready_for_review':
                 result = {'reason': 'incomplete_history'}
             late = now - tip > RESULT_WINDOW
@@ -184,3 +198,29 @@ def settlement_review(db, now):
             'queues': dict(Counter(row['queue'] for row in rows)),
             'offersByReason': dict(by_reason),
             'reasons': dict(Counter(row['reason'] for row in rows)), 'rows': rows}
+
+
+def recover_late(db, now):
+    """Append only newly corroborated grades outside the paid results window.
+
+    Called under the worker lock. Never fetch scores or reopen a settled decision.
+    """
+    saved = 0
+    for league in ('nba', 'ncaab'):
+        decisions = db.recent('agent-decision', league, MAX_RECORDS)
+        settled = db.recent('agent-settlement', league, MAX_RECORDS)
+        if any(_incomplete(items, now - REVIEW_WINDOW) for items in (decisions, settled)):
+            continue
+        done = {item['data'].get('decisionKey') for item in settled}
+        rows = [item['data'] for item in decisions if item['data'].get('decisionKey') not in done
+                and (tip := timestamp(item['data'].get('kickoff')))
+                and RESULT_WINDOW < now - tip <= REVIEW_WINDOW]
+        plan = plan_settlements(db, league, rows, now)
+        for row in rows:
+            entry = plan[row['decisionKey']]
+            if entry.get('reconciliation') and entry.get('grades'):
+                db.save('agent-settlement', league, dict(decisionKey=row['decisionKey'],
+                        eventId=row['eventId'], finalSnapshotId=entry['finalSnapshotId'],
+                        offers=entry['grades']), now)
+                saved += 1
+    return saved

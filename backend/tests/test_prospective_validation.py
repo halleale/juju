@@ -290,3 +290,37 @@ class ProspectiveTests(TestCase):
         record=register_due(self.db,self.now)[0]
         self.assertEqual(record['evaluation']['evaluatedOffer']['bookKey'],'fanduel')
         self.assertEqual(len(record['offers']),3)
+
+    def test_shifted_forecast_needs_two_scores_and_is_excluded_after_correction(self):
+        from backend.schedule_feed import ET, source_url
+        self.setup_game()
+        register_due(self.db, self.now)
+        later = self.tip + timedelta(hours=3)
+        final = dict(self.row, homeScore=90, awayScore=70, providerUpdatedAt=later.isoformat(),
+                     kickoff=(self.tip + timedelta(minutes=2)).isoformat())
+        self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        grade_due(self.db,later)
+        self.assertEqual(report(self.db,'ncaab',later)['pendingGrades'],1)
+        day = self.tip.astimezone(ET).date().isoformat()
+        score = dict(self.row, eventId='espn:ncaab:100', sourceEventId='100',homeScore=90,awayScore=70)
+        data = dict(ok=True,day=day,sourceUrl=source_url('ncaab',day),games=[score])
+        self.db.save('training-finals-ncaab',day,data,later)
+        grade_due(self.db,later)
+        grade_due(self.db,later)
+        self.assertEqual(len(self.db.recent('agent-validation-grade-ncaab','game')),1)
+        self.assertEqual(report(self.db,'ncaab',later)['models'][0]['samples'],1)
+        self.db.save('training-finals-ncaab',day,dict(data,games=[dict(score,homeScore=88)]),later)
+        result = report(self.db,'ncaab',later)
+        self.assertEqual(result['pendingGrades'],1)
+        self.assertEqual(result['models'],[])
+
+    def test_duplicate_forecast_registration_is_not_written_or_counted(self):
+        self.setup_game()
+        record = register_due(self.db,self.now)[0]
+        self.db.save('agent-validation-ncaab','game',record,self.now)
+        later = self.tip+timedelta(hours=3)
+        final = dict(self.row,homeScore=90,awayScore=70,providerUpdatedAt=later.isoformat())
+        self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        grade_due(self.db,later)
+        self.assertIsNone(self.db.latest('agent-validation-grade-ncaab','game'))
+        self.assertEqual(report(self.db,'ncaab',later)['forecastedGames'],0)

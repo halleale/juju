@@ -139,3 +139,46 @@ class SettlementReviewTests(TestCase):
         self.assertEqual(len(self.db.recent('agent-settlement','nba')),1)
         self.assertEqual(self.db.latest('agent-settlement','nba')['data']['finalSnapshotId'],expected)
         self.assertEqual(self.review()['queue'],'closed')
+
+    def scoreboard(self, **change):
+        from backend.schedule_feed import ET, source_url
+        day = self.tip.astimezone(ET).date().isoformat()
+        game = dict(self.identity, eventId='espn:nba:123', sourceEventId='123', homeScore=94, awayScore=90)
+        game.update(change)
+        self.db.save('training-finals-nba', day, dict(ok=True,day=day,sourceUrl=source_url('nba',day),
+                     games=[game]), self.tip+timedelta(hours=10))
+
+    def test_corroborated_shift_replays_once_on_original_lines(self):
+        from backend.settlement_review import recover_late
+        self.save(dict(self.final,kickoff=(self.tip+timedelta(minutes=15)).isoformat()))
+        self.scoreboard()
+        self.assertEqual(self.review()['preview'], {'push':1,'loss':1})
+        self.assertEqual(recover_late(self.db,self.now),1)
+        self.assertEqual(recover_late(self.db,self.now),0)
+        saved = self.db.latest('agent-settlement','nba')['data']
+        self.assertEqual(saved['offers'][0]['kickoff'],self.identity['kickoff'])
+        self.assertEqual(saved['offers'][0]['reconciliation']['scoreboardEventId'],'espn:nba:123')
+        self.assertEqual(self.review()['queue'],'closed')
+        self.scoreboard(awayScore=89)
+        self.assertEqual(self.review()['reason'],'correction_review')
+        self.assertEqual(self.db.latest('agent-settlement','nba')['data'],saved)
+
+    def test_large_shift_is_held_even_with_matching_score(self):
+        self.save(dict(self.final,kickoff=(self.tip+timedelta(minutes=15,seconds=1)).isoformat()))
+        self.scoreboard()
+        self.assertEqual(self.review()['reason'],'start_mismatch')
+
+    def test_wrong_teams_and_conflicting_scores_never_unlock_grades(self):
+        self.save(dict(self.final,kickoff=(self.tip-timedelta(minutes=5)).isoformat()))
+        self.scoreboard(home='Away',away='Home')
+        self.assertEqual(self.review()['reason'],'start_mismatch')
+        self.scoreboard()
+        self.assertEqual(self.review()['reason'],'start_mismatch')
+
+    def test_two_frozen_decisions_for_same_shifted_event_are_held(self):
+        from backend.settlement_review import recover_late
+        self.save(dict(self.final,kickoff=(self.tip+timedelta(minutes=1)).isoformat()))
+        self.scoreboard()
+        self.db.save('agent-decision','nba',dict(self.row,decisionKey='other'),self.frozen)
+        self.assertEqual(recover_late(self.db,self.now),0)
+        self.assertIsNone(self.db.latest('agent-settlement'))
