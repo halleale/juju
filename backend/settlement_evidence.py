@@ -56,15 +56,18 @@ class Scoreboards:
                     or any(other.get(k) != final[k] for k in ('homeScore', 'awayScore'))):
                 return None
         if day not in self.days:
-            self.days[day] = self.db.recent('training-finals-' + league, day, 64)
+            daily = self.db.recent('training-finals-' + league, day, 64)
+            partial = self.db.recent('intraday-finals-' + league, day, 64)
+            self.days[day] = sorted([(s, False) for s in daily] + [(s, True) for s in partial],
+                                    key=lambda item: item[0]['snapshotId'])
         receipts = self.days[day]
-        if len(receipts) == 64:
+        if len(receipts) >= 64:
             return None
         pair = tuple(normalize(row[k]) for k in ('home', 'away'))
         if not all(pair) or pair[0] == pair[1]:
             return None
         proof = None
-        for snap in reversed(receipts):
+        for snap, partial in receipts:
             data, observed = snap['data'], timestamp(snap['ingestedAt'])
             if data.get('sample') or data.get('ok') is not True or not observed or observed > self.now:
                 continue
@@ -79,6 +82,8 @@ class Scoreboards:
                     if names != pair:
                         return None
                     matches.append(game)
+            if partial and not matches:
+                continue  # This game had not finished during the earlier scan.
             if len(matches) != 1:
                 return None
             game = matches[0]
