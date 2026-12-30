@@ -95,6 +95,7 @@ export type TeamHistory = {
 
 export type MarketUpdates = 'scheduled' | 'paused' | 'unavailable';
 export type Game = {
+  researchGap?: 'line_changed' | 'sources';
   researchWindowMinutes?: number | null;
   marketUpdates?: MarketUpdates;
   teamHistory?: TeamHistory;

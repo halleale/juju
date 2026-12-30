@@ -63,6 +63,34 @@ class CardBriefTests(TestCase):
         self.assertIsNone(self.brief([self.quote],self.report,scheduleOnly=True))
         self.assertIsNone(self.brief([self.quote],self.report,sample=True))
 
+    def test_worker_counts_only_visible_web_notes_and_preserves_feed_status(self):
+        from backend.worker import _refresh_coverage
+        with TemporaryDirectory() as tmp:
+            db = Store(Path(tmp)/'coverage.sqlite')
+            db.save('agent-decision','ncaab',self.row,self.now-timedelta(minutes=30))
+            db.save('odds','ncaab:spreads',dict(quotes=[self.quote]),self.now)
+            counts = {'marketSnapshotStatus':'refresh_failed'}
+            receipt = {'leagues':{'ncaab':{'coverage':counts}}}
+            for report, expected in [(self.report,1), (dict(self.report,away='Changed'),0),
+                                     (dict(self.report,line=-2),0), (dict(self.report,sources=[]),0)]:
+                db.save('web-research','ncaab:x',report,self.now)
+                _refresh_coverage(db, receipt, self.now)
+                summary = slate_summary(db,'ncaab',self.now)['leagues']['ncaab']['coverage']
+                for result in (counts, summary):
+                    self.assertEqual(result['withLinkedResearch'],expected)
+                    self.assertEqual(result['withVerifiedContext'],0)
+                    self.assertEqual(result['marketOnly'],1-expected)
+                self.assertEqual(counts['marketSnapshotStatus'],'refresh_failed')
+
+    def test_gap_explanations_are_match_specific(self):
+        from backend.research_view import _research_gap
+        index = spread_index(dict(ingestedAt=self.at,data={'quotes':[self.quote]}),self.now)
+        missing = dict(self.report,state='unavailable',reason='research_missing_native_citations')
+        self.assertEqual(_research_gap(self.row,missing,index,self.now),'sources')
+        self.assertIsNone(_research_gap(self.row,dict(missing,away='Other'),index,self.now))
+        self.assertEqual(_research_gap(self.row,dict(self.report,line=-3),index,self.now),'line_changed')
+        self.assertIsNone(_research_gap(self.row,self.report,index,self.now))
+
     def test_summary_and_detail_match_without_paid_calls(self):
         with TemporaryDirectory() as tmp, patch.dict('os.environ',{},clear=True):
             db = Store(Path(tmp)/'card.sqlite')

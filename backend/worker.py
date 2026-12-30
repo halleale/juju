@@ -87,13 +87,23 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         'leagues': {}, 'skipped': [], 'missed': [], 'alerts': [],
         'reevaluations': [], 'recommendationsEnabled': False,
     }
+    if execution_mode == 'cron' and interval_seconds == 1800:
+        from .providers import timestamp
+        prior = (client.store.latest('scheduler-receipt', 'worker') or {}).get('data', {})
+        previous = timestamp(prior.get('startedAt'))
+        if previous and prior.get('executionMode') == 'cron' and started - previous > timedelta(minutes=40):
+            receipt['previousStartGapSeconds'] = int((started - previous).total_seconds())
+            receipt['alerts'].append({'kind':'cron_gap',
+                'detail':'More than 40 minutes between worker starts. Check deployment and scheduler logs.'})
     if getattr(client, 'launch_time', None):
         receipt['launchedAt'] = client.launch_time.isoformat()
         receipt['dispatchWaitSeconds'] = client.dispatch_wait
     # Public schedule discovery is independent of paid odds quota. Run only
     # inside the live worker lock; a failed source must not stop odds research.
     from .providers import request
-    if collect and client.transport is request and os.getenv('JUJU_PUBLIC_SCHEDULE', '1') == '1':
+    def discover():
+        if not collect or client.transport is not request or os.getenv('JUJU_PUBLIC_SCHEDULE', '1') != '1':
+            return
         from .schedule_feed import collect_one, collect_sites, failure_reason
         receipt['scheduleDiscovery'] = {}
         for league in LEAGUES:
@@ -107,13 +117,20 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                 receipt['basketballSites'][league] = collect_sites(client, league)
             except (ProviderError, ValueError, OSError) as exc:
                 receipt['basketballSites'][league] = failure_reason(exc)
+
+    # A late cron launch has little time left before the hour or half hour.
+    # Use saved fixtures first and defer optional network reads until after scans.
+    defer = execution_mode == 'cron' and interval_seconds == 1800 and started.minute % 30 >= 28
+    if not defer:
+        discover()
+
     def register_after_scans(leagues):
         # Freeze existing briefs before other leagues' context and future
         # game analysis consume the remaining time in the validation window.
         from .validation import register_due
         try:
             early = register_due(client.store, client.clock(), existing_briefs_for=leagues)
-            receipt['earlyRegistrations'] = len(early)
+            receipt['earlyRegistrations'] = receipt.get('earlyRegistrations', 0) + len(early)
         except Exception:
             receipt['alerts'].append({'kind':'validation_retry', 'detail':'Retrying in normal validation pass.'})
 
@@ -121,6 +138,8 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         report = run(client, collect=collect, college_official_notes=college_official_notes,
                      include_context=include_context, locked=True, after_scans=register_after_scans)
     except BudgetExceeded as exc:
+        if defer:
+            discover()
         receipt.update(status='budget_blocked', error=str(exc), finishedAt=client.clock().isoformat())
         if collect and client.transport is request:
             from .collection_control import diagnose_held_quota
@@ -145,12 +164,16 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         _alert(client.store,receipt,client.clock())
         return record_worker_receipt(client.store, receipt, client.clock())
     except (ProviderError, OSError, ValueError) as exc:
+        if defer:
+            discover()
         receipt.update(status='failed', error=str(exc), finishedAt=client.clock().isoformat())
         receipt['alerts'].append({'kind': 'worker_failure', 'detail': str(exc)})
         _record_validation(client, receipt)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
         return record_worker_receipt(client.store, receipt, client.clock())
+    if defer:
+        discover()
     now = client.clock()
     for league in LEAGUES:
         group = report['leagues'][league]
@@ -190,6 +213,13 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     upcoming = saved_upcoming_all(client.store, now)
     if research:
         _research(client, receipt, now, upcoming)
+    try:
+        _refresh_coverage(client.store, receipt, client.clock())
+    except Exception:
+        receipt['alerts'].append({'kind':'coverage_unavailable', 'detail':'Post-research coverage unavailable.'})
+        for group in receipt['leagues'].values():
+            group['coverage']['withLinkedResearch'] = None
+            group['coverage']['marketOnly'] = None
     if upcoming:
         evaluate_slate(client.store, upcoming, now)
     now = client.clock()
@@ -243,6 +273,29 @@ def _training(client, receipt, live):
             receipt['trainingResults'][league] = collect(client, league, limit=4)
         except Exception:
             receipt['trainingResults'][league] = {'status':'unavailable'}
+
+
+def _refresh_coverage(db, receipt, now):
+    # Re-read after research writes. Count only reports the matchup card can show.
+    from .agent_cycle import coverage_receipt
+    from .card_brief import card_brief, report_baseline, spread_index
+    from .research_view import _reader_rows
+    from .web_research import RESEARCH_PROVIDER, cached_research
+    with db.read_scope():
+        for league, group in receipt['leagues'].items():
+            rows = _reader_rows(db, league, now)[0]
+            snap = db.latest('odds', f'{league}:spreads')
+            index = spread_index(snap, now)
+            db.prefetch_latest(RESEARCH_PROVIDER, (f"{league}:{r['eventId']}" for r in rows))
+            linked = set()
+            for row in rows:
+                event = row['eventId']
+                report = report_baseline(db, row, cached_research(db, league, event), now)
+                if (card_brief(row, report, index, now) or {}).get('web'):
+                    linked.add(event)
+            counts = coverage_receipt(snap, rows, now, web_events=linked)
+            for key in ('upcomingBriefs', 'withVerifiedContext', 'withLinkedResearch', 'marketOnly'):
+                group['coverage'][key] = counts[key]
 
 
 def _research(client, receipt, now, upcoming=None):

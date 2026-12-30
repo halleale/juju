@@ -103,10 +103,13 @@ def compose_decision(db, row, now, slate_rows=None):
         'marketCheck': {'pricedIn': None, 'detail': 'Live web research is unavailable.'},
         'supportsSide': 'none',
     }
+    index = spread_index(db.latest('odds', f'{league}:spreads'), now)
+    gap = _research_gap(row, research, index, now)
+    if gap:
+        composed['researchGap'] = gap
     if research.get('state') == 'live' and (not research.get('verification') or needs_refresh(research, now, (composed['currentMarket'].get('consensus') or {}).get('currentLine'))):
         research = {**research, 'state': 'stale', 'reason': 'research_refresh_needed'}
     composed['webResearch'] = research
-    index = spread_index(db.latest('odds', f'{league}:spreads'), now)
     composed['brief'] = card_brief(row, research, index, now)
     composed['pick'] = build_pick(composed, composed['sharpFair'], research, load_settings(db))
     composed['verdictLabel'] = composed['pick']['label']  # Public research remains gated.
@@ -175,6 +178,17 @@ def _reader_rows(db, league, now):
     return list(visible.values()), schedule, excluded
 
 
+def _research_gap(row, report, index, now):
+    if row.get('sample') or not matches_game(report, row):
+        return None
+    if report.get('reason') in ('research_missing_native_citations', 'research_no_usable_evidence'):
+        return 'sources'
+    if report.get('state') == 'live' and report.get('verification') and not needs_refresh(report, now):
+        if needs_refresh(report, now, research_line(row, index)):
+            return 'line_changed'
+    return None
+
+
 def slate_summary(db, league=None, now=None):
     """Read-only, compact list; detailed research is loaded per matchup."""
     now = now or utcnow()
@@ -201,11 +215,16 @@ def slate_summary(db, league=None, now=None):
             card = _slate_card(row)
             report = report_baseline(db, row, cached_research(db, name, row['eventId']), now)
             card['brief'] = card_brief(row, report, index, now)
+            if not (card['brief'] or {}).get('web'):
+                gap = _research_gap(row, report, index, now)
+                if gap:
+                    card['researchGap'] = gap
             if window and not report and not row.get('sample'):
                 card['researchWindowMinutes'] = window
             cards.append(card)
         cards.extend(_slate_card(row) for row in provider + schedule + fallback + public_rows)
-        coverage = coverage_receipt(snap, raw, now, False)
+        linked = {r['eventId'] for r, card in zip(raw, cards) if (card.get('brief') or {}).get('web')}
+        coverage = coverage_receipt(snap, raw, now, web_events=linked)
         captured = timestamp(coverage['marketSnapshotAt'])
         if captured and now - captured > timedelta(hours=6):
             coverage['marketSnapshotStatus'] = 'stale'

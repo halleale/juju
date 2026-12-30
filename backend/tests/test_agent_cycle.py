@@ -203,6 +203,36 @@ class AgentCycleTests(unittest.TestCase):
         missing=coverage_receipt(None,[],self.now)
         self.assertIn('No saved market scan',coverage_caption({'coverage':missing}))
 
+    def test_first_recovered_cron_records_gap_without_rewriting_history(self):
+        from backend.worker import cycle
+        prior = self.now - timedelta(minutes=104)
+        self.store.save('scheduler-receipt','worker',dict(executionMode='cron',startedAt=prior.isoformat()),prior)
+        result = cycle(self.client,research=False,interval_seconds=1800,execution_mode='cron')
+        self.assertEqual(result.get('previousStartGapSeconds'),6240)
+        self.assertIn('cron_gap',[a['kind'] for a in result['alerts']])
+        self.now += timedelta(minutes=30)
+        again = cycle(self.client,research=False,interval_seconds=1800,execution_mode='cron')
+        self.assertNotIn('previousStartGapSeconds',again)
+
+    def test_due_scans_register_before_nonurgent_calls(self):
+        from unittest.mock import patch
+        import os
+        self.now = self.start - timedelta(minutes=65)
+        self.client.events = self.quotes
+        calls = []
+        def odds(league, scope, **kwargs):
+            calls.append(league)
+            self.store.save('odds',league+':spreads',{'quotes':self.quotes(league)},self.now)
+            return self.store.latest('odds',league+':spreads')
+        self.client.odds = odds
+        plans = {name:dict(kind='validation' if name!='nfl' else 'full',skip=False,markets='spreads',ttl=0)
+                 for name in ('nfl','nba','ncaab')}
+        with patch.dict(os.environ,{'JUJU_STAGING_ODDS_PILOT':'1'}), \
+                patch('backend.agent_cycle.available_credits',return_value=15000), \
+                patch('backend.poll_plan.allocate_scans',return_value=(plans,set())):
+            run(self.client,collect=True,include_context=False,after_scans=calls.append)
+        self.assertEqual(calls,['nba','ncaab',('nba','ncaab'),'nfl'])
+
     def test_pilot_low_budget_still_captures_cutoff_spreads(self):
         from unittest.mock import patch
         import os

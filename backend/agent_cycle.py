@@ -374,16 +374,22 @@ def _scan_check(events, snapshot, requested, finished):
     return 'refreshed'
 
 
-def coverage_receipt(snapshot, rows, now, refresh_failed=False):
+def coverage_receipt(snapshot, rows, now, refresh_failed=False, *, web_events=()):
     """A feed receipt, not evidence scoring; collection and freshness are independent."""
     captured=timestamp((snapshot or {}).get('ingestedAt'))
     has_snapshot=bool(captured and captured<=now)
     matches=len(rows)
-    with_context=sum(bool(r.get('collegeNote') or any(
-        e.get('kind') in ('availability','rest','venue','weather') for e in r.get('evidence',[]))) for r in rows)
+    verified = linked = market_only = 0
+    for row in rows:
+        context = bool(row.get('collegeNote') or any(
+            e.get('kind') in ('availability','rest','venue','weather') for e in row.get('evidence', [])))
+        web = row.get('eventId') in web_events or bool((row.get('brief') or {}).get('web'))
+        verified += context
+        linked += web
+        market_only += not (context or web)
     return {'marketSnapshotStatus': 'refresh_failed' if refresh_failed else 'saved' if has_snapshot else 'not_collected',
             'marketSnapshotAt':captured.isoformat() if has_snapshot else None,
-            'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
+            'upcomingBriefs':matches,'withVerifiedContext':verified,'withLinkedResearch':linked,'marketOnly':market_only}
 
 
 class CycleBudgetExceeded(BudgetExceeded):
@@ -444,15 +450,22 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                 except ProviderError as exc:
                     return league, None, exc
             # Shared quota reconciliation serializes paid provider traffic.
-            for league in (prepared or LEAGUES):
+            def urgent(name):
+                return name in prepared and prepared[name][1]['kind'] == 'validation'
+            order = sorted(prepared or LEAGUES, key=lambda name: not urgent(name))
+            due = []
+            for league in order:
+                # Capture all due leagues before grading any of them. Do not
+                # wait for unrelated full-board or closing calls to finish.
+                if due and not urgent(league):
+                    after_scans(tuple(due))
+                    due.clear()
                 league, snap, error = pull(league)
                 prefetched[league]=(snap, error)
-            if after_scans and prepared:
-                due = tuple(name for name, (_, plan) in prepared.items()
-                            if name in ('nba','ncaab') and plan['kind'] == 'validation'
-                            and prefetched[name][1] is None and prefetched[name][0])
-                if due:
-                    after_scans(due)
+                if after_scans and urgent(league) and league in ('nba','ncaab') and snap and not error:
+                    due.append(league)
+            if due:
+                after_scans(tuple(due))
         for league in LEAGUES:
             warnings=[]
             odds_refresh_failed=False

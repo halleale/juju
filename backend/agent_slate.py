@@ -520,6 +520,7 @@ def coverage_caption(group):
         feed='Latest market scan is a saved snapshot, not a live quote.'
     when=c.get('marketSnapshotAt')
     stats=(f'<p>When checked, {c["withVerifiedContext"]} of {c["upcomingBriefs"]} saved briefs had verified context. '
+           f'{c.get("withLinkedResearch", 0)} had source-linked AI research. '
            f'{c["marketOnly"]} show market data only.</p>') if c['upcomingBriefs'] else ''
     return (f'<div class="college-part" aria-label="Research coverage">{stats}<p class="stamp">{feed}'
             +(f' Scan saved {time(when)}.' if when else '')+'</p></div>')
