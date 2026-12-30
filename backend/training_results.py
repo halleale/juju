@@ -8,6 +8,23 @@ from .providers import ProviderError, timestamp
 from .schedule_feed import ET, failure_reason, normalize, parse, source_url
 
 
+def _archive_days(db, league, now):
+    # Only a reviewed regular-season import may narrow the backfill queue.
+    # This does not alter the model lookback or claim full scoreboard coverage.
+    from .season_archive import FILES, SOURCE, url
+    snapshot = db.latest(SOURCE, league)
+    if not snapshot:
+        return set()
+    data = snapshot['data']
+    at = timestamp(snapshot.get('ingestedAt'))
+    if (not at or at > now or data.get('sample') or data.get('league') != league
+            or data.get('digest') != FILES[league][3] or data.get('sourceUrl') != url(league)):
+        return set()
+    return {game['sourceDay'] for game in data.get('games', [])
+            if (tip := timestamp(game.get('kickoff'))) and tip < at
+            and tip.astimezone(ET).date().isoformat() == game.get('sourceDay')}
+
+
 def _dates(db, league, now):
     """Read retry metadata without loading an entire season into the worker."""
     local = now.astimezone(ET)
@@ -37,8 +54,15 @@ def collect(client, league, *, limit=2):
     # Freshly completed dates take precedence over retries of older archives.
     newest = (now.astimezone(ET).date() - timedelta(days=1)).isoformat()
     fresh = [newest] if newest in unseen else []
-    queue = fresh + retry[:1] + [day for day in unseen if day != newest] + retry[1:]
-    summary = {'dates': 0, 'games': 0, 'failed': 0, 'windowDays': CONFIG[league][0]}
+    archived = _archive_days(client.store, league, now)
+    first = min(archived, default=None)
+    # Don't keep probing offseason dates or retry failed dates already
+    # represented in the archive. Still try each in-season date once.
+    pending = [day for day in unseen if day != newest and (not first or day >= first)]
+    retries = [day for day in retry if day not in archived and (not first or day >= first)]
+    queue = fresh + retries[:1] + pending + retries[1:]
+    summary = {'dates': 0, 'games': 0, 'failed': 0, 'windowDays': CONFIG[league][0],
+               'archiveFirstDay': first, 'deferredDates': len(unseen) + len(retry) - len(queue)}
     denied = {'http_401','http_403','http_429'}
     for item in client.store.recent(provider, limit=32):
         at = timestamp(item['ingestedAt'])

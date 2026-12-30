@@ -36,6 +36,9 @@ describe('research UI', () => {
     expect(researchTiming(game,tip-165*60000)).toContain('window open ·');
     expect(researchTiming(game,tip-9*60000)).toContain('window closed');
     expect(researchTiming(game,tip)).toBeNull();
+    expect(researchTiming({...game,researchGap:'line_changed'},tip-60000)).toContain('spread moved');
+    expect(researchTiming({...game,researchGap:'sources'},tip-60000)).toContain('usable sources');
+    expect(researchTiming({...game,researchGap:'sources',scheduleChanged:true},tip-60000)).toBeNull();
     for(const change of [{sample:true},{scheduleOnly:true},{marketUpdates:'paused' as const},
         {researchWindowMinutes:null},{webResearch:{state:'stale'}},{webResearch:{state:'live'}}]) {
       expect(researchTiming({...game,...change},before)).toBeNull();

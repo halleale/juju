@@ -77,6 +77,29 @@ class TrainingCoverageTests(TestCase):
         self.assertEqual(len(calls),2)
         self.assertIn('dates=20261226',calls[-1])
 
+    def test_archive_filters_offseason_and_retries_but_preserves_new_finals(self):
+        from backend.season_archive import FILES, SOURCE, url
+        from backend.schedule_feed import ET
+        first = NOW - timedelta(days=3)
+        day = first.astimezone(ET).date().isoformat()
+        data = dict(league='nba',digest=FILES['nba'][3],sourceUrl=url('nba'),
+                    games=[dict(sourceDay=day,kickoff=first.isoformat())])
+        self.db.save(SOURCE,'nba',data,NOW-timedelta(hours=1))
+        self.db.save('training-finals-nba',day,dict(ok=False,reason='http_403'),NOW-timedelta(hours=9))
+        calls = []
+        def offline(link):
+            calls.append(link)
+            raise ProviderError('offline')
+        client = Providers(self.db,offline,lambda:NOW)
+        result = collect(client,'nba',limit=4)
+        self.assertEqual(result['archiveFirstDay'],day)
+        self.assertEqual(result['deferredDates'],88)
+        self.assertEqual(len(calls),2)
+        self.assertIn('dates=20261225',calls[0])
+        self.assertIn('dates=20261224',calls[1])
+        self.db.save(SOURCE,'nba',dict(data,digest='wrong'),NOW)
+        self.assertIsNone(collect(client,'nba')['archiveFirstDay'])
+
     def test_full_model_lookback_and_bounded_retry(self):
         from backend.training_results import _dates
         for league, window in [('nba',90),('ncaab',120)]:

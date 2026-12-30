@@ -4,6 +4,11 @@ import { formatKickoff, formatLine, formatOdds } from './format';
 export function researchTiming(game: Game, now = Date.now()): string | null {
   const minutes = game.researchWindowMinutes;
   const tip = Date.parse(game.kickoff);
+  if (game.researchGap && !game.sample && !game.scheduleOnly && !game.scheduleChanged &&
+      !game.brief?.web && tip > now) {
+    if (game.researchGap === 'line_changed') return 'The spread moved since the last report. Check the updated line.';
+    if (game.researchGap === 'sources') return 'The report lacked usable sources, so we withheld it.';
+  }
   if ((minutes !== 110 && minutes !== 165) || game.sample || game.scheduleOnly || game.scheduleChanged ||
       game.brief?.web || (game.marketUpdates && game.marketUpdates !== 'scheduled') ||
       (game.webResearch && game.webResearch.reason !== 'not_researched') ||

@@ -565,7 +565,7 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> : <PickPanel game={game} enabled={enabled} compact/>}
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
-    {timing && !highlight && <p className="meta">{timing}</p>}
+    {timing && (!highlight || game.researchGap) && <p className="meta">{timing}</p>}
     <span className="card-cta">{game.scheduleOnly?'View matchup':'View research'} <span>→</span></span>
   </Link></article>;
 }
