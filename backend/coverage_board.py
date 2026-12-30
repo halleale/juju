@@ -25,7 +25,13 @@ def recent_by_event(db, provider, now):
     return result
 
 
+def _window(db):
+    value = ((db.latest('scheduler-receipt','worker') or {}).get('data') or {}).get('researchWindowMinutes')
+    return value if type(value) is int and value in (110, 165) else 110
+
+
 def coverage(db, now):
+    window = _window(db)
     reports = recent_by_event(db, 'web-research', now)
     games, totals = [], {}
     for league in ('nba','ncaab','nfl'):
@@ -53,7 +59,7 @@ def coverage(db, now):
             ambiguous = identity(row) in conflicts
             pair = not ambiguous and bool(_pairs(offers[event], row, now))
             report = filtered_report(reports.get((league, event)))
-            research = 'Later' if tip - now > timedelta(minutes=110) else 'Missing'
+            research = 'Later' if tip - now > timedelta(minutes=window) else 'Missing'
             if not ambiguous and matches_game(report, row):
                 if report.get('state') == 'live' and report.get('verification'):
                     research = 'Refresh due' if needs_refresh(report, now, research_line(row,index)) else 'Current'
@@ -113,13 +119,17 @@ def collection_summary(db, now):
     else:
         state = 'Collection completed'
     parts = [state, f'Last completed run started {started.astimezone(ET):%a %I:%M %p} ET']
+    for league, result in (last.get('seasonArchive') or {}).items():
+        count = result.get('games')
+        note = f'{count} finals' if type(count) is int else 'unavailable'
+        parts.append(f'{league.upper()} season archive: {note}')
     for league, result in (last.get('trainingResults') or {}).items():
         if 'windowDays' in result:
             parts.append(f"{league.upper()} history: {result['successfulDates']} dates checked, "
                          f"{result['pendingRetry']} to retry, {result['unseenDates']} remaining")
         until = timestamp(result.get('backfillHeldUntil'))
         if until and until > now:
-            parts.append(f"{league.upper()} history paused until {until.astimezone(ET):%I:%M %p} ET "
+            parts.append(f"{league.upper()} daily history paused until {until.astimezone(ET):%I:%M %p} ET "
                          f"({result.get('holdReason', 'source unavailable')})")
     return ' · '.join(parts)
 
@@ -155,7 +165,7 @@ small{{display:block;margin-bottom:4px}}article{{grid-template-columns:2.6fr 1fr
 <p>Next 24 hours · {now.astimezone(ET):%b %d, %I:%M %p} ET · <a href="/api/ops/coverage">Refresh</a></p>
 <p>{escape(collection_summary(db, now))}</p><header>{cards}</header><p>{breakdown}</p><p>Each game is grouped by how it was found. A saved brief can have expired prices.
 Saved data only. A fresh spread requires both sides at one book.
-Research opens 110 minutes before tip. Validation runs 75–60 minutes before tip.
+Research opens {_window(db)} minutes before tip. Validation runs 75–60 minutes before tip.
 An evaluation can result in a pass. Picks remain private.</p>
 <p>Training finals · NBA {totals['nba']} · NCAAB {totals['ncaab']}. Minimum 20 per league and 3 per team.
 Team counts appear away / home. Venue shows the latest scoreboard observation.</p>

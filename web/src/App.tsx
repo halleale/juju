@@ -10,7 +10,7 @@ import {
 } from './format';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { bookLabel, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { bookLabel, researchTiming, discoverResearch, feedLabel, gameSignal, hasResearch, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
 } from './types';
@@ -472,6 +472,7 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
     link.current?.focus({preventScroll:true});
     window.scrollTo(0,scroll);
   },[returnTo,path,id]);
+  const timing = researchTiming(game);
   const highlight = game.brief?.web || game.brief?.move;
   const book = game.featuredOffer?.bookKey;
   const offers = (game.offers || []).filter(o => o.bookKey === book);
@@ -490,6 +491,7 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
     </div> : <PickPanel game={game} enabled={enabled} compact/>}
     <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
     
+    {timing && !highlight && <p className="meta">{timing}</p>}
     <span className="card-cta">{game.scheduleOnly?'View matchup':'View research'} <span>→</span></span>
   </Link></article>;
 }
@@ -598,6 +600,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   const hasHistory = market?.state === 'observed' && citedBook && market.books?.[citedBook];
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
   const research = game.webResearch;
+  const timing = researchTiming(game);
   const sourcedClaims = [...(research?.injuries || []), ...(research?.situational || []), ...(research?.matchup || [])];
   return <article>
     <Link className="back" to={backTo}>← Slate</Link>
@@ -611,6 +614,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       } : undefined}/>}
       <PickPanel game={game} compact={!!game.brief && !game.publishPicks}/>
       <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([game.reasoning?.thesis,game.thesis?.bull])}</h1></div>
+      {timing && <p className="meta">{timing}</p>}
       <div className="research-factors"><div><span>Matchup context</span><strong>{coverageLabel(game)}</strong></div><div><span>Market history</span><strong>{market?.state==='observed'?'Saved lines':'Unavailable'}</strong></div><div><span>Player availability</span><strong>{availability.length?'Saved reports':'Not verified'}</strong></div></div>
       <div className="hero-metrics">
         <div className="metric"><span>Brief saved</span><strong title={formatKickoff(game.savedAt)}>{relativeAge(game.savedAt)}</strong></div>
@@ -643,7 +647,7 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
         <section className="panel"><h3>Research activity</h3><ol className="activity-list"><li><strong>Brief saved</strong><small>{formatKickoff(game.savedAt)} · {coverageLabel(game)}</small></li>{game.latestReeval?.at && <li><strong>Research rechecked</strong><small>{formatKickoff(game.latestReeval.at)} · {game.latestReeval.trigger?.replaceAll('_',' ') || 'Saved recheck'}</small></li>}{game.nextCheck?.detail && <li><strong>{game.nextCheck.status === 'resolved' ? 'Follow-up resolved' : 'Research follow-up'}</strong><small>{game.nextCheck.detail}</small></li>}</ol></section>
         <section className="panel"><h3>Player availability</h3>{availability.length ? <ul className="evidence-list">{availability.map((item,i) => <li key={i}>{String(item.detail || item.kind)}<Sources urls={typeof item.sourceUrl === 'string' ? [item.sourceUrl] : []}/></li>)}</ul> : <p className="empty">No verified player availability in the saved briefing. Missing reports do not mean healthy.</p>}{!!game.latestReeval?.availability?.length && <><h4>At last recheck</h4><p className="meta">Saved update, not a current status guarantee.</p><ul className="evidence-list">{game.latestReeval.availability.map((item,i) => <li key={i}>{item.detail}<Sources urls={item.sourceUrl ? [item.sourceUrl] : []}/></li>)}</ul></>}</section>
         <TeamHistoryPanel game={game}/>
-        <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
+        <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : timing || 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p><p>{timing ? 'Only findings with supporting sources appear here.' : research?.summary || 'No web research saved.'}</p>{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>
       </div>}
     </div>
     <div role="tabpanel" id="panel-market" hidden={tab!=='market'} tabIndex={0} aria-labelledby="tab-market">

@@ -325,15 +325,15 @@ def research_game(db, game, now, transport=None, force=False):
 
 def refresh_slate_research(db, games, now, transport=None):
     """Research a short list of upcoming games. Failures stay local to each game."""
+    from .ai_budget import research_window_minutes
+    horizon = timedelta(minutes=research_window_minutes())
     ranked = []
     for game in games or []:
         tip = timestamp(game.get('kickoff'))
         if game.get('sample') or not tip or tip <= now or tip - now > WINDOW:
             continue
-        # The production ledger only permits paid research 10–110 minutes
-        # before kickoff. Rank eligible games first rather than allowing
-        # out-of-window movers to occupy the entire six-game attempt budget.
-        if transport is None and not timedelta(minutes=10) <= tip - now <= timedelta(minutes=110):
+        # Apply the same window as the ledger before ranking any fixtures.
+        if transport is None and not timedelta(minutes=10) <= tip - now <= horizon:
             continue
         saved = cached_research(db, game.get('league'), game.get('eventId'))
         if matches_game(saved, game):
@@ -384,7 +384,9 @@ def refresh_slate_research(db, games, now, transport=None):
             if not external:
                 return (turn,)
             tip = timestamp(game['kickoff'])
-            return (tip - now >= timedelta(minutes=40), turn, tip)
+            # Give existing near-tip work priority over newly eligible fixtures.
+            left = tip - now
+            return (left >= timedelta(minutes=40), left > timedelta(minutes=110), turn, tip)
 
         for _, game in sorted(queue, key=priority):
             if len(results) >= limit:

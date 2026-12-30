@@ -33,6 +33,19 @@ class OperationsTests(TestCase):
         self.receipt(self.now,mode='saved_replay')
         self.assertTrue(worker_health(self.db,self.now)['collectionHeld'])
 
+    def test_half_hour_dispatch_deadline_and_public_research_timing(self):
+        from backend.operational_status import research_window
+        self.receipt(self.now, mode='live', executionMode='cron', intervalHintSeconds=1800,
+                     startedAt=(self.now-timedelta(minutes=5)).isoformat(), researchWindowMinutes=165)
+        at = self.now+timedelta(minutes=35)
+        self.assertEqual(research_window(worker_health(self.db,at)),165)
+        later = at+timedelta(seconds=1)
+        health = worker_health(self.db,later)
+        self.assertEqual(health['state'],'stale')
+        self.assertIsNone(research_window(health))
+        self.receipt(later, mode='live', executionMode='cron', intervalHintSeconds=1800)
+        self.assertIsNone(research_window(worker_health(self.db,later)))
+
     def test_budget_blocked_cron_reports_healthy_worker_not_live_collection(self):
         self.receipt(self.now, mode='live', status='budget_blocked',
                      executionMode='cron', intervalHintSeconds=1800, validationStatus='ok')

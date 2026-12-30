@@ -64,6 +64,30 @@ class ProspectiveTests(TestCase):
         self.assertEqual([r['eventId'] for r in register_due(self.db,later)],['second'])
         self.assertEqual(self.db.latest('agent-validation-ncaab','game')['data']['registeredAt'],self.now.isoformat())
 
+    def test_archive_forecast_requires_separate_matching_postgame_grade(self):
+        from backend.season_archive import FILES, SOURCE, url
+        from backend.schedule_feed import ET
+        self.setup_game(history=False)
+        games = []
+        for i in range(25):
+            tip = self.now-timedelta(days=i+1)
+            games.append(dict(eventId=f'espn:ncaab:{100+i}', home='Home', away='Away',
+                              kickoff=tip.isoformat(), sourceDay=tip.astimezone(ET).date().isoformat(),
+                              homeScore=70+i%5, awayScore=65+i%4, neutral=False))
+        self.db.save(SOURCE,'ncaab',dict(league='ncaab', digest=FILES['ncaab'][3],
+                     sourceUrl=url('ncaab'), games=games), self.now-timedelta(hours=1))
+        frozen = register_due(self.db,self.now)[0]
+        self.assertEqual(frozen['historyEvidence']['archiveGames'],25)
+        self.assertIn(frozen['status'], {'test_pass','test_lean'})
+        self.assertFalse(frozen['publishPicks'])
+        later = self.tip+timedelta(hours=3)
+        grade_due(self.db,later)
+        self.assertEqual(report(self.db,'ncaab',later)['pendingGrades'],1)
+        final = dict(self.row, homeScore=90, awayScore=70, providerUpdatedAt=later.isoformat())
+        self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        grade_due(self.db,later)
+        self.assertEqual(report(self.db,'ncaab',later)['models'][0]['samples'],1)
+
     def test_cutoff_registers_one_separate_actual_forecast_and_grades_exact_offer(self):
         self.setup_game()
         registered = register_due(self.db, self.now)

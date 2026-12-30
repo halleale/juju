@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
+  it('shows worker-reported timing only for eligible upcoming games missing research', () => {
+    const game = {...base, researchWindowMinutes:165};
+    const tip = Date.parse(game.kickoff);
+    const before = tip - 166*60000;
+    expect(researchTiming(game,before)).toContain('window opens');
+    expect(researchTiming(game,tip-165*60000)).toContain('window open ·');
+    expect(researchTiming(game,tip-9*60000)).toContain('window closed');
+    expect(researchTiming(game,tip)).toBeNull();
+    for(const change of [{sample:true},{scheduleOnly:true},{marketUpdates:'paused' as const},
+        {researchWindowMinutes:null},{webResearch:{state:'stale'}},{webResearch:{state:'live'}}]) {
+      expect(researchTiming({...game,...change},before)).toBeNull();
+    }
+  });
   it('does not promote samples or past games into daily research', () => {
     const changed = {...base, latestReeval: {diff: {flipped: true}}};
     expect(relevantGames([changed, {...changed, sample: true}, {...changed, kickoff: '2026-12-25T18:00:00Z'}], '2026-12-26T12:00:00Z')).toEqual([changed]);

@@ -366,6 +366,24 @@ class BudgetTests(TestCase):
                 self.run_fake('b')
         self.assertEqual(len(self.calls),1)
 
+    def test_early_window_is_provider_only_and_preserves_near_tip_priority(self):
+        from backend.web_research import refresh_slate_research
+        self.provision()
+        early = dict(game('early'),kickoff=(NOW+timedelta(minutes=165)).isoformat(),materialMove=True)
+        far = dict(game('far'),kickoff=(NOW+timedelta(minutes=166)).isoformat())
+        with self.assertRaisesRegex(ResearchHeld,'outside_pregame_window'):
+            execute(self.db,early,'p',NOW,'k',offline_transport=self.fake)
+        with patch.dict(os.environ,{'JUJU_STAGING_RESEARCH_PILOT':'1','JUJU_AI_SPEND_CONTROL':'openai'}):
+            with patch('backend.web_research.research_game',side_effect=lambda db,g,t: dict(g,state='live')):
+                results=refresh_slate_research(self.db,[early,far,game('near')],NOW)
+                self.assertEqual([r['eventId'] for r in results],['near','early'])
+            with self.assertRaisesRegex(ResearchHeld,'outside_pregame_window'):
+                execute(self.db,far,'p',NOW,'k',offline_transport=self.fake)
+            execute(self.db,early,'p',NOW,'k',offline_transport=self.fake)
+            with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                execute(self.db,early,'p',NOW,'k',offline_transport=self.fake)
+        self.assertEqual(len(self.calls),1)
+
     def test_provider_queue_handles_peak_skips_missing_evidence_and_stops_on_outage(self):
         from backend.web_research import refresh_slate_research
         games = [dict(game(str(i)),league='ncaab') for i in range(20)]

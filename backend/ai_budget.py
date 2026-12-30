@@ -212,6 +212,11 @@ def provider_managed():
             and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1')
 
 
+def research_window_minutes():
+    # Allow two more half-hour cycles while keeping reports inside the three-hour TTL.
+    return 165 if provider_managed() else 110
+
+
 def reconcile_search_receipts(store):
     """Retain the full original debit and evidence. Never retry or publish."""
     if store.backend != 'sqlite' and not (live_worker() and worker_owns_cycle()
@@ -242,7 +247,7 @@ def _reserve(store, game, now, body):
     if league not in {'nfl','nba','ncaab'} or not isinstance(eid,str) or not re.fullmatch(r'[a-zA-Z0-9:_-]{1,128}',eid):
         raise ResearchHeld('research_invalid_game_identity')
     tip = _time(game.get('kickoff'))
-    if not timedelta(minutes=10) <= tip-now <= timedelta(minutes=110):
+    if not timedelta(minutes=10) <= tip-now <= timedelta(minutes=research_window_minutes()):
         raise ResearchHeld('research_outside_pregame_window')
     key = f'{league}:{eid}'
     external = provider_managed()
