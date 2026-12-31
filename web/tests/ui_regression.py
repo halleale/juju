@@ -411,10 +411,12 @@ def pick_presentation(browser):
     try:
         f.data["recommendationsEnabled"] = True
         game_row = f.data["leagues"]["nfl"]["games"][0]
-        game_row.update(publishPicks=True, recommendationsEnabled=True, pick={
+        f.data["marketUpdates"] = "scheduled"
+        game_row.update(marketUpdates="scheduled", publishPicks=True, recommendationsEnabled=True, pick={
             "tier": "PLAY", "label": "PLAY", "market": "Spread", "modelValidated": True,
             "recommendationsEnabled": True, "selection": game_row["away"], "line": 3.5,
-            "odds": -110, "bookKey": "fanduel", "why": "Synthetic validated pick fixture only."
+            "odds": -110, "bookKey": "fanduel", "why": "Synthetic validated pick fixture only.",
+            "coverProbability": .56, "countercase": "Synthetic risk."
         })
         # A stored draft must never surface just because odds and a PLAY tier exist.
         other = f.data["leagues"]["nba"]["games"][0]
@@ -429,14 +431,21 @@ def pick_presentation(browser):
         expect(page.locator(".hero .pick-title")).to_have_text("NFL Fixture Away 00 +3.5")
         expect(page.get_by_text("Synthetic validated pick fixture only.", exact=False)).to_be_visible()
         no_overflow(page)
+        for offer in game_row["offers"]:
+            offer["capturedAt"] = (NOW-timedelta(minutes=6)).isoformat()
+        for path in ["/games", "/games/nfl/nfl-0"]:
+            page.goto(ORIGIN + path)
+            expect(page.get_by_text("No published pick", exact=True).first).to_be_visible()
+            expect(page.locator(".pick-play")).to_have_count(0)
+        for offer in game_row["offers"]:
+            offer["capturedAt"] = AT
         # A direct link must respect the same gate, even if a draft has a PLAY tier.
         page.goto(ORIGIN + "/games/nba/nba-0")
         expect(page.locator(".hero .pick-title")).to_have_text("No published pick")
         expect(page.locator(".hero .pick-price")).to_have_count(0)
         expect(page.locator(".hero .pick-panel")).to_contain_text("Forecast skipped. No current spread")
         no_overflow(page)
-        f.data["marketUpdates"] = "scheduled"
-        game_row["pick"].update(coverProbability=.56, countercase="Synthetic risk.")
+
         page.goto(ORIGIN)
         expect(page.locator(".today-group .pick-play")).to_have_count(1)
         expect(page.get_by_text("Synthetic validated pick fixture only.", exact=False)).to_be_visible()
@@ -733,6 +742,10 @@ def auth_and_accessibility(browser):
     try:
         page.goto(ORIGIN + "/games")
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
+        expect(page.get_by_role("heading", name="Sign in to Juju")).to_be_visible()
+        expect(page.get_by_role("navigation")).to_have_count(0)
+        assert not f.hits["slate"] and not f.hits["push/config"]
+        page.screenshot(path=str(OUT / "welcome-320.png"))
         no_overflow(page)
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
         page.get_by_role("button", name="Email me a sign-in link").click()
@@ -782,8 +795,13 @@ def auth_and_accessibility(browser):
         sign_out = page.get_by_role("button", name="Sign out")
         rect = sign_out.bounding_box()
         assert rect and min(rect["width"], rect["height"]) >= 44
+        before_logout = f.hits.copy()
         sign_out.click()
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
+        expect(page.get_by_role("heading", name="Sign in to Juju")).to_be_visible()
+        expect(page.get_by_role("navigation")).to_have_count(0)
+        for endpoint in ("slate", "push/config"):
+            assert f.hits[endpoint] == before_logout[endpoint]
         expect(page.locator(".game-card")).to_have_count(0)
         no_overflow(page)
         f.check()

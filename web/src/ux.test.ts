@@ -65,8 +65,9 @@ describe('research UI', () => {
 describe('pick presentation', () => {
   const now = Date.parse('2026-12-26T12:00:00Z');
   const published: Game = {...base, publishPicks:true, recommendationsEnabled:true,
+    offers:[{selection:'Away',line:3.5,odds:-110,bookKey:'fanduel',capturedAt:new Date(now).toISOString()}],
     pick:{tier:'PLAY',label:'PLAY',market:'Spread',modelValidated:true,recommendationsEnabled:true,
-      selection:'Away',line:3.5,odds:-110,bookKey:'fanduel'}};
+      selection:'Away',line:3.5,odds:-110,bookKey:'fanduel',coverProbability:.55,why:'Reason',countercase:'Risk'}};
   it('never infers picks from saved odds, research labels, or shadow output', () => {
     expect(pickSummary({...base,featuredOffer:{selection:'Home',line:-3.5,odds:-110},verdictLabel:'PLAY',shadowLeanStatus:'test_lean'},true,now).title).toBe('No published pick');
     expect(pickSummary({...published,recommendationsEnabled:false},true,now).title).toBe('No published pick');
@@ -134,6 +135,16 @@ describe('picks board',()=>{
   const pick={...offer,tier:'PLAY',label:'Play',market:'Spread',modelValidated:true,
     recommendationsEnabled:true,coverProbability:.55,why:'Reason',countercase:'Risk'} as const;
   const game:Game={...base,publishPicks:true,recommendationsEnabled:true,offers:[offer],pick};
+  it('expires cards and details at the same boundary as the board',()=>{
+    expect(pickSummary(game,true,now+300000).status).toBe('play');
+    for(const at of [now-1,now+300001,NaN]) expect(pickSummary(game,true,at).status).toBe('unpublished');
+    for(const row of [{...game,offers:[offer,offer]}, {...game,marketUpdates:'paused' as const},
+      {...game,currentMarket:{state:'observed',selection:'Away',books:{fanduel:{latestSaved:{
+        observedAt:new Date(now+50).toISOString(),line:3.5,odds:-120}}}}}]) {
+      expect(pickSummary(row,true,now+100).status).toBe('unpublished');
+      expect(rankedPicks([row],true,now+100)).toEqual([]);
+    }
+  });
   it('orders by tier then probability',()=>{
     const games:Game[]=[game,{...game,eventId:'y',pick:{...pick,tier:'LEAN',coverProbability:.6}},
       {...game,eventId:'z',pick:{...pick,coverProbability:.57}}];

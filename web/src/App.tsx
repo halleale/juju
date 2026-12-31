@@ -13,7 +13,7 @@ import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
 import { TOPICS, watchUpdates, type Topic } from './alerts';
 import { usePushAlerts } from './push';
-import { rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { latestBookQuote, quoteLifetime, rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, PerformanceResponse, SlateResponse,
 } from './types';
@@ -59,7 +59,7 @@ function WatchButton({league,eventId}: {league: string; eventId: string}) {
 function Skeleton({count=3}: {count?:number}) {
   return <div className="cards" role="status" aria-label="Loading research">{Array.from({length:count},(_,i)=><div className="skeleton-card" key={i}><span/><span/><span/></div>)}</div>;
 }
-export default function App() {
+function AppShell({session}:{session:React.ReactNode}) {
   const [ids,setIds] = useState<string[]>(() => {try {return parseWatchlist(localStorage.getItem(WATCH_KEY));} catch {return [];}});
   useEffect(()=>{try {localStorage.setItem(WATCH_KEY,JSON.stringify(ids));} catch {/* private storage unavailable */}},[ids]);
   const toggle = (id:string) => setIds(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id].slice(-100));
@@ -82,7 +82,7 @@ export default function App() {
           <h1 className="brand">juju<span>.</span></h1>
           <p className="kicker">Independent sports research</p>
         </div>
-        <div className="header-actions"><LoginBox /><Link to="/feed" className="icon-button" aria-label="Research updates"><Icon name="bell"/></Link><Link to="/settings" className="icon-button" aria-label="Settings and diagnostics"><Icon name="settings"/></Link></div>
+        <div className="header-actions">{session}<Link to="/feed" className="icon-button" aria-label="Research updates"><Icon name="bell"/></Link><Link to="/settings" className="icon-button" aria-label="Settings and diagnostics"><Icon name="settings"/></Link></div>
       </header>
       <nav className="desktop-nav" aria-label="Primary">
         {NAV.map((item) => (
@@ -117,7 +117,8 @@ export default function App() {
   );
 }
 
-function LoginBox() {
+export default function App() {
+  const [auth,setAuth]=useState<'loading'|'ready'|'failed'>('loading');
   const [enabled, setEnabled] = useState(false);
   const [hosted, setHosted] = useState(false);
   const [emailEnabled, setEmailEnabled] = useState(false);
@@ -155,55 +156,70 @@ function LoginBox() {
       }
     }
     authStatus().then((status) => {
+      setAuth('ready');
       setEnabled(status.loginEnabled);
       setEmailEnabled(Boolean(status.emailLoginEnabled));
       setEmailRequired(Boolean(status.emailLoginRequired));
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
-    }).catch(() => setEnabled(false));
+    }).catch(() => setAuth('failed'));
   }, []);
-  if (hosted) return <p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>;
-  if (viewer) return <div className="session"><span>Signed in</span> <button type="button" onClick={async () => {
+  if(auth==='loading') return <main className="welcome"><p role="status">Opening Juju…</p></main>;
+  if(auth==='failed') return <main className="welcome"><section className="panel">
+    <h1>Couldn’t check your session</h1><button className="chip" onClick={()=>window.location.reload()}>Retry</button>
+  </section></main>;
+  if (hosted) return <AppShell session={<p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>}/>;
+  if (viewer) return <AppShell session={<div className="session"><span>Signed in</span> <button type="button" onClick={async () => {
     try { await logout(); window.location.reload(); } catch { setMessage('Could not sign out. Try again.'); }
-  }}>Sign out</button>{message && <p role="alert">{message}</p>}</div>;
-  if (emailRequired && !emailEnabled) return <p role="alert" className="session">Email sign-in is temporarily unavailable.</p>;
-  if (emailEnabled) return <form className="login" onSubmit={async (event) => {
-    event.preventDefault();
-    setBusy(true);
-    setMessage('');
-    try {
-      await requestEmailCode(email);
-      setLinkSent(true);
-      setMessage('Check your email for a one-time sign-in link.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Sign-in failed. Try again.');
-    } finally { setBusy(false); }
-  }}>
-    <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
-      readOnly={linkSent} onChange={(e) => setEmail(e.target.value)} />
-    {!linkSent && <button type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Email me a sign-in link'}</button>}
-    {linkSent && <button type="button" disabled={busy} onClick={() => { setLinkSent(false); setMessage(''); }}>Change email or resend</button>}
-    {message && <p className="muted" role="status">{message}</p>}
-  </form>;
-  if (!enabled) return <p className="session">Local research session</p>;
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    try {
-      await login(username, password);
-      setPassword('');
-      window.location.reload();
-    } catch {
-      setMessage('Sign-in failed');
+  }}>Sign out</button>{message && <p role="alert">{message}</p>}</div>}/>;
+  if(!enabled && !emailRequired && !emailEnabled) return <AppShell session={<p className="session">Local research session</p>}/>;
+  return <main className="welcome"><section className="panel">
+    <div className="brand">juju<span>.</span></div>
+    <h1>{linkSent?'Check your inbox':'Sign in to Juju'}</h1>
+    {!linkSent && <p>Follow games, compare lines and read pregame research for the NFL, NBA and college basketball.</p>}
+    {signInForm()}
+  </section></main>;
+
+  function signInForm() {
+    if (emailRequired && !emailEnabled) return <p role="alert" className="session">Email sign-in is temporarily unavailable.</p>;
+    if (emailEnabled) return <form className="login" onSubmit={async (event) => {
+      event.preventDefault();
+      setBusy(true);
+      setMessage('');
+      try {
+        await requestEmailCode(email);
+        setLinkSent(true);
+        setMessage('Check your email for a one-time sign-in link.');
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : 'Sign-in failed. Try again.');
+      } finally { setBusy(false); }
+    }}>
+      <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
+        readOnly={linkSent} onChange={(e) => setEmail(e.target.value)} />
+      {!linkSent && <button type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Email me a sign-in link'}</button>}
+      {linkSent && <button type="button" disabled={busy} onClick={() => { setLinkSent(false); setMessage(''); }}>Change email or resend</button>}
+      {message && <p className="muted" role="status">{message}</p>}
+    </form>;
+
+    async function onSubmit(event: FormEvent) {
+      event.preventDefault();
+      try {
+        await login(username, password);
+        setPassword('');
+        window.location.reload();
+      } catch {
+        setMessage('Sign-in failed');
+      }
     }
+    return (
+      <form className="login" onSubmit={onSubmit}>
+        <input aria-label="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input aria-label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <button type="submit">Sign in</button>
+        {message && <p className="muted">{message}</p>}
+      </form>
+    );
   }
-  return (
-    <form className="login" onSubmit={onSubmit}>
-      <input aria-label="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
-      <input aria-label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-      <button type="submit">Sign in</button>
-      {message && <p className="muted">{message}</p>}
-    </form>
-  );
 }
 
 function coverageLabel(game: Game) {
@@ -230,14 +246,30 @@ function VerdictBadge({ game }: { game: Game }) {
   return <span className={`badge signal-${signal.tone}`}>{signal.label}</span>;
 }
 
+// Recheck when a quote expires, including after a background tab resumes.
+function useExpiry(deadline:number) {
+  const [,tick]=useState(0);
+  useEffect(()=>{
+    if(!Number.isFinite(deadline)) return;
+    const refresh=()=>tick(n=>n+1);
+    const timer=window.setTimeout(refresh,Math.max(0,deadline-Date.now()));
+    document.addEventListener('visibilitychange',refresh);
+    return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
+  },[deadline]);
+}
+
 function PickPanel({game, compact=false, enabled=true}: {game:Game;compact?:boolean;enabled?:boolean}) {
   const summary=pickSummary(game,enabled);
+  useExpiry(summary.captured===undefined ? NaN : Math.min(Date.parse(game.kickoff),summary.captured+quoteLifetime+1));
   const explanation=summary.status==='unpublished' && forecastExplanation(game);
   return <div className={`pick-panel pick-${summary.status} ${compact?'pick-compact':''}`} aria-label="Juju pick">
-    <span className="pick-label">Juju pick</span>
+    <span className="pick-label">{summary.status==='pending'?'Awaiting odds':
+      summary.status==='unpublished'?(hasResearch(game)?'Research only':'Awaiting research'):'Juju pick'}</span>
     <strong className="pick-title">{summary.title}</strong>
     {summary.price && <span className="pick-price">{summary.price}</span>}
-    {explanation ? <p>{explanation}</p> : !compact && <p>{summary.detail}{summary.price&&' The saved quote may have changed.'}</p>}
+    {summary.captured!==undefined && <span className="meta">{(game.pick!.coverProbability!*100).toFixed(1)}% to cover · Saved {relativeAge(new Date(summary.captured).toISOString())}</span>}
+    {explanation ? <p>{explanation}</p> : (!compact || summary.status==='unpublished' && game.publishPicks && game.pick?.modelValidated) && <p>{summary.detail}</p>}
+    {!compact && summary.price && <p>Risk · {game.pick?.countercase}</p>}
   </div>;
 }
 
@@ -267,6 +299,7 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
   const {ids} = useContext(WatchContext);
   const [error,setError] = useState('');
   const [refreshing,setRefreshing] = useState(false);
+  const [verified,setVerified]=useState(false);
   const search = params.get('q') || '';
   const active = useRef(false);
   const inFlight = useRef(false);
@@ -289,8 +322,8 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
   const reload = useCallback(async () => {
     if(inFlight.current)return;
     inFlight.current=true;setRefreshing(true);setError('');
-    try {const result=await loadSlateSummary();if(active.current)setData(result);}
-    catch(e){if(active.current){if((e as {status?:number}).status===401||(e as {status?:number}).status===403)setData(null);setError(e instanceof Error?e.message:'Unable to load games.');}}
+    try {const result=await loadSlateSummary();if(active.current){setData(result);setVerified(true);}}
+    catch(e){if(active.current){setVerified(false);if((e as {status?:number}).status===401||(e as {status?:number}).status===403)setData(null);setError(e instanceof Error?e.message:'Unable to load games.');}}
     finally{inFlight.current=false;if(active.current)setRefreshing(false);}
   },[setData]);
   useEffect(()=>{
@@ -315,6 +348,13 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
   }),[data,league,selectedDate,watchOnly,onlyResearch,ids,search]);
   const games=groups.flatMap(g=>g.games);
   const visibleGroups = groups.filter(group=>group.games.length);
+  const duplicates=new Set<string>();
+  const seen=new Set<string>();
+  for(const group of Object.values(data?.leagues || {})) for(const game of group.games) {
+    const id=watchId(game.league,game.eventId);
+    if(seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
   const dayChoices = ['', ...[...new Set([...dates, ...(selectedDate ? [selectedDate] : [])])].sort()];
   const activeDayIndex = dayChoices.indexOf(selectedDate);
   const selectedDay = useRef<HTMLButtonElement>(null);
@@ -378,7 +418,9 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
           <p className="meta warn market-warning">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p>}
         {group.scheduleCoverage && group.scheduleCoverage.state!=='fresh' && <p className="meta warn">Schedule {group.scheduleCoverage.state.replaceAll('_',' ')} · games may be missing</p>}
 
-        <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game} enabled={data.recommendationsEnabled}/>)}</div>
+        <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game} enabled={verified && data.recommendationsEnabled && data.marketUpdates==='scheduled' && !data.demoFixtures &&
+          !duplicates.has(watchId(game.league,game.eventId)) &&
+          group.marketSnapshotStatus==='saved' && group.coverage.marketSnapshotStatus==='saved'}/>)}</div>
       </section>)}
       {!emptyWatchlist && <details className="coverage-details">
         <summary>Schedule and odds coverage · Dates ET</summary>
@@ -396,7 +438,8 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
 function PicksBoard({games,enabled,now,league,filter}: {
   games:Game[]; enabled:boolean; now:number; league:string; filter:(value:string)=>void;
 }) {
-  const picks=rankedPicks(games,enabled,now);
+  const picks=rankedPicks(games,enabled,Date.now());
+  useExpiry(Math.min(...picks.map(p=>Math.min(p.captured+quoteLifetime+1,Date.parse(p.game.kickoff)))));
   const listed=new Set(picks.map(p=>watchId(p.game.league,p.game.eventId)));
   const upcoming=games.filter(g=>!g.sample&&!g.scheduleOnly&&!g.scheduleChanged&&!listed.has(watchId(g.league,g.eventId)))
     .sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
@@ -487,19 +530,19 @@ function DiscoverPage({picks=false}:{picks?:boolean}) {
   const today=dateKey(new Date(now).toISOString());
   const groups=Object.values(data?.leagues || {}).filter(g=>league==='all'||g.league===league);
   const todayGames=groups.flatMap(g=>g.games).filter(g=>!g.sample&&Number.isFinite(Date.parse(g.kickoff))&&Date.parse(g.kickoff)>now&&dateKey(g.kickoff)===today);
+  const stale=groups.some(g=>g.games.length && (g.marketSnapshotStatus!=='saved'||g.coverage.marketSnapshotStatus!=='saved'));
+  const enabled=verified && data?.recommendationsEnabled===true && data.marketUpdates==='scheduled' && !data.demoFixtures && !stale;
   if (picks) return <section>
     <div className="page-heading"><h2 className="page-title">Picks</h2>
       <button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':'Refresh'}</button></div>
     {error?<p className="notice warn" role="alert">Could not verify current picks. Refresh to try again.</p>:
       !data||!verified?<Skeleton/>:<>
         <MarketNotice status={data.marketUpdates}/>
-        <PicksBoard games={todayGames} enabled={data.recommendationsEnabled===true && data.marketUpdates==='scheduled' && !data.demoFixtures}
+        <PicksBoard games={todayGames} enabled={enabled}
           now={now} league={league || 'all'} filter={item=>setParams(item==='all'?{}:{league:item},{replace:true})}/>
       </>}
   </section>;
   const suffix=league==='all'?'':'?league='+league;
-  const stale=groups.some(g=>[g.marketSnapshotStatus,g.coverage.marketSnapshotStatus].some(state=>state==='stale'||state==='refresh_failed'));
-  const enabled=verified && data?.recommendationsEnabled===true && data.marketUpdates==='scheduled' && !data.demoFixtures && !stale;
   const sections=todaySections(todayGames,ids,now,today,enabled);
   const count=sections.reduce((total,section)=>total+section.games.length,0);
   const date=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',month:'short',day:'numeric'}).format(now);
@@ -632,12 +675,21 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
   const timing = researchTiming(game);
   const highlight = game.scheduleOnly || game.scheduleChanged ? null : hasWebReport(game) ? game.brief?.web : game.brief?.move;
   const showForm = !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
-  const book = game.featuredOffer?.bookKey;
-  const offers = (game.offers || []).filter(o => o.bookKey === book);
-  
   const decision = pickSummary(game,enabled);
+  useExpiry(decision.captured===undefined ? NaN : Math.min(Date.parse(game.kickoff),decision.captured+quoteLifetime+1));
+  const movedBook=game.brief?.move?.observed?.bookKey;
+  const book=decision.price ? game.pick?.bookKey :
+    latestBookQuote(game,movedBook) ? movedBook : game.featuredOffer?.bookKey;
+  const original=game.scheduleChanged ? [] : (game.offers || []).filter(o=>o.bookKey===book);
+  const latest=latestBookQuote(game,book);
+  const baseline=game.brief?.move?.original;
+  const prior=original.find(o=>o.selection===latest?.selection) ??
+    (baseline?.bookKey===book && baseline?.selection===latest?.selection ? baseline : undefined);
+  const updated=latest && (!prior || latest.time>Date.parse(prior.capturedAt || game.savedAt)) ? latest : undefined;
+  const offers=updated ? [updated] : original;
+  const saved=updated?.capturedAt || original.find(o=>o.selection===game.pick?.selection && decision.price)?.capturedAt || game.featuredOffer?.capturedAt || game.savedAt;
   const market = game.currentMarket?.state==='observed' ? game.currentMarket : game.marketAnalysis;
-  const line = today && !game.scheduleOnly && !highlight && !showForm && market?.state==='observed' ? market.consensus : null;
+  const line = today && !updated && !game.scheduleOnly && !highlight && !showForm && market?.state==='observed' ? market.consensus : null;
   const move = today && !game.scheduleChanged && !game.scheduleOnly ? game.brief?.move : null;
   return <article className="game-card">
     <div className="card-top"><p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
@@ -647,7 +699,9 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
     }} to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>
 
     {showForm && <small className="form-label">Last 5 archived games · W–L through date shown</small>}
-    {([ 'away', 'home' ] as const).map(side => { const team=game[side]; const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{showForm&&<span className="form-record">{formRecord(game,side)}<small>{game.archiveForm&&resultDate.format(new Date(game.archiveForm[side].through))}</small></span>}{!game.scheduleOnly&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
+    {([ 'away', 'home' ] as const).map(side => { const team=game[side]; const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{showForm&&<span className="form-record">{formRecord(game,side)}<small>{game.archiveForm&&resultDate.format(new Date(game.archiveForm[side].through))}</small></span>}{!game.scheduleOnly&&!game.scheduleChanged&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
+    {updated && prior && !game.brief?.move && (prior.line!==updated.line || prior.odds!==updated.odds) &&
+      <p className="meta">{updated.selection} · Was {formatLine(prior.line)} ({formatOdds(prior.odds)}) → {formatLine(updated.line)} ({formatOdds(updated.odds)})</p>}
     {decision.status==='play' || decision.status==='lean' || decision.status==='pass' ?
       <PickPanel game={game} enabled={enabled} compact={!today}/> : highlight ? <div className="card-highlight">
       <span className="thesis-line">{highlight.detail}</span>
@@ -659,7 +713,7 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
       <span className="today-move">{market?.selection || game.home} spread · First saved {formatLine(line.firstSavedLine)} → Latest saved {formatLine(line.currentLine)}</span>}
     {timing && (!highlight || game.researchGap) && <p className="meta card-timing">{timing}</p>}
     <div className="quote-row">
-      <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
+      <p className="meta saved-label" title={formatKickoff(saved)}>{game.scheduleChanged ? 'Schedule updated' : game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+(updated?' · Latest saved':' · Original quote')} · {relativeAge(saved)}</p>
       <span className="card-cta">{hasResearch(game)?'View research':'View matchup'} →</span>
     </div>
   </Link></article>;
@@ -792,13 +846,22 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
   const timing = researchTiming(game);
   const read = matchupRead(game);
+  const latest=latestBookQuote(game,game.brief?.move?.observed?.bookKey) ?? latestBookQuote(game,game.featuredOffer?.bookKey);
+  const original=game.offers?.find(o=>o.bookKey===latest?.bookKey && o.selection===latest?.selection);
   return <article>
     <Link className="back" to={backTo}>← {backLabel}</Link>
     {!game.sample&&<MarketNotice status={game.marketUpdates}/>}
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
-      <PickPanel game={game} compact={pickSummary(game).status === 'unpublished'}/>
+      <PickPanel game={game} enabled={game.marketUpdates==='scheduled'} compact={pickSummary(game,game.marketUpdates==='scheduled').status === 'unpublished'}/>
+      {latest && <p className="line-summary">
+        <strong>{latest.selection} {formatLine(latest.line)} ({formatOdds(latest.odds)})</strong>
+        {' · '}{bookLabel(latest.bookKey)} · Latest saved {relativeAge(latest.capturedAt)}
+        {original && latest.time>Date.parse(original.capturedAt || game.savedAt) &&
+          (original.line!==latest.line || original.odds!==latest.odds) &&
+          <> · Was {formatLine(original.line)} ({formatOdds(original.odds)})</>}
+      </p>}
       <BriefDetail read={read} onMarket={hasHistory ? book=>{
         setSelectedBook(book);
         focusTab('market');
