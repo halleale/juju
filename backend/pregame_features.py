@@ -247,7 +247,10 @@ class Reader:
             from .nfl_margin import features, FEATURES
             from .nfl_matchup_stats import ET, SOURCE
             day = timestamp(row['kickoff']).astimezone(ET).date().isoformat()
-            for item in self.asof('nfl-shadow',day,cutoff,128):
+            from .nfl_signals import PROVIDER, EXTRA, wind
+            items = [item for provider in (PROVIDER,'nfl-shadow','nfl-shadow-research')
+                     for item in self.asof(provider,day,cutoff,128)]
+            for item in sorted(items,key=lambda i:timestamp(i['ingestedAt']),reverse=True):
                 matches = [r for r in item['data'].get('rows') or [] if isinstance(r,dict) and same_game(r,row)]
                 if len(matches) != 1:
                     if matches:
@@ -259,8 +262,20 @@ class Reader:
                         and stats.get('source') == SOURCE):
                     return missing('nfl_efficiency_stale_or_unverified')
                 x = features(stats.get('teams') or {},row['home'],row['away'])
-                return {'status':'available','values':dict(zip(FEATURES,x)),
-                        'sourceUrl':SOURCE,'receipts':[ref(item,stats['observedAt'])]} if x is not None else missing('nfl_efficiency_team_history_missing')
+                if x is None:
+                    return missing('nfl_efficiency_team_history_missing')
+                values = dict(zip(FEATURES,x))
+                h,a = (stats['teams'][row[k]] for k in SIDES)
+                for name,_,_ in EXTRA:
+                    off,allowed = name+'Off',name+'Allowed'
+                    if all(numeric(t.get(k),-10,10) for t in (h,a) for k in (off,allowed)):
+                        values[name+'Matchup'] = h[off]+a[allowed]-a[off]-h[allowed]
+                receipts = [ref(item,stats['observedAt'])]
+                weather = wind(self,row,cutoff)
+                if weather:
+                    values['passingWindInteraction'] = x[0]*weather[0]
+                    receipts.append(weather[1])
+                return {'status':'available','values':values,'sourceUrl':SOURCE,'receipts':receipts}
             return missing('nfl_efficiency_receipt_missing')
         item = self._ratings(row,cutoff)
         if not item:
@@ -423,7 +438,7 @@ class Reader:
         return {'status':'available' if prior else 'partial','bookKey':book,'homeLine':home['line'],
                 'homeOdds':home['odds'],'awayOdds':away['odds'],'capturedAt':snapshot['ingestedAt'],
                 'homeNoVigProbability':p,'prior':prior,'otherBooksSameLine':others,
-                'consensus':consensus(pairs,book,cutoff) if self.league in ('nba','ncaab') else {},
+                'consensus':consensus(pairs,book,cutoff),
                 'receipts':[ref(snapshot)]+([prior['receipt']] if prior else [])}
 
     def freeze(self,row,now,cutoff,*,snapshot=None,offers=(),evaluated=None):

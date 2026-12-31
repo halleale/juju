@@ -26,7 +26,7 @@ def summarize(rows,start):
     """Partition by original model, decision and observation period before scoring."""
     groups = defaultdict(list)
     for row in rows:
-        if (row['league'] not in ('nba','ncaab') or not row['forecastAvailable']
+        if (row['league'] not in ('nba','ncaab','nfl') or not row['forecastAvailable']
                 or row['settlement'] not in ('cover','loss') or not row.get('modelFingerprint')
                 or row['decision'] not in ('test_lean','test_pass')):
             continue

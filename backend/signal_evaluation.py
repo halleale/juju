@@ -1,4 +1,4 @@
-"""Offline single-factor challengers for verified, frozen basketball offers."""
+"""Offline single-factor challengers for verified, frozen spread offers."""
 from collections import defaultdict
 from math import log
 
@@ -11,6 +11,11 @@ def signals(row):
     f = row['features']['factors']
     sign = 1 if row['exactOffer']['selection']==row['home'] else -1
     values = f['efficiency'].get('values',{})
+    if row['league'] == 'nfl':
+        from .nfl_margin import FEATURES
+        for key in (*FEATURES, 'rushMatchup', 'interceptionMatchup', 'passingWindInteraction'):
+            if key in values:
+                yield key, sign*values[key]
     for key in ('netRating','adjEm','pace','opponentAdjustedNet','starterContinuity',*METRICS):
         if key in values:
             yield key, sign*values[key]['homeMinusAway']
@@ -24,6 +29,9 @@ def signals(row):
         for key, name in (('homeLineVsMedian','spreadVsMedian'),('homeNoVigGap','sameLineNoVigGap')):
             if key in market.get('consensus', {}):
                 yield name, sign*market['consensus'][key]
+        prior_price = (market.get('prior') or {}).get('sameLinePriceMovement')
+        if prior_price is not None:
+            yield 'sameLinePriceMovement', sign*prior_price
     prior = f['market'].get('prior') or {}
     if prior.get('homeLineMovement') is not None:
         yield 'spreadChange', sign*prior['homeLineMovement']
@@ -32,6 +40,10 @@ def signals(row):
         counts = status['counts']
         label = 'reportedOut' if row['league']=='ncaab' else 'listedOut'
         yield label, sign*(counts['home'].get('Out',0)-counts['away'].get('Out',0))
+        if row['league']=='nfl' and all(p.get('position') for p in status['players']):
+            for position, title in (({'QB'},'flaggedQbOut'),({'C','G','T','OT','OG','OL'},'flaggedLineOut')):
+                players = [p for p in status['players'] if p.get('position') in position and p['status']=='Out']
+                yield title, sign*sum(1 if p['team']==row['home'] else -1 for p in players)
         if row['league']=='nba' and status.get('minutesScope')=='last_five_team_games':
             absent = [p for p in status['players'] if p['status']=='Out']
             if all('observedAverageMinutes' in p for p in absent):
@@ -51,13 +63,19 @@ def evaluate(rows):
     # no ungraded games, no pooling across leagues or model changes.
     groups = defaultdict(list)
     for r in rows:
-        if (r['league'] not in ('nba','ncaab') or not r['forecastAvailable']
-                or r['settlement'] not in ('cover','loss') or not r.get('modelFingerprint')):
+        if r['league'] not in ('nfl','nba','ncaab') or r['settlement'] not in ('cover','loss'):
             continue
+        forecast = r['forecastAvailable']
+        if forecast and not r.get('modelFingerprint'):
+            continue
+        baseline = r.get('modelCoverGivenNoPush' if forecast else 'marketCoverGivenNoPush')
+        if baseline is None:
+            continue
+        version, fingerprint = (r['modelVersion'],r['modelFingerprint']) if forecast else (None,None)
         for name,x in signals(r):
-            groups[r['league'],r['modelVersion'],r['modelFingerprint'],name].append(
+            groups[r['league'],version,fingerprint,name].append(
                 (timestamp(r['kickoff']),timestamp(r['features']['asOf']),timestamp(r['gradedAt']),
-                 x,r['modelCoverGivenNoPush'],int(r['settlement']=='cover'),r.get('marketCoverGivenNoPush')))
+                 x,baseline,int(r['settlement']=='cover'),r.get('marketCoverGivenNoPush')))
     results = []
     for (league,version,fingerprint,name),samples in groups.items():
         terms = []
@@ -88,6 +106,7 @@ def evaluate(rows):
                               logLoss=loss(q),marketLogLoss=loss(p),
                               noVigBrier=(market-y)**2 if market is not None else None))
         result = dict(league=league,modelVersion=version,modelFingerprint=fingerprint,signal=name,
+                      baseline='juju' if fingerprint else 'market_only',
                       eligible=len(samples),tested=len(terms),recommendationsEnabled=False)
         if terms:
             m = score_summary(terms)
@@ -96,6 +115,9 @@ def evaluate(rows):
             result.update(currentBrier=m['marketBrier'],challengerBrier=m['brier'],
                           improvement95=m['brierImprovement95'],slateDays=m['slateDays'],
                           currentLogLoss=m['marketLogLoss'],challengerLogLoss=m['logLoss'])
+            if not fingerprint:
+                result.pop('currentBrier')
+                result['noVigLogLoss'] = result.pop('currentLogLoss')
         results.append(result)
     return dict(status='exploratory' if any(r['tested'] for r in results) else 'insufficient_history',
                 comparisons=results,minimumPriorGrades=20,recommendationsEnabled=False)
@@ -112,7 +134,8 @@ def daily(db,league,now):
     start = timestamp(previous.get('startedAt')) if previous.get('protocol')==PROTOCOL else None
     if start and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
         return dict(status='cached',asOf=prior['ingestedAt'])
-    audit = report(db,league,now,days=28,include_feature_rows=True)
+    days = 112 if league=='nfl' else 28
+    audit = report(db,league,now,days=days,include_feature_rows=True)
     dataset = audit['featureDataset']
     grouped = defaultdict(list)
     for row in dataset['rows']:
@@ -126,7 +149,7 @@ def daily(db,league,now):
                                covers=sum(r['settlement']=='cover' for r in rows),
                                currentBrier=brier('modelCoverGivenNoPush'),noVigBrier=brier('marketCoverGivenNoPush')))
     diagnostics = summarize(dataset['rows'],start or now)
-    summary = dict(spreadDiagnostics=diagnostics,asOf=now.isoformat(),windowDays=28,historyLimited=audit['validationHistoryLimited'],
+    summary = dict(spreadDiagnostics=diagnostics,asOf=now.isoformat(),windowDays=days,gradedMarketOnly=dataset['gradedMarketOnlyPackets'],historyLimited=audit['validationHistoryLimited'],
                    pending=audit['pendingGrades'],invalidGrades=audit['invalidGrades'],
                    coverage=dataset['factorCoverage'],benchmarks=benchmarks,**dataset['signalEvaluation'])
     db.save(provider,league,summary,now)
