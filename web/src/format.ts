@@ -5,10 +5,7 @@ export function leagueTitle(league: string): string {
   return league.toUpperCase();
 }
 
-export function formatKickoff(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en-US', {
+const kickoffFormatter = new Intl.DateTimeFormat('en-US', {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -16,7 +13,12 @@ export function formatKickoff(value: string): string {
     minute: '2-digit',
     timeZone: 'America/New_York',
     timeZoneName: 'short',
-  }).format(date);
+  });
+
+export function formatKickoff(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return kickoffFormatter.format(date);
 }
 
 export function formatOffer(offer?: { selection?: string; line?: number; odds?: number; bookKey?: string } | null): string {

@@ -251,8 +251,9 @@ function Team({ name, league }: { name: string; league?: League }) {
   return <span className="team-name"><span className={`team-mark ${logo&&failed!==logo.url?'team-logo':''}`} aria-hidden="true">{logo&&failed!==logo.url?<img src={logo.url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(logo.url)}/>:initials}</span><span>{name}</span></span>;
 }
 
+const easternDay = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
 function dateKey(value: string) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
+  const parts = easternDay.formatToParts(new Date(value));
   const get = (key: string) => parts.find(part => part.type === key)?.value || '';
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
@@ -610,6 +611,7 @@ function TeamHistoryPanel({game}: {game:Game}) {
   </section>;
 }
 
+const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
 function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean; today?:boolean }) {
   const location = useLocation();
   const returnTo = useContext(ReturnContext);
@@ -624,7 +626,6 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
   },[returnTo,path,id]);
   const timing = researchTiming(game);
   const highlight = game.scheduleOnly || game.scheduleChanged ? null : hasWebReport(game) ? game.brief?.web : game.brief?.move;
-  const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
   const showForm = !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
   const book = game.featuredOffer?.bookKey;
   const offers = (game.offers || []).filter(o => o.bookKey === book);
@@ -672,6 +673,10 @@ function BriefDetail({read, onMarket}: {read:ReturnType<typeof matchupRead>;onMa
         <Sources urls={lead.urls}/>
       </>}
     </header>}
+    {(risk || next) && <dl className="read-checks">
+      {risk && <div className="read-risk"><dt>Key risk</dt><dd>{risk}</dd></div>}
+      {next && <div><dt>What to watch</dt><dd>{next}{nextSource && <Sources urls={[nextSource]}/>}</dd></div>}
+    </dl>}
     {move && <div className="read-move">
       <p className="read-label">{move.kind==='spread'?'Spread change':'Price change'} · {relativeAge(move.observedAt)}</p>
       {move.detail!==takeaway && <p>{move.detail}</p>}
@@ -684,16 +689,13 @@ function BriefDetail({read, onMarket}: {read:ReturnType<typeof matchupRead>;onMa
         <Sources urls={[move.sourceUrl]}/>
       </div>
     </div>}
-    {(risk || next) && <dl className="read-checks">
-      {risk && <div className="read-risk"><dt>Key risk</dt><dd>{risk}</dd></div>}
-      {next && <div><dt>What to watch</dt><dd>{next}{nextSource && <Sources urls={[nextSource]}/>}</dd></div>}
-    </dl>}
   </section>;
 }
 
 function ResearchContext({read,game}:{read:ReturnType<typeof matchupRead>;game:Game}) {
   const citations=game.reasoning?.citations || [];
-  const links=citations.map(item=>item.sourceUrl).filter(sourceLink);
+  const links=citations.filter(item=>sourceLink(item.sourceUrl)).filter(item=>
+    !read.lead?.urls.includes(item.sourceUrl) && item.sourceUrl!==read.move?.sourceUrl);
   const items=(facts:typeof read.more)=>facts.map(item=><div className="read-fact" key={item.detail}>
     <strong>{item.label}</strong>
     <p>{item.detail}</p>
@@ -705,7 +707,11 @@ function ResearchContext({read,game}:{read:ReturnType<typeof matchupRead>;game:G
       <h3>Supporting evidence</h3>
       {!!read.more.length && <><p className="meta">AI summaries · Not independently verified</p>{items(read.more)}</>}
       {read.context && <p>{read.context}</p>}
-      {!!links.length && <><span className="meta">Briefing sources</span><Sources urls={links}/></>}
+      {links.map((citation,index)=><div className="read-fact" key={index}>
+        {citation.claim!==read.context && citation.claim!==read.takeaway && <p>{citation.claim}</p>}
+        {citation.observedAt && <small>{formatKickoff(citation.observedAt)}</small>}
+        <Sources urls={[citation.sourceUrl]}/>
+      </div>)}
     </section>}
     {!!read.earlier.length && <details className="panel read-evidence">
       <summary>Earlier report · Out of date</summary>
@@ -1209,7 +1215,7 @@ function ModelCard({ title, model }: { title: string; model: { version: string; 
 
 function Sources({ urls }: { urls: string[] }) {
   const unique = [...new Set(urls.filter(sourceLink))];
-  if (!unique.length) return <p className="muted">No https source is attached.</p>;
+  if (!unique.length) return <p className="muted">Source link unavailable.</p>;
   return (
     <p className="source">
       {unique.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer">{new URL(url).hostname}</a>)}
