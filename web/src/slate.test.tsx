@@ -68,3 +68,48 @@ describe('mobile games and matchup states',()=>{
     expect(detail(pick)).toContain('Example reasoning.');
   });
 });
+
+describe('matchup research narrative',()=>{
+  const reasoning={mode:'deterministic',thesis:'The spread moved.',countercase:'Lineup uncertain.',
+    invalidators:['Check the starting lineup.'],citations:[]};
+  it('keeps one takeaway, merges sources and separates the risk from the next check',()=>{
+    const html=detail({...report,reasoning,webResearch:{state:'live',summary:'A cited observation.',
+      matchup:[{detail:'A cited observation',sourceUrl:'https://other.example/report'}],
+      situational:[{detail:'Short rest.',sourceUrl:'https://example.org/rest'}]}});
+    expect(html.match(/A cited observation/g)).toHaveLength(1);
+    expect(html).toContain('https://other.example/report');
+    expect(html).toContain('Short rest.');
+    expect(html).toContain('The spread moved.');
+    expect(html).toContain('Lineup uncertain.');
+    expect(html).toContain('Check the starting lineup.');
+  });
+  it('keeps stale findings out of the takeaway, game preview and web report filter',()=>{
+    const stale={...report,reasoning,webResearch:{state:'stale'}};
+    const html=detail(stale);
+    expect(html.split('Earlier report · Out of date')[0]).not.toContain('A cited observation.');
+    expect(html).toContain('Earlier report · Out of date');
+    expect(html).toContain('A cited observation.');
+    expect(slate([stale])).not.toContain('A cited observation.');
+    expect(slate([stale],'&research=1')).toContain('Reset filters');
+  });
+  it('omits withheld reports and rejects claims with an unsafe source',()=>{
+    for (const researchGap of ['sources','line_changed'] as const) {
+      expect(detail({...report,researchGap})).not.toContain('A cited observation.');
+    }
+    expect(detail({...game,webResearch:{state:'live',injuries:[
+      {detail:'Unsupported news.',sourceUrl:'https://name:secret@example.org'}]}})).not.toContain('Unsupported news.');
+  });
+  it('never presents closed follow-ups as pending or draft risk as published',()=>{
+    const html=detail({...pick,publishPicks:false,pick:{...pick.pick!,countercase:'Private draft risk.'},
+      reasoning,nextCheck:{kind:'injury',status:'resolved',detail:'Check the starting lineup.'}});
+    expect(html).not.toContain('Private draft risk.');
+    expect(html).not.toContain('What to watch');
+    expect(html).toContain('Follow-up resolved');
+    expect(html).toContain('Lineup uncertain.');
+  });
+  it('uses a published countercase before secondary commentary',()=>{
+    const html=detail({...pick,reasoning,pick:{...pick.pick!,countercase:'A specific risk.'}});
+    expect(html).toContain('A specific risk.');
+    expect(html).not.toContain('Lineup uncertain.');
+  });
+});

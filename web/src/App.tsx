@@ -6,12 +6,13 @@ import {
 } from './api';
 import {
   coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer,
-  leagueShort, leagueTitle, thesisHeadline,
+  leagueShort, leagueTitle,
 } from './format';
+import { matchupRead } from './research';
 import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
-import { rankedPicks, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, PerformanceResponse, SlateResponse,
 } from './types';
@@ -204,10 +205,11 @@ function LoginBox() {
   );
 }
 
-function coverageLabel(game: Pick<Game, 'researchStatus' | 'sample' | 'scheduleOnly' | 'brief' | 'archiveForm'>) {
+function coverageLabel(game: Game) {
   if (game.sample) return 'Sample';
   if (game.scheduleOnly) return 'Scheduled';
-  if (game.brief?.web) return 'AI research';
+  if (hasWebReport(game)) return 'AI research';
+  if (game.webResearch?.state==='stale') return 'Earlier report';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
   if (game.archiveForm) return 'Team results';
@@ -425,8 +427,8 @@ function PicksBoard({games,enabled,now,league,filter}: {
       {upcoming.map(g=><Link key={watchId(g.league,g.eventId)} to={'/games/'+g.league+'/'+encodeURIComponent(g.eventId)} state={state}>
         <span className="eyebrow">{leagueShort(g.league)} · {formatKickoff(g.kickoff)}</span>
         <strong>{g.away} at {g.home}</strong>
-        {g.brief?.web?.detail || g.brief?.move?.detail ?
-          <span>{g.brief.web?.detail || g.brief.move?.detail}</span> :
+        {hasWebReport(g) || g.brief?.move?.detail ?
+          <span>{hasWebReport(g)?g.brief?.web?.detail:g.brief?.move?.detail}</span> :
           <span className="meta">{coverageLabel(g)}</span>}
         {researchTiming(g,now)&&<small>{researchTiming(g,now)}</small>}
       </Link>)}
@@ -621,7 +623,7 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
     window.scrollTo(0,scroll);
   },[returnTo,path,id]);
   const timing = researchTiming(game);
-  const highlight = game.scheduleOnly || game.scheduleChanged ? null : game.brief?.web || game.brief?.move;
+  const highlight = game.scheduleOnly || game.scheduleChanged ? null : hasWebReport(game) ? game.brief?.web : game.brief?.move;
   const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
   const showForm = !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
   const book = game.featuredOffer?.bookKey;
@@ -644,7 +646,7 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
       <PickPanel game={game} enabled={enabled} compact={!today}/> : highlight ? <div className="card-highlight">
       <span className="thesis-line">{highlight.detail}</span>
       {move && highlight.kind==='web' && <span className="today-move">{move.detail} · {relativeAge(move.observedAt)}</span>}
-      <small>{highlight.kind==='web'?(game.webResearch?.state==='stale'?'Earlier AI summary':'AI summary'):'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
+      <small>{highlight.kind==='web'?'AI summary':'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> :
       <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? 'Not evaluated · Awaiting odds' : decision.title}</span></div>}
     {line && !enabled && Number.isFinite(line.firstSavedLine) && Number.isFinite(line.currentLine) && line.firstSavedLine!==line.currentLine &&
@@ -657,24 +659,24 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
   </Link></article>;
 }
 
-function BriefDetail({game, onMarket}: {game:Game;onMarket?:(book:string)=>void}) {
-  const note = game.brief?.web;
-  const move = game.brief?.move;
-  const book = move?.observed.bookKey;
-  if (!note && !move) return null;
+function BriefDetail({read, onMarket}: {read:ReturnType<typeof matchupRead>;onMarket?:(book:string)=>void}) {
+  const {lead,move,takeaway,risk,next,nextSource}=read;
+  const book=move?.observed.bookKey;
+  if(!takeaway && !risk && !next) return null;
   return <section className="brief-detail" aria-label="Saved matchup findings">
-    {note && <div>
-      <p className="eyebrow">AI research · {relativeAge(note.observedAt)}</p>
-      <p>{note.detail}</p>
-      <p className="meta">Check the source for updates. This summary hasn’t been independently verified.</p>
-      <Sources urls={[note.sourceUrl]}/>
-    </div>}
-    {move && <div>
-      <p className="eyebrow">{move.kind === 'spread' ? 'Spread change' : 'Price change'} · {relativeAge(move.observedAt)}</p>
-      <p>{move.detail}</p>
-      <p className="meta">{formatLine(move.original.line)} ({formatOdds(move.original.odds)}) → {formatLine(move.observed.line)} ({formatOdds(move.observed.odds)}) · {bookLabel(move.observed.bookKey)}</p>
-      <p className="meta">{move.meaning} {move.counterpoint}</p>
-      <p>{move.nextCheck}</p>
+    {takeaway && <header>
+      <p className="read-label">Key takeaway</p>
+      <h1>{takeaway}</h1>
+      {lead && <>
+        <p className="meta">AI summary{lead.at?' · '+relativeAge(lead.at):''} · Not independently verified</p>
+        <Sources urls={lead.urls}/>
+      </>}
+    </header>}
+    {move && <div className="read-move">
+      <p className="read-label">{move.kind==='spread'?'Spread change':'Price change'} · {relativeAge(move.observedAt)}</p>
+      {move.detail!==takeaway && <p>{move.detail}</p>}
+      <strong>{bookLabel(book)} · {formatLine(move.original.line)} ({formatOdds(move.original.odds)}) → {formatLine(move.observed.line)} ({formatOdds(move.observed.odds)})</strong>
+      {move.meaning && <p className="meta">{move.meaning}</p>}
       <div className="brief-actions">
         {onMarket && book
           ? <button className="chip" onClick={()=>onMarket(book)}>Line history</button>
@@ -682,7 +684,35 @@ function BriefDetail({game, onMarket}: {game:Game;onMarket?:(book:string)=>void}
         <Sources urls={[move.sourceUrl]}/>
       </div>
     </div>}
+    {(risk || next) && <dl className="read-checks">
+      {risk && <div className="read-risk"><dt>Key risk</dt><dd>{risk}</dd></div>}
+      {next && <div><dt>What to watch</dt><dd>{next}{nextSource && <Sources urls={[nextSource]}/>}</dd></div>}
+    </dl>}
   </section>;
+}
+
+function ResearchContext({read,game}:{read:ReturnType<typeof matchupRead>;game:Game}) {
+  const citations=game.reasoning?.citations || [];
+  const links=citations.map(item=>item.sourceUrl).filter(sourceLink);
+  const items=(facts:typeof read.more)=>facts.map(item=><div className="read-fact" key={item.detail}>
+    <strong>{item.label}</strong>
+    <p>{item.detail}</p>
+    {item.at && <small>{formatKickoff(item.at)}</small>}
+    <Sources urls={item.urls}/>
+  </div>);
+  return <>
+    {(read.more.length>0 || read.context || links.length>0) && <section className="panel read-evidence">
+      <h3>Supporting evidence</h3>
+      {!!read.more.length && <><p className="meta">AI summaries · Not independently verified</p>{items(read.more)}</>}
+      {read.context && <p>{read.context}</p>}
+      {!!links.length && <><span className="meta">Briefing sources</span><Sources urls={links}/></>}
+    </section>}
+    {!!read.earlier.length && <details className="panel read-evidence">
+      <summary>Earlier report · Out of date</summary>
+      <p className="meta">These AI summaries may no longer apply. Check the linked sources for updates.</p>
+      {items(read.earlier)}
+    </details>}
+  </>;
 }
 
 function GamePage() {
@@ -749,11 +779,8 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
   const citedBook = game.brief?.move?.observed.bookKey;
   const hasHistory = market?.state === 'observed' && citedBook && market.books?.[citedBook];
   const availability = (game.evidence || []).filter(e => e.kind === 'availability');
-  const research = game.webResearch;
   const timing = researchTiming(game);
-  const thesis = game.reasoning?.thesis || game.thesis?.bull;
-  const risk = game.reasoning?.countercase || game.thesis?.bear;
-  const sourcedClaims = [...(research?.injuries || []), ...(research?.situational || []), ...(research?.matchup || [])];
+  const read = matchupRead(game);
   return <article>
     <Link className="back" to={backTo}>← {backLabel}</Link>
     {!game.sample&&<MarketNotice status={game.marketUpdates}/>}
@@ -761,15 +788,14 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
       <PickPanel game={game} compact={pickSummary(game).status === 'unpublished'}/>
-      {game.brief && <BriefDetail game={game} onMarket={hasHistory ? book=>{
+      <BriefDetail read={read} onMarket={hasHistory ? book=>{
         setSelectedBook(book);
         focusTab('market');
-      } : undefined}/>}
-      {thesis && <div className="hero-summary"><VerdictBadge game={game}/><h1>{thesisHeadline([thesis])}</h1></div>}
+      } : undefined}/>
       {timing && <p className="meta">{timing}</p>}
-      {!timing && !thesis && !game.brief?.web && !research?.summary && !sourcedClaims.length &&
-        <p className="meta">No web report available for this matchup.</p>}
-      {market?.state==='observed' && market.consensus && <p className="line-summary">
+      {!!read.earlier.length && <p className="meta">The previous web report is out of date. See Overview for the earlier sources.</p>}
+      {!timing && !read.takeaway && !read.earlier.length && <p className="meta">No web report available for this matchup.</p>}
+      {!read.move && market?.state==='observed' && market.consensus && <p className="line-summary">
         {market?.selection || game.home} spread · First saved {formatLine(market.consensus.firstSavedLine)} → Latest saved {formatLine(market.consensus.currentLine)}
       </p>}
       <button className="chip ask-toggle" type="button" aria-expanded={askOpen} onClick={() => setAskOpen(!askOpen)}>{askOpen ? 'Close Ask Juju' : 'Ask Juju about this game'}</button>
@@ -792,16 +818,13 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
     </div>
     <div role="tabpanel" id="panel-overview" hidden={tab!=='overview'} tabIndex={0} aria-labelledby="tab-overview">
       {tab === 'overview' && <div className="stack">
-        {game.archiveHistory&&<TeamHistoryPanel game={game}/>}
-        <MatchupComparison game={game}/>
-        {thesis && <section className="panel"><h3>What we know</h3><p>{thesis}</p><Sources urls={game.reasoning?.citations.map(c => c.sourceUrl) || []}/></section>}
-        {(risk || game.nextCheck?.detail || game.latestReeval?.trigger) && <section className="panel"><h3>What could change</h3>{risk && <p>{risk}</p>}{game.nextCheck?.detail && <p className="muted">{game.nextCheck.detail}</p>}{game.latestReeval?.trigger && <p className="meta">Rechecked: {game.latestReeval.trigger.replaceAll('_', ' ')}{game.latestReeval.at ? ` · ${formatKickoff(game.latestReeval.at)}` : ''}</p>}</section>}
-        {(!!research?.summary || !!sourcedClaims.length || !!research?.sources?.length) && <section className="panel"><h3>Web research</h3><p className="meta">{research?.state === 'live' ? 'AI summary · not independently verified' : research?.state === 'stale' ? 'Earlier AI summary · refresh needed' : timing || 'Web research unavailable'}{research?.researchedAt ? ` · ${formatKickoff(research.researchedAt)}` : ''}</p>{!timing && research?.summary && <p>{research.summary}</p>}{sourcedClaims.map((claim,i) => <div key={i} className="evidence-item">{claim.detail}<Sources urls={[claim.sourceUrl]}/></div>)}<Sources urls={research?.sources || []}/></section>}
+        <ResearchContext game={game} read={read}/>
         {(!!availability.length || (game.league!=='nba' && !!game.latestReeval?.availability?.length)) && <section className="panel"><h3>Player availability</h3>
           {game.league==='nba' && typeof availability[0]?.observedAt==='string' && <p className="meta">Official NBA report · {formatKickoff(availability[0].observedAt)}</p>}
           {availability.length ? <ul className="evidence-list">{availability.map((item,i) => <li key={i}>{String(item.detail || item.kind)}<Sources urls={typeof item.sourceUrl === 'string' ? [item.sourceUrl] : []}/></li>)}</ul> : <p className="empty">No verified player availability to show. Missing reports do not mean healthy.</p>}{game.league!=='nba' && !!game.latestReeval?.availability?.length && <><h4>At last recheck</h4><p className="meta">Saved update, not a current status guarantee.</p><ul className="evidence-list">{game.latestReeval.availability.map((item,i) => <li key={i}>{item.detail}<Sources urls={item.sourceUrl ? [item.sourceUrl] : []}/></li>)}</ul></>}</section>}
-        {!game.archiveHistory&&<TeamHistoryPanel game={game}/>}
-        <details className="panel"><summary>Research activity</summary><ol className="activity-list"><li><strong>Snapshot saved</strong><small>{formatKickoff(game.savedAt)} · {coverageLabel(game)}</small></li>{game.latestReeval?.at && <li><strong>Research rechecked</strong><small>{formatKickoff(game.latestReeval.at)} · {game.latestReeval.trigger?.replaceAll('_',' ') || 'Saved recheck'}</small></li>}{game.nextCheck?.detail && <li><strong>{game.nextCheck.status === 'resolved' ? 'Follow-up resolved' : 'Research follow-up'}</strong><small>{game.nextCheck.detail}</small></li>}</ol></details>
+        <MatchupComparison game={game}/>
+        <TeamHistoryPanel game={game}/>
+        <details className="panel"><summary>Research activity</summary><ol className="activity-list"><li><strong>Snapshot saved</strong><small>{formatKickoff(game.savedAt)} · {coverageLabel(game)}</small></li>{game.latestReeval?.at && <li><strong>Research rechecked</strong><small>{formatKickoff(game.latestReeval.at)} · {game.latestReeval.trigger?.replaceAll('_',' ') || 'Saved recheck'}</small></li>}{game.nextCheck?.detail && <li><strong>{game.nextCheck.status === 'resolved' ? 'Follow-up resolved' : game.nextCheck.status==='closed' ? 'Follow-up closed' : 'Research follow-up'}</strong><small>{game.nextCheck.detail}</small></li>}</ol></details>
       </div>}
     </div>
     <div role="tabpanel" id="panel-market" hidden={tab!=='market'} tabIndex={0} aria-labelledby="tab-market">
@@ -1185,7 +1208,7 @@ function ModelCard({ title, model }: { title: string; model: { version: string; 
 }
 
 function Sources({ urls }: { urls: string[] }) {
-  const unique = [...new Set(urls.filter(url => { try { const parsed = new URL(url); return parsed.protocol === 'https:' && !parsed.username && !parsed.password; } catch { return false; } }))];
+  const unique = [...new Set(urls.filter(sourceLink))];
   if (!unique.length) return <p className="muted">No https source is attached.</p>;
   return (
     <p className="source">

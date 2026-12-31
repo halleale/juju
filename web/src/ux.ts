@@ -5,7 +5,7 @@ export function researchTiming(game: Game, now = Date.now()): string | null {
   const minutes = game.researchWindowMinutes;
   const tip = Date.parse(game.kickoff);
   if (game.researchGap && !game.sample && !game.scheduleOnly && !game.scheduleChanged &&
-      !game.brief?.web && tip > now) {
+      tip > now) {
     if (game.researchGap === 'line_changed') return 'The spread moved since the last report. Check the updated line.';
     if (game.researchGap === 'sources') return 'The report lacked usable sources, so we withheld it.';
   }
@@ -48,7 +48,8 @@ export function hasResearch(game: Game): boolean {
 export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info' | 'warning'; priority: number } {
   if (game.scheduleOnly && !game.sample) return {label:'Schedule only',tone:'neutral',priority:0};
   if (game.sample) return { label: 'Sample', tone: 'neutral', priority: 0 };
-  if (game.brief?.web) return { label: 'AI research', tone: 'info', priority: 3 };
+  if (game.webResearch?.state==='stale' && !game.brief?.move) return {label:'Earlier report',tone:'warning',priority:0};
+  if (hasWebReport(game)) return { label: 'AI research', tone: 'info', priority: 3 };
   if (game.brief?.move) return { label: game.brief.move.kind === 'price' ? 'Saved price change' : 'Saved spread change', tone: 'info', priority: 2 };
   if (game.nextCheck && game.nextCheck.status !== 'resolved' && game.nextCheck.status !== 'closed') return { label: 'Follow-up pending', tone: 'warning', priority: 3 };
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
@@ -119,7 +120,7 @@ export function discoverResearch(games: Game[], watched: string[], now: number, 
   if (!Number.isFinite(now)) return [];
   const date = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
   const dayAt = (at:number) => {const p=date.formatToParts(at);return ['year','month','day'].map(k=>p.find(part=>part.type===k)?.value).join('-');};
-  const score = (g: Game) => g.brief?.move && g.brief.web ? 5 : g.brief?.move ? 4 : g.brief?.web ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' || g.archiveForm ? 1 : 0;
+  const score = (g: Game) => g.brief?.move && hasWebReport(g) ? 5 : g.brief?.move ? 4 : hasWebReport(g) ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' || g.archiveForm ? 1 : 0;
   const unique = new Map<string,Game>();
   for (const g of games) {
     const start = Date.parse(g.kickoff);
@@ -191,10 +192,19 @@ export function rankedPicks(games: Game[], enabled:boolean, now:number) {
     b.confidence-a.confidence || Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff));
 }
 
+export function sourceLink(value?:string):value is string {
+  if (!value) return false;
+  try {
+    const url=new URL(value);
+    return url.protocol==='https:' && !url.username && !url.password;
+  } catch { return false; }
+}
+
 // A market observation or recent team form alone is not a web report.
 export function hasWebReport(game: Game): boolean {
   return !game.scheduleOnly && !game.scheduleChanged && !game.sample &&
-    !!game.brief?.web?.detail.trim() && game.webResearch?.state !== 'stale';
+    !game.researchGap && !!game.brief?.web?.detail?.trim() && sourceLink(game.brief.web.sourceUrl) &&
+    (!game.webResearch || game.webResearch.state==='live');
 }
 
 // Input is the selected sport's upcoming Eastern-day slate. Each matchup gets one slot.

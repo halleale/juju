@@ -507,8 +507,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .matchup-hero { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:16px; padding:18px 0; }
 .matchup-hero .team-name { flex-direction:column; justify-content:center; text-align:center; gap:8px; font-size:16px; }
 .matchup-hero .team-mark { height:60px;width:60px;flex:0 0 auto;font-size:16px; }
-.hero-summary { border-top:1px solid var(--line); padding-top:16px; }
-.hero-summary h1 { font-size:clamp(20px,3vw,27px); line-height:1.3; margin-top:12px; font-weight:700; }
 .hero-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
 .hero-metrics .metric { padding:10px; }
 .hero-metrics .metric span { letter-spacing:0; text-transform:none; font-size:11px; }
@@ -662,9 +660,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .card-highlight { display:grid; gap:4px; border-left:2px solid var(--accent); padding:1px 0 1px 10px; overflow-wrap:anywhere; }
 .card-highlight small { font-size:11px; color:var(--body); }
 .brief-detail { display:grid; gap:12px; margin:0 0 14px; overflow-wrap:anywhere; }
-.brief-detail > div { display:grid; gap:6px; padding:14px; border-radius:12px; background:var(--bg-elev); }
 .brief-detail p { margin:0; }
-.brief-detail .eyebrow { color:var(--accent); }
 .brief-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 @media (max-width:600px) {
   .discover-page.with-briefs .page-copy, .with-briefs .discover-heading { display:none; }
@@ -781,3 +777,21 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 @media (min-width:900px) {
   .market-layout { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
 }
+
+/* Keep the research read separate from the publication status above it. */
+.hero .brief-detail { margin-top:16px; gap:16px; grid-template-columns:minmax(0,1fr); }
+.brief-detail .read-label,.read-checks dt { font-size:13px; font-weight:700; color:var(--accent); }
+.hero .brief-detail h1 { margin:5px 0 8px; font-size:clamp(18px,2.4vw,23px); line-height:1.35; letter-spacing:-.02em; max-width:58ch; }
+.read-move { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:12px; background:var(--bg-elev); border-radius:12px; }
+.read-move strong { font-size:14px; font-variant-numeric:tabular-nums; }
+.read-checks { margin:0; padding-top:14px; border-top:1px solid var(--line-strong); display:grid; gap:14px; }
+.read-checks dd { margin:3px 0 0; font-size:15px; line-height:1.45; color:var(--ink); }
+.read-checks .read-risk dt { color:var(--warn); }
+.read-evidence,.read-checks > div,.brief-actions .source { min-width:0; overflow-wrap:anywhere; }
+.read-evidence summary { cursor:pointer; color:var(--warn); }
+.read-evidence .source { margin:0; }
+.read-evidence a { display:inline-flex; align-items:center; max-width:100%; min-height:44px; }
+.read-fact { border-top:1px solid var(--line); padding-top:12px; }
+.read-fact p { margin:4px 0; }
+.read-fact small { color:var(--body); }
+@media(min-width:720px) { .read-checks { grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:24px; } }
