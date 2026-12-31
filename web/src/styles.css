@@ -806,3 +806,18 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .alert-prefs label { display:flex; align-items:center; gap:12px; cursor:pointer; min-height:48px; margin:0; border-bottom:1px solid var(--line); color:var(--ink); }
 .alert-prefs input[type=checkbox] { min-height:20px; width:20px; height:20px; flex:none; margin:0; accent-color:var(--accent); }
 .alert-prefs > a { display:inline-flex; align-items:center; min-height:44px; }
+
+.welcome {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: radial-gradient(ellipse at top, #173449, transparent 65%);
+}
+.welcome .panel { width: min(100%, 410px); min-width: 0; padding: clamp(20px, 6vw, 32px); }
+.welcome .brand { font-size: 32px; margin-bottom: 32px; }
+.welcome h1 { font-size: 24px; letter-spacing: -.03em; margin: 0 0 10px; }
+.welcome p { color: var(--body); line-height: 1.5; overflow-wrap: anywhere; }
+.welcome .login { display: grid; gap: 12px; margin-top: 24px; }
+.welcome .login input { width: 100%; min-width: 0; font-size: 16px; }
+.welcome .login [role=status] { color: var(--accent); margin: 0; }

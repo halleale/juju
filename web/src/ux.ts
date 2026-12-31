@@ -74,7 +74,7 @@ export function bookLabel(book?: string): string {
 
 
 /** Presentation only. Neither saved offers nor unpublished/shadow model output is a pick. */
-export type PickSummary = { title: string; detail: string; price?: string; status: 'pending' | 'unpublished' | 'pass' | 'play' | 'lean' };
+export type PickSummary = { title: string; detail: string; price?: string; captured?: number; status: 'pending' | 'unpublished' | 'pass' | 'play' | 'lean' };
 export function forecastExplanation(game:Game, now=Date.now()): string | null {
   const status=game.forecastStatus;
   const tip=Date.parse(game.kickoff);
@@ -93,12 +93,34 @@ export function forecastExplanation(game:Game, now=Date.now()): string | null {
   return 'Private forecast window opens '+formatKickoff(status.opensAt)+'. Picks remain unpublished during accuracy testing.';
 }
 
+// Market history is one-sided. Never infer an opposite price from a spread.
+export function latestBookQuote(game:Game, book:string|undefined, now=Date.now()) {
+  if(!book || game.sample || game.scheduleChanged || game.scheduleOnly) return;
+  const market=game.currentMarket;
+  const history=market?.state==='observed' ? market.books?.[book]?.latestSaved : undefined;
+  const move=game.brief?.move;
+  // Compact cards receive the verified movement without full book history.
+  const candidates=[
+    {selection:market?.selection,line:history?.line,odds:history?.odds,capturedAt:history?.observedAt},
+    ...(move?.observed?.bookKey===book ? [move.observed] : []),
+  ];
+  return candidates.flatMap(({selection,line,odds,capturedAt})=>{
+    const time=Date.parse(capturedAt || '');
+    if(!selection || ![game.home,game.away].includes(selection) || !capturedAt || !(time<=now) ||
+       typeof line!=='number' || line%0.5!==0 || typeof odds!=='number' || !Number.isInteger(odds) || Math.abs(odds)<100) return [];
+    return [{selection,bookKey:book,line,odds,capturedAt,time}];
+  }).sort((a,b)=>b.time-a.time)[0];
+}
+
+export const quoteLifetime=300_000;
+
 export function pickSummary(game: Game, enabled = true, now = Date.now()): PickSummary {
   if (game.sample) return {title:'Sample only',detail:'Illustrative data, not a published pick.',status:'unpublished'};
   if (game.scheduleOnly) return {title:'Not evaluated',detail:'No verified market quote is available.',status:'pending'};
   const pick = game.pick;
   const unpublished: PickSummary = {title:'No published pick',detail:'A validated recommendation is not available. Saved odds are market information, not a pick.',status:'unpublished'};
-  if (!enabled || game.publishPicks !== true || game.recommendationsEnabled !== true || pick?.modelValidated !== true ||
+  if (!enabled || !game.eventId || !Number.isFinite(now) || game.scheduleChanged ||
+      (game.marketUpdates && game.marketUpdates!=='scheduled') || game.publishPicks !== true || game.recommendationsEnabled !== true || pick?.modelValidated !== true ||
       pick.recommendationsEnabled !== true || !Number.isFinite(Date.parse(game.kickoff)) || Date.parse(game.kickoff) <= now) return unpublished;
   if (pick.tier === 'PASS') return {title:'Pass · no bet',detail:pick.why || 'The evaluated matchup did not qualify.',status:'pass'};
   // The current contract is spread-only. Fail closed for an unknown market or incomplete quote.
@@ -106,7 +128,21 @@ export function pickSummary(game: Game, enabled = true, now = Date.now()): PickS
       (pick.selection !== game.home && pick.selection !== game.away) || typeof pick.line !== 'number' || !Number.isFinite(pick.line) ||
       typeof pick.odds !== 'number' || !Number.isFinite(pick.odds) || Math.abs(pick.odds) < 100 ||
       typeof pick.bookKey !== 'string' || !pick.bookKey.trim()) return unpublished;
+  const probability=pick.coverProbability;
+  if(typeof probability!=='number' || !(probability>=0 && probability<=1) ||
+     !pick.why?.trim() || !pick.countercase?.trim() || !Number.isInteger(pick.odds) || pick.line%0.5!==0) return unpublished;
+  const matches=(game.offers||[]).filter(q=>q.selection===pick.selection && q.bookKey===pick.bookKey);
+  const captured=Date.parse(matches[0]?.capturedAt||'');
+  const latest=latestBookQuote(game,pick.bookKey,now);
+  if(matches.length!==1 || matches[0].line!==pick.line || matches[0].odds!==pick.odds ||
+     !(captured<=now && now-captured<=quoteLifetime) ||
+     (latest && latest.time>=captured && (latest.selection===pick.selection
+       ? latest.line!==pick.line || latest.odds!==pick.odds
+       : latest.line!==-pick.line || latest.time>captured))) {
+    return {...unpublished,detail:'Waiting for a recent matching line and price.'};
+  }
   return {
+    captured,
     title: `${pick.selection} ${formatLine(pick.line)}`,
     price: `${pick.tier === 'PLAY' ? 'Pick' : 'Lean'} · Spread · ${formatOdds(pick.odds)} · ${bookLabel(pick.bookKey)}`,
     detail: pick.why || 'Saved recommendation. Verify the current line and price before relying on it.',
@@ -179,15 +215,7 @@ export function rankedPicks(games: Game[], enabled:boolean, now:number) {
     if (!pick || !game.eventId || game.scheduleChanged || counts.get(watchId(game.league,game.eventId))!==1) return [];
     const summary=pickSummary(game,enabled,now);
     if (summary.status!=='play' && summary.status!=='lean') return [];
-    const confidence=pick.coverProbability;
-    if (typeof confidence!=='number'||!Number.isFinite(confidence)||confidence<0||confidence>1||
-        !pick.why?.trim()||!pick.countercase?.trim()||!Number.isInteger(pick.odds)||
-        typeof pick.line!=='number'||pick.line%0.5!==0) return [];
-    const matches=(game.offers||[]).filter(q=>q.selection===pick.selection && q.bookKey===pick.bookKey);
-    if (matches.length!==1 || matches[0].line!==pick.line || matches[0].odds!==pick.odds) return [];
-    const captured=Date.parse(matches[0].capturedAt||'');
-    if (!(captured<=now && now-captured<=300_000)) return [];
-    return [{game,summary,confidence,captured,risk:pick.countercase}];
+    return [{game,summary,confidence:pick.coverProbability!,captured:summary.captured!,risk:pick.countercase!}];
   }).sort((a,b)=>Number(b.summary.status==='play')-Number(a.summary.status==='play') ||
     b.confidence-a.confidence || Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff));
 }

@@ -12,9 +12,10 @@ const game: Game = {
 const report: Game = {...game, brief:{move:null, web:{
   kind:'web', detail:'A cited observation.', sourceUrl:'https://example.org', observedAt:game.savedAt,
 }}};
-const pick: Game = {...report, publishPicks:true, recommendationsEnabled:true,
+const pick: Game = {...report, marketUpdates:'scheduled', publishPicks:true,
+  offers:[{selection:'Boston',bookKey:'draftkings',line:-3,odds:-110,capturedAt:new Date().toISOString()}], recommendationsEnabled:true,
   pick:{tier:'PLAY', label:'Play', selection:'Boston', market:'Spread', odds:-110, line:-3,
-    modelValidated:true, recommendationsEnabled:true, bookKey:'draftkings', why:'Example reasoning.'}};
+    modelValidated:true, recommendationsEnabled:true, bookKey:'draftkings', coverProbability:.55,countercase:'Risk',why:'Example reasoning.'}};
 function slate(games:Game[],query='',watched=false,enabled=false) {
   const market = {marketSnapshotStatus:'stale',marketSnapshotAt:game.savedAt};
   const coverage = {...market, upcomingBriefs:0,withVerifiedContext:0,marketOnly:0};
@@ -62,9 +63,31 @@ describe('mobile games and matchup states',()=>{
     expect(html).toContain("Official NBA report");
     expect(html).toContain("Player questionable");
   });
+  it('shows a newer book quote without inventing a second price',()=>{
+    const row:Game={...game,featuredOffer:{bookKey:'fanduel'},offers:[
+      {bookKey:'fanduel',selection:'Boston',line:-3,odds:-110,capturedAt:game.savedAt},
+      {bookKey:'fanduel',selection:'New York',line:3,odds:-110,capturedAt:game.savedAt}],
+      currentMarket:{state:'observed',selection:'Boston',books:{fanduel:{latestSaved:{
+        line:-4,odds:-115,observedAt:'2026-12-26T12:00:00Z'}}}}};
+    const compact:Game={...row,currentMarket:undefined,brief:{web:null,move:{
+      kind:'spread',observedAt:'2026-12-26T12:00:00Z',sourceUrl:'https://example.org',
+      detail:'Boston moved',meaning:'',counterpoint:'',nextCheck:'',original:row.offers[0],
+      observed:{...row.offers[0],line:-4,odds:-115,capturedAt:'2026-12-26T12:00:00Z'}}}};
+    expect(slate([compact])).toContain('Latest saved');
+    expect(slate([compact])).toContain('-115');
+    for(const html of [slate([row]),detail(row)]) {
+      expect(html).toContain('Latest saved');
+      expect(html).toContain('Was -3 (-110)');
+      expect(html).toContain('-4 (-115)');
+      expect(html).not.toContain('+4');
+    }
+  });
   it('prioritizes a validated decision only when publication is enabled',()=>{
     expect(slate([pick])).not.toContain('pick-play');
-    expect(slate([pick],'',false,true)).toContain('pick-play');
+    expect(slate([pick],'',false,true)).not.toContain('pick-play'); // cached, stale market
+    expect(detail({...pick,marketUpdates:'paused'})).not.toContain('pick-play');
+    expect(detail({...pick,offers:[]})).not.toContain('pick-play');
+    expect(detail(pick)).toContain('55.0% to cover');
     expect(detail(pick)).toContain('Example reasoning.');
   });
 });
