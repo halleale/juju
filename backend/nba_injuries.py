@@ -181,3 +181,40 @@ def for_game(result,q,now,team=None):
                              'observedAt':published.isoformat(),
                              'validThrough':min(kickoff,published+timedelta(minutes=60)).isoformat()})
     return evidence[:4] if team else evidence[:12]
+
+
+def current_evidence(db,row,now):
+    """Replace frozen availability for display only, using the latest exact game."""
+    from .nba_schedule import official_game
+    tip = timestamp(row.get('kickoff'))
+    if not tip or now>=tip or row.get('sample') or row.get('scheduleChanged'):
+        return []
+    day = tip.astimezone(ET).date().isoformat()
+    schedule = db.latest('nba-official-schedule',day)
+    report = db.latest('nba-official','injuries')
+    for snap in (schedule,report):
+        if (not snap or snap['data'].get('sample') or not timestamp(snap['ingestedAt'])
+                or timestamp(snap['ingestedAt'])>now):
+            return []
+    game = official_game(schedule['data']['games'],row)
+    if not game or game['status']!=1 or now>=timestamp(game['tip']):
+        return []
+    data = report['data']
+    match = PDF.fullmatch(data.get('url') or '')
+    published = timestamp(data.get('publishedAt'))
+    if (not match or not published or published>timestamp(report['ingestedAt'])
+            or published.astimezone(ET).strftime('%Y-%m-%d %I_%M%p')!=' '.join(match.groups())):
+        return []
+    _,rows = matched_report(data,dict(row,kickoff=game['tip']),now)
+    names = {TEAMS[row[k]]:row[k] for k in ('home','away')}
+    statuses = {}
+    for entry in rows:
+        key = (names[TEAMS[entry['team']]],entry['player'])
+        status = entry['status']
+        if not key[1] or status not in STATE or statuses.get(key,status)!=status:
+            return []
+        statuses[key] = status
+    return [dict(kind='availability',team=team,player=player,status=status,
+                 sourceUrl=data['url'],observedAt=data['publishedAt'],
+                 detail=f'{player} ({team}) · {status}')
+            for (team,player),status in statuses.items()]
