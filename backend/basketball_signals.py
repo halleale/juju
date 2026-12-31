@@ -7,6 +7,7 @@ from hashlib import sha256, sha1
 from io import BytesIO
 
 from .providers import timestamp
+from .matchup_signals import EXTRA, components, rates
 from .schedule_feed import normalize
 from .season_archive import completed, COLUMNS
 
@@ -37,6 +38,7 @@ def summarize(league, schedule, boxes, now):
     by_id = {r['game_id']:r for r in schedule}
     pairs, stats, names = defaultdict(list), defaultdict(list), defaultdict(set)
     opponents = defaultdict(list)
+    histories = defaultdict(list)
     for r in boxes:
         pairs[r['game_id']].append(r)
     for g in games:
@@ -52,6 +54,13 @@ def summarize(league, schedule, boxes, now):
                    for r in rows for side in [r['team_home_away']]
                    for other in ['away' if side=='home' else 'home']):
             continue
+        if all(all(type(r.get(k)) is int for k in EXTRA) for r in rows):
+            left, right = rows
+            offense = components(left, right)
+            defense = components(right, left)
+            if offense and defense:
+                histories[left['team_display_name']].append((offense, defense))
+                histories[right['team_display_name']].append((defense, offense))
         pace = sum(map(possession,rows))/2
         for side, other in [('home','away'),('away','home')]:
             names[normalize(g[side])].add(event[side+'_id'])
@@ -70,6 +79,8 @@ def summarize(league, schedule, boxes, now):
         total = sum(r[0] for r in rows)
         teams[name] = dict(opponentAdjustedNet=adjusted[name],netRating=100*sum(r[1] for r in rows)/total,pace=total/len(rows),
                            games=len(rows),lastStart=max(r[2] for r in rows).isoformat())
+        if len(histories[name]) == len(rows):
+            teams[name]['fourFactors'] = rates(histories[name])
     if not teams:
         raise ValueError('no matched teams')
     through = max(timestamp(t['lastStart']) for t in teams.values())
@@ -112,7 +123,7 @@ def discover(client,code,*,players=None):
     return revision,blob(f'schedules/parquet/{code}_schedule_2027.parquet'),blob('team_box/parquet/team_box_2027.parquet')
 
 
-def verified_table(body, expected, columns, *, max_rows=40000):
+def verified_table(body, expected, columns, *, max_rows=40000, optional=()):
     # Git blob identity checks transport consistency, not publisher trust.
     if isinstance(expected,tuple):
         oid,size = expected
@@ -127,7 +138,8 @@ def verified_table(body, expected, columns, *, max_rows=40000):
             or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups))>150_000_000
             or not set(columns)<=set(table.schema.names)):
         raise ValueError('unexpected season file')
-    return table.read(columns=columns,use_threads=False).to_pylist()
+    selected = list(columns) + [k for k in optional if k in table.schema.names]
+    return table.read(columns=selected,use_threads=False).to_pylist()
 
 
 def collect(client, league):
@@ -144,14 +156,14 @@ def collect(client, league):
         return dict(status='stale' if stale else 'saved',teams=len(old['teams']),through=old['through'],refresh=status)
     if last and now-timestamp(last['ingestedAt'])<timedelta(hours=12):
         return retained('cooldown')
-    if prior and old.get('contextVersion')==2 and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+    if prior and old.get('contextVersion')==3 and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
         return retained('current')
     try:
         from . import rotation_signals
         player_files = []
         if prior or now-timestamp('2026-12-30T03:00:00Z')>timedelta(days=7):
             revision,sched_sha,box_sha = discover(client,code,players=player_files)
-            if revision==old.get('revision') and old.get('contextVersion')==2 and old.get('rotationTeams'):
+            if revision==old.get('revision') and old.get('contextVersion')==3 and old.get('rotationTeams'):
                 client.store.save(provider+'-attempt',league,{'status':'unchanged'},client.clock())
                 return retained('unchanged')
         base = f'https://raw.githubusercontent.com/sportsdataverse/hoopR-{code}-data/{revision}/{code}/'
@@ -159,7 +171,7 @@ def collect(client, league):
         schedule = base+f'schedules/parquet/{code}_schedule_2027.parquet'
         a,b = client.transport(schedule)[0],client.transport(source)[0]
         fixtures = verified_table(a,sched_sha,COLUMNS+['venue_id','home_location','away_location'])
-        boxes = verified_table(b,box_sha,BOX)
+        boxes = verified_table(b,box_sha,BOX,optional=EXTRA)
         data = summarize(league,fixtures,boxes,client.clock())
         if prior and (timestamp(data['through'])<timestamp(old['through'])
                       or len(data['teams'])<.95*len(old['teams'])
@@ -167,7 +179,7 @@ def collect(client, league):
             raise ValueError('regressive update')
         if revision==PINS[league][1] and not player_files:
             player_files.append(rotation_signals.SEEDS[league])
-        data.update(contextVersion=2,rotationTeams=0)
+        data.update(contextVersion=3,rotationTeams=0)
         if player_files:
             try:
                 url = base+'player_box/parquet/player_box_2027.parquet'

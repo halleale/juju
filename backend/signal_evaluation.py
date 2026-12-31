@@ -3,6 +3,7 @@ from collections import defaultdict
 from math import log
 
 from .providers import timestamp
+from .matchup_signals import METRICS
 from .validation_metrics import ET, score_summary
 
 
@@ -10,9 +11,19 @@ def signals(row):
     f = row['features']['factors']
     sign = 1 if row['exactOffer']['selection']==row['home'] else -1
     values = f['efficiency'].get('values',{})
-    for key in ('netRating','adjEm','pace','opponentAdjustedNet','starterContinuity'):
+    for key in ('netRating','adjEm','pace','opponentAdjustedNet','starterContinuity',*METRICS):
         if key in values:
             yield key, sign*values[key]['homeMinusAway']
+    market = f['market']
+    offer = row['exactOffer']
+    if (offer.get('bookKey') and offer['bookKey'] == market.get('bookKey')
+            and offer.get('line') is not None and sign*offer['line'] == market.get('homeLine')
+            and offer.get('odds') == market.get('homeOdds' if sign == 1 else 'awayOdds')
+            and timestamp(offer.get('capturedAt')) is not None
+            and timestamp(offer['capturedAt']) == timestamp(market.get('capturedAt'))):
+        for key, name in (('homeLineVsMedian','spreadVsMedian'),('homeNoVigGap','sameLineNoVigGap')):
+            if key in market.get('consensus', {}):
+                yield name, sign*market['consensus'][key]
     prior = f['market'].get('prior') or {}
     if prior.get('homeLineMovement') is not None:
         yield 'spreadChange', sign*prior['homeLineMovement']
@@ -26,6 +37,9 @@ def signals(row):
             if all('observedAverageMinutes' in p for p in absent):
                 yield 'listedOutMinutes', sign*sum(p['observedAverageMinutes']*(1 if p['team']==row['home'] else -1)
                                                    for p in absent)
+                if absent and all('startsLastFive' in p for p in absent):
+                    yield 'listedOutStarterEquivalents', sign*sum(
+                        p['startsLastFive']/5 * (1 if p['team']==row['home'] else -1) for p in absent)
     games = f['turnaround'].get('values',{})
     for key in ('hoursBetweenScheduledStarts','observedGamesLast96h','changedVenueSinceObservedGame'):
         if all(key in games.get(s,{}) for s in ('home','away')):

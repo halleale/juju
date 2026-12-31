@@ -9,6 +9,7 @@ from math import isfinite
 from urllib.parse import urlsplit
 
 from .schedule_feed import normalize
+from .matchup_signals import consensus, matchups
 from .briefing import break_even
 from .model_experiments import digest
 from .providers import timestamp, quote_status
@@ -213,7 +214,7 @@ class Reader:
         for p in players:
             if (isinstance(p,dict) and p.get('team') in (row['home'],row['away'])
                     and isinstance(p.get('player'),str) and numeric(p.get('minutes'),0,48)):
-                grouped[(p['team'],p['player'])].append(p['minutes'])
+                grouped[(p['team'],p['player'])].append(p)
         # Exact source name only. No inferred replacement or impact coefficient.
         count = 0
         for player in out['players']:
@@ -223,7 +224,10 @@ class Reader:
                 name = first.strip()+' '+last.strip()
             vals = grouped[(player['team'],name)]
             if len(vals) == 1:
-                player['observedAverageMinutes'] = vals[0]
+                player['observedAverageMinutes'] = vals[0]['minutes']
+                starts = vals[0].get('startsLastFive')
+                if rotation and type(starts) is int and 0 <= starts <= 5:
+                    player['startsLastFive'] = starts
                 count += 1
         out['minutesStatus'] = 'partial' if count else 'unmatched'
         out['minutesMatchedPlayers'] = count
@@ -284,6 +288,8 @@ class Reader:
                 continue
             if isinstance(h,dict) and isinstance(a,dict) and numeric(h.get(metric),lo,hi) and numeric(a.get(metric),lo,hi):
                 vals[metric] = {'home':h[metric],'away':a[metric],'homeMinusAway':h[metric]-a[metric]}
+        if h and a and data.get('contextVersion') == 3 and data.get('rolling'):
+            vals.update(matchups(h.get('fourFactors', {}), a.get('fourFactors', {})))
         if not vals:
             return missing('matched_rating_values_missing')
         return {'status':'available' if key in vals and 'pace' in vals else 'partial','values':vals,
@@ -417,6 +423,7 @@ class Reader:
         return {'status':'available' if prior else 'partial','bookKey':book,'homeLine':home['line'],
                 'homeOdds':home['odds'],'awayOdds':away['odds'],'capturedAt':snapshot['ingestedAt'],
                 'homeNoVigProbability':p,'prior':prior,'otherBooksSameLine':others,
+                'consensus':consensus(pairs,book,cutoff) if self.league in ('nba','ncaab') else {},
                 'receipts':[ref(snapshot)]+([prior['receipt']] if prior else [])}
 
     def freeze(self,row,now,cutoff,*,snapshot=None,offers=(),evaluated=None):
