@@ -234,7 +234,7 @@ def visual(browser):
         try:
             f.data["leagues"]["nfl"]["games"][0]["matchupDepth"] = {"factors": [{"id":"nfl_matchup_efficiency","status":"verified","detail":"Synthetic source metrics","sourceUrl":"https://example.invalid/stats","observedAt":AT,"values":{"away":{"passOff":0.1,"passAllowed":-0.1,"games":8},"home":{"passOff":-0.2,"passAllowed":0.2,"games":9}}}]}
             page.goto(ORIGIN)
-            expect(page.get_by_role("region", name="Research overview")).to_be_visible()
+            expect(page.get_by_role("group", name="Game date (ET)")).to_be_visible()
             expect(page.locator(".game-card")).to_have_count(6)
             expect(page.get_by_text("Local research session", exact=True)).to_be_visible()
             snapshot(page, f"games-{width}")
@@ -272,6 +272,7 @@ def large_slate(browser, engine):
         expect(page.locator(".game-card")).to_have_count(22)
         elapsed(f"{engine}/sport-filter-ms", start, 2000)
         assert f.hits["slate"] == 1, f.hits
+        page.get_by_role("button", name="Find a team").click()
         page.get_by_role("searchbox", name="Find a team").fill("NBA Fixture Away 07")
         expect(page.locator(".game-card")).to_have_count(1)
         start = perf_counter()
@@ -285,7 +286,7 @@ def large_slate(browser, engine):
         f.failures["slate"] = "hold"
         start = perf_counter()
         with page.expect_request(lambda req: urlsplit(req.url).path == "/api/slate"):
-            page.get_by_role("link", name="Slate", exact=False).click()
+            page.get_by_role("link", name="← Games", exact=True).click()
         expect(page.get_by_role("searchbox", name="Find a team")).to_have_value("NBA Fixture Away 07")
         expect(page.get_by_text("NBA Fixture Away 07", exact=True)).to_be_visible()
         elapsed(f"{engine}/cached-return-ms", start, 1500)
@@ -354,31 +355,37 @@ def coverage_and_watch(browser):
         f.data["leagues"]["ncaab"]["games"] = []
         f.data["leagues"]["ncaab"]["scheduleCoverage"].update(state="unavailable", officialComplete=False)
         page.goto(ORIGIN)
-        expect(page.get_by_text("Saved scan is stale", exact=False)).to_be_visible()
+        expect(page.locator(".market-warning")).to_contain_text("Saved scan is stale")
         expect(page.get_by_text("Odds updates are paused.", exact=True)).to_have_count(1)
         f.data["marketUpdates"] = "scheduled"
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.get_by_text("Odds updates are paused.", exact=True)).to_have_count(0)
         page.get_by_role("button", name="NBA", exact=True).click()
         expect(page.get_by_text("No games listed for this date.")).to_be_visible()
-        page.get_by_label("Game date (ET)").select_option("2026-12-27")
+        page.get_by_role("group", name="Game date (ET)").locator('button[data-date="2026-12-27"]').click()
         expect(page.get_by_text("NBA Fixture Away 55", exact=True)).to_be_visible()
-        page.get_by_label("Game date (ET)").select_option("2026-12-26")
+        page.get_by_role("group", name="Game date (ET)").locator('button[data-date="2026-12-26"]').click()
         page.get_by_role("button", name="NCAAB", exact=True).click()
-        expect(page.get_by_text("No saved games for this date. Schedule coverage is not confirmed.")).to_be_visible()
+        expect(page.get_by_text("No saved games in this view. The schedule may be incomplete.")).to_be_visible()
         nfl = page.get_by_role("button", name="NFL", exact=True)
         nfl.click()
         expect(nfl).to_have_attribute("aria-pressed", "true")
         expect(page.locator(".game-card")).to_have_count(2)
+        page.get_by_role("button", name="Find a team").click()
         search = page.get_by_role("searchbox", name="Find a team")
         search.fill("NFL Fixture Away 99")
         expect(search).to_have_value("NFL Fixture Away 99")
         pending_card = page.locator(".game-card")
         expect(pending_card).to_have_count(1)
-        expect(pending_card.locator(".pick-title")).to_have_text("Not evaluated")
+        expect(pending_card.locator(".game-status")).to_contain_text("Not evaluated · Awaiting odds")
         expect(pending_card.locator(".team-price")).to_have_count(0)
+        page.get_by_role("checkbox", name="Web reports only").check()
+        expect(page.locator(".game-card")).to_have_count(0)
+        expect(page.get_by_role("button", name="Reset filters")).to_be_visible()
+        page.get_by_role("checkbox", name="Web reports only").uncheck()
+        expect(pending_card).to_have_count(1)
         pending_card.get_by_role("button", name="Add matchup to watchlist").click()
-        page.get_by_role("link", name="Watchlist (1)").click()
+        page.get_by_role("link", name="Watchlist", exact=True).click()
         expect(page.locator(".game-card")).to_have_count(1)
         page.reload()
         expect(page.get_by_role("button", name="Remove matchup from watchlist")).to_be_visible()
@@ -386,8 +393,8 @@ def coverage_and_watch(browser):
         expect(page.get_by_text("No verified matchup briefing or current quote is shown yet.", exact=False)).to_be_visible()
         expect(page.locator(".pick-title")).to_have_text("Not evaluated")
         page.get_by_role("button", name="Remove matchup from watchlist").click()
-        page.get_by_role("link", name="Upcoming games").click()
-        expect(page.get_by_text("No followed games match these filters.", exact=False)).to_be_visible()
+        page.get_by_role("link", name="← Watchlist", exact=True).click()
+        expect(page.get_by_text("Tap the bookmark on any game", exact=False)).to_be_visible()
         no_overflow(page)
         f.check()
     except Exception:
@@ -565,7 +572,7 @@ def discovery_and_comparison(browser):
         page.get_by_role("tab", name="Market").click()
         expect(page.get_by_role("table", name="Saved sportsbook quotes")).to_be_visible()
         expect(page.get_by_role("cell", name="-3.5 · -110")).to_be_visible()
-        page.get_by_role("link", name="Slate", exact=False).click()
+        page.get_by_role("link", name="← Discover", exact=True).click()
         expect(page.get_by_role("button", name="NFL", exact=True)).to_have_attribute("aria-pressed","true")
         expect(page.locator(".discover-result")).to_have_count(1)
         f.failures["slate"] = 401
@@ -648,6 +655,7 @@ def auth_and_accessibility(browser):
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
         expect(page.locator(".game-card")).to_have_count(6)
         assert "access_token" not in page.url and f.hits["auth/email/link"] == 1
+        page.get_by_role("button", name="Find a team").click()
         search = page.get_by_role("searchbox", name="Find a team")
         search.focus()
         page.keyboard.type("Fixture Away 00")
@@ -664,7 +672,7 @@ def auth_and_accessibility(browser):
           const luminance = rgb => rgb.slice(0,3).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4})
             .reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
           const parts = value => (value.match(/[\d.]+/g)||[]).map(Number);
-          return ['.game-card .team-name > span:last-child','.game-card .badge','.game-card .saved-label','.game-card .pick-title','.game-card .pick-label','.slate-caption span']
+          return ['.game-card .team-name > span:last-child','.game-card .badge','.game-card .saved-label','.game-card .game-status > span:last-child','.game-card .card-cta','.slate-tools label']
             .map(selector=>{
               const el=document.querySelector(selector), foreground=parts(getComputedStyle(el).color);
               let node=el, background=[];

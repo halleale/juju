@@ -328,10 +328,10 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
           if (showSearch) { filter({q:undefined}); setSearchOpen(false); }
           else { setSearchOpen(true); requestAnimationFrame(()=>searchInput.current?.focus()); }
         }}><Icon name="search"/></button>}
-      <button className="icon-button" aria-label="Reload saved games" title="Reload saved games" onClick={reload} disabled={refreshing}><Icon name="refresh"/></button>
+      <button className="icon-button" aria-label={refreshing ? "Refreshing…" : "Refresh"} title="Reload saved games" onClick={reload} disabled={refreshing}><Icon name="refresh"/></button>
     </div>
     {!emptyWatchlist && <>
-      <input id="game-search" ref={searchInput} hidden={!showSearch} type="search" placeholder="Find a team" aria-label="Team name"
+      <input id="game-search" ref={searchInput} hidden={!showSearch} type="search" placeholder="Find a team" aria-label="Find a team"
         value={search} onChange={e=>filter({q:e.target.value})}/>
       <div className="sport-tabs" aria-label="Filter by sport">{LEAGUES.map(item=><button key={item} className={'chip '+((!league&&item==='all')||league===item?'active':'')} aria-pressed={(!league&&item==='all')||league===item} onClick={()=>filter({league:item==='all'?undefined:item})}>{item==='all'?'All sports':leagueShort(item)}</button>)}</div>
       <div className="day-strip" role="group" aria-label="Game date (ET)">
@@ -339,7 +339,7 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
           const active = date===selectedDate;
           const label = !date ? 'All upcoming' : date===today ? 'Today' :
             new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'));
-          return <button key={date || 'all'} ref={active ? selectedDay : undefined} aria-pressed={active}
+          return <button key={date || 'all'} data-date={date} ref={active ? selectedDay : undefined} aria-pressed={active}
             onClick={()=>filter({date:date||undefined,when:date?undefined:'upcoming'})}>{label}</button>;
         })}
       </div>
@@ -365,7 +365,7 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
       {visibleGroups.map(group=><section className="league-block" key={group.league}>
         <div className="league-head"><h2>{group.title} <span className="count-label">{group.games.length}</span></h2></div>
         {['stale','refresh_failed'].includes(group.coverage.marketSnapshotStatus) &&
-          <p className="meta warn">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p>}
+          <p className="meta warn market-warning">{coverageCaption(group.coverage.marketSnapshotStatus,group.coverage.marketSnapshotAt)}</p>}
         {group.scheduleCoverage && group.scheduleCoverage.state!=='fresh' && <p className="meta warn">Schedule {group.scheduleCoverage.state.replaceAll('_',' ')} · games may be missing</p>}
 
         <div className="cards">{group.games.map(game=><GameCard key={game.decisionKey} game={game} enabled={data.recommendationsEnabled}/>)}</div>
@@ -618,11 +618,11 @@ function GameCard({ game, enabled }: { game: Game; enabled: boolean }) {
       <span className="thesis-line">{highlight.detail}</span>
       <small>{highlight.kind==='web'?(game.webResearch?.state==='stale'?'Earlier AI summary':'AI summary'):'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> :
-      <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? (game.scheduleChanged?'Schedule updated':'Awaiting odds') : decision.title}</span></div>}
+      <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? 'Not evaluated · Awaiting odds' : decision.title}</span></div>}
     {timing && (!highlight || game.researchGap) && <p className="meta card-timing">{timing}</p>}
     <div className="quote-row">
       <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
-      <span className="card-cta">{hasResearch(game)?'Research':'Matchup'} →</span>
+      <span className="card-cta">{hasResearch(game)?'View research':'View matchup'} →</span>
     </div>
   </Link></article>;
 }
@@ -724,7 +724,7 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
     <section className="hero">
       <p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div><WatchButton league={game.league} eventId={game.eventId}/>
-      {game.sample && <PickPanel game={game}/>}
+      <PickPanel game={game} compact/>
       {game.scheduleChanged && <p role="status">The matchup listing changed. Earlier prices and research are hidden until the new listing is verified.</p>}
       <p>{game.scheduleSource ? `Fixture listed by ${game.scheduleSource}.` : 'Schedule verified.'} No verified matchup briefing or current quote is shown yet.</p>
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
