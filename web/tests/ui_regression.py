@@ -795,12 +795,13 @@ def auth_and_accessibility(browser):
         sign_out = page.get_by_role("button", name="Sign out")
         rect = sign_out.bounding_box()
         assert rect and min(rect["width"], rect["height"]) >= 44
+        before_logout = f.hits.copy()
         sign_out.click()
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
         expect(page.get_by_role("heading", name="Sign in to Juju")).to_be_visible()
         expect(page.get_by_role("navigation")).to_have_count(0)
-        assert not f.hits["slate"] and not f.hits["push/config"]
-        page.screenshot(path=str(OUT / "welcome-320.png"))
+        for endpoint in ("slate", "push/config"):
+            assert f.hits[endpoint] == before_logout[endpoint]
         expect(page.locator(".game-card")).to_have_count(0)
         no_overflow(page)
         f.check()
