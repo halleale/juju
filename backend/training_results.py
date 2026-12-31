@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from .basketball_shadow_margin import CONFIG
 from .providers import ProviderError, timestamp
-from .schedule_feed import ET, failure_reason, normalize, parse, source_url
+from .schedule_feed import ET, failure_reason, normalize, parse, source_url, scoreboard_request, scoreboard_hold
 
 
 def _archive_days(db, league, now):
@@ -73,11 +73,15 @@ def collect(client, league, *, limit=2):
             summary['holdReason'] = item['data']['reason']
             queue = []
             break
+    until = scoreboard_hold(client)
+    if until and not summary.get('backfillHeldUntil'):
+        summary.update(backfillHeldUntil=until,holdReason='access_cooldown')
+        queue = []
     newly_attempted = 0
     for day in queue[:limit]:
         url = source_url(league, day)
         try:
-            body, _ = client.transport(url)
+            body, _ = scoreboard_request(client, url)
             rows = parse(body, league, day, finals=True)
             data = dict(day=day, sourceUrl=url, games=rows, ok=True)
             summary['games'] += len(rows)

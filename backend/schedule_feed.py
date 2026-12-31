@@ -135,7 +135,7 @@ def collect_one(client, league):
             from .nba_schedule import collect_schedule
             games=official_nba_rows(collect_schedule(client.store,day,now,client.transport))
         else:
-            body, _ = client.transport(url)
+            body, _ = scoreboard_request(client, url)
             games = parse(body,league,day)
             if league == 'ncaab':
                 _save_finals(client, league, day, body)
@@ -278,7 +278,7 @@ def collect_sites(client, league):
     if checked and timedelta(0) <= now - checked < timedelta(hours=3):
         return 'cached'
     url = source_url(league, day)
-    body, _ = client.transport(url)
+    body, _ = scoreboard_request(client, url)
     rows = parse(body, league, day)
     _save_finals(client, league, day, body)
     client.store.save('basketball-sites', key, {'games': rows, 'sourceUrl': url}, client.clock())
@@ -305,3 +305,25 @@ def court(db, row, cutoff):
     return dict(status='verified',site='neutral' if game['neutralSite'] else 'home',
                 sourceUrl=url,sourceEventId=game['sourceEventId'],observedAt=at.isoformat(),
                 scheduledAt=game['kickoff'],snapshotId=snap['snapshotId'])
+
+
+def scoreboard_hold(client):
+    """Share a denial cooldown across the ESPN scoreboard consumers."""
+    snap = client.store.latest('scoreboard-hold', 'espn')
+    if snap:
+        until = timestamp(snap['ingestedAt']) + timedelta(hours=2)
+        if client.clock() < until:
+            return until.isoformat()
+    return None
+
+
+def scoreboard_request(client, url):
+    if scoreboard_hold(client):
+        raise ScheduleFeedError('access_cooldown')
+    try:
+        return client.transport(url)
+    except ProviderError as exc:
+        reason = failure_reason(exc)
+        if reason in ('http_401','http_403','http_429'):
+            client.store.save('scoreboard-hold','espn',dict(reason=reason),client.clock())
+        raise
