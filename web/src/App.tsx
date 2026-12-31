@@ -8,11 +8,12 @@ import {
   coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer,
   leagueShort, leagueTitle, thesisHeadline,
 } from './format';
+import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
 import { usePushAlerts } from './push';
 import { rankedPicks, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
-  AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, MarketAnalysis, PerformanceResponse, SlateResponse,
+  AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, PerformanceResponse, SlateResponse,
 } from './types';
 
 const LEAGUES: (League | 'all')[] = ['all', 'nfl', 'nba', 'ncaab'];
@@ -607,13 +608,6 @@ function TeamHistoryPanel({game}: {game:Game}) {
   </section>;
 }
 
-function SavedBookComparison({market, team}: {market:MarketAnalysis; team:string}) {
-  const rows=Object.entries(market.books||{}).filter(([,info])=>typeof info.latestSaved?.line==='number'&&Number.isFinite(info.latestSaved.line)&&typeof info.latestSaved.odds==='number'&&Number.isFinite(info.latestSaved.odds)&&Math.abs(info.latestSaved.odds)>=100&&Number.isFinite(Date.parse(info.latestSaved.observedAt||'')));
-  return <section className="panel"><h3>Saved sportsbook comparison</h3><p className="meta">{team} spread · observations may differ in time. Different lines are not directly comparable prices.</p>
-    {!rows.length?<p className="empty">No complete saved sportsbook quotes.</p>:<div className="saved-books" role="table" aria-label="Saved sportsbook quotes"><div className="saved-book-row" role="row"><span role="columnheader">Book</span><span role="columnheader">Line / price</span><span role="columnheader">Observed</span></div>{rows.map(([book,info])=><div role="row" className="saved-book-row" key={book}><span role="cell">{bookLabel(book)}</span><strong role="cell">{formatLine(info.latestSaved!.line)} · {formatOdds(info.latestSaved!.odds)}</strong><span role="cell" title={formatKickoff(info.latestSaved!.observedAt!)}>{relativeAge(info.latestSaved!.observedAt)}</span></div>)}</div>}
-  </section>;
-}
-
 function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean; today?:boolean }) {
   const location = useLocation();
   const returnTo = useContext(ReturnContext);
@@ -654,7 +648,7 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> :
       <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? 'Not evaluated · Awaiting odds' : decision.title}</span></div>}
     {line && !enabled && Number.isFinite(line.firstSavedLine) && Number.isFinite(line.currentLine) && line.firstSavedLine!==line.currentLine &&
-      <span className="today-move">{game.home} spread · First saved {formatLine(line.firstSavedLine)} → Latest saved {formatLine(line.currentLine)}</span>}
+      <span className="today-move">{market?.selection || game.home} spread · First saved {formatLine(line.firstSavedLine)} → Latest saved {formatLine(line.currentLine)}</span>}
     {timing && (!highlight || game.researchGap) && <p className="meta card-timing">{timing}</p>}
     <div className="quote-row">
       <p className="meta saved-label" title={formatKickoff(game.featuredOffer?.capturedAt || game.savedAt)}>{game.scheduleOnly ? game.scheduleChanged ? 'Schedule updated' : game.scheduleSource || 'Schedule saved' : bookLabel(book)+' · Original quote'} · {relativeAge(game.featuredOffer?.capturedAt || game.savedAt)}</p>
@@ -689,34 +683,6 @@ function BriefDetail({game, onMarket}: {game:Game;onMarket?:(book:string)=>void}
       </div>
     </div>}
   </section>;
-}
-
-function MarketHistory({ market, team, selected, setSelected }: { market: MarketAnalysis; team: string; selected?:string; setSelected:(book:string)=>void }) {
-  const all = Object.entries(market.books || {});
-  const book = all.find(([name]) => name === selected) || all[0];
-  if (!book) return <p className="empty">No comparable saved book history.</p>;
-  const [name, info] = book;
-  const first = info.firstSaved;
-  const points = [
-    ...first && typeof first.line === 'number' && first.observedAt ? [{line: first.line, at: first.observedAt}] : [],
-    ...(info.transitions || []).map(t => ({line: t.toLine, at: t.at})),
-    ...info.latestSaved && typeof info.latestSaved.line === 'number' && info.latestSaved.observedAt ? [{line: info.latestSaved.line, at: info.latestSaved.observedAt}] : [],
-  ].filter(point => Number.isFinite(Date.parse(point.at)) && Number.isFinite(point.line)).sort((a,b) => Date.parse(a.at) - Date.parse(b.at));
-  const unique = points.filter((p,i) => i === 0 || p.at !== points[i-1].at || p.line !== points[i-1].line);
-  const lo = Math.min(...unique.map(p => p.line)) - 0.5;
-  const hi = Math.max(...unique.map(p => p.line)) + 0.5;
-  const t0 = Date.parse(unique[0]?.at || '');
-  const t1 = Date.parse(unique.at(-1)?.at || '');
-  const xy = unique.map(p => ({x: 52 + 240 * (Date.parse(p.at) - t0) / Math.max(1, t1 - t0), y: 12 + 80 * (hi - p.line) / (hi - lo)}));
-  return <div className="market-chart">
-    <label>Sportsbook<select value={name} onChange={e => setSelected(e.target.value)}>{all.map(([key]) => <option key={key} value={key}>{bookLabel(key)}</option>)}</select></label>
-    <p className="meta">{team} spread · recorded snapshots, not the true opener</p>
-    {unique.length > 1 && t1 > t0 ? <><svg viewBox="0 0 310 110" role="img" aria-label={`${team} saved spread at ${name}: ${formatLine(unique[0].line)} to ${formatLine(unique.at(-1)?.line)}`}>
-      {[hi, (lo+hi)/2, lo].map((value,i) => <g key={i}><line x1="52" x2="292" y1={12+i*40} y2={12+i*40} stroke="#344858"/><text x="45" y={16+i*40} textAnchor="end" fill="#bac9d5" fontSize="10">{formatLine(Number(value.toFixed(1)))}</text></g>)}
-      <path d={xy.map((p,i) => i ? `H ${p.x} V ${p.y}` : `M ${p.x} ${p.y}`).join(' ')} stroke="#a3f6ca" strokeWidth="2" fill="none"/>
-      {xy.map((p,i) => <circle key={i} cx={p.x} cy={p.y} r="2.5" fill="#a3f6ca"/>)}
-    </svg><div className="chart-dates"><span>{formatKickoff(unique[0].at)}</span><span>{formatKickoff(unique.at(-1)!.at)}</span></div></> : <p className="empty">Only one saved observation — no movement chart yet.</p>}
-  </div>;
 }
 
 function GamePage() {
@@ -804,7 +770,7 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
       {!timing && !thesis && !game.brief?.web && !research?.summary && !sourcedClaims.length &&
         <p className="meta">No web report available for this matchup.</p>}
       {market?.state==='observed' && market.consensus && <p className="line-summary">
-        {game.home} spread · First saved {formatLine(market.consensus.firstSavedLine)} → Latest saved {formatLine(market.consensus.currentLine)}
+        {market?.selection || game.home} spread · First saved {formatLine(market.consensus.firstSavedLine)} → Latest saved {formatLine(market.consensus.currentLine)}
       </p>}
       <button className="chip ask-toggle" type="button" aria-expanded={askOpen} onClick={() => setAskOpen(!askOpen)}>{askOpen ? 'Close Ask Juju' : 'Ask Juju about this game'}</button>
     </section>
@@ -840,8 +806,7 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
     </div>
     <div role="tabpanel" id="panel-market" hidden={tab!=='market'} tabIndex={0} aria-labelledby="tab-market">
       {tab === 'market' && <div className="stack">
-        <section className="panel"><h3>Saved line movement</h3>{market?.state === 'observed' ? <><div className="market-summary"><div>First saved<strong>{formatLine(market.consensus?.firstSavedLine)}</strong></div><div>Latest saved<strong>{formatLine(market.consensus?.currentLine)}</strong></div><div>Tracked books<strong>{market.bookCount ?? '—'}</strong></div></div><MarketHistory market={market} team={game.home} selected={selectedBook ?? citedBook} setSelected={setSelectedBook}/><p className="muted">Market movements do not establish cause or predictive value.</p><ul className="book-list">{Object.entries(market.books || {}).map(([book, info]) => <li key={book}><span>{bookLabel(book)}</span><span>{formatLine(info.firstSaved?.line)} → {formatLine(info.latestSaved?.line)} ({formatOdds(info.latestSaved?.odds)})</span></li>)}</ul></> : <p className="empty">No verified saved market history.</p>}</section>
-        {market?.state==='observed' && <SavedBookComparison market={market} team={game.home}/>}
+        <MarketPanel market={market} team={market?.selection || game.home} selected={selectedBook ?? citedBook} setSelected={setSelectedBook}/>
         <section className="panel"><h3>Original saved offers</h3><p className="meta">These quotes are preserved for evaluation; they may no longer be available.</p><ul className="book-list">{game.offers.map((offer,i) => <li key={i}>{formatOffer(offer)}</li>)}</ul></section>
       </div>}
     </div>
