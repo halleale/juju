@@ -280,6 +280,17 @@ def _reserve(store, game, now, body):
                 raise ResearchHeld('research_invalid_opening_budget')
         if db.execute("SELECT 1 FROM ai_research_claims WHERE state='pending' LIMIT 1").fetchone():
             raise ResearchHeld('research_pending_reconciliation')
+        if external and game.get('_refresh'):
+            from .web_research import moved_refresh, filtered_report
+            prior = db.execute(store._sql("SELECT kickoff,claimed_at FROM ai_research_claims "
+                               "WHERE event_key=? AND state='provider_complete'"),(key,)).fetchone()
+            snap = db.execute(store._sql("SELECT body,at FROM snapshots WHERE provider='web-research' "
+                              "AND target=? ORDER BY id DESC LIMIT 1"),(key,)).fetchone()
+            if (not prior or not snap or _time(prior[0]) != tip
+                    or not _time(prior[1]) <= _time(snap[1]) <= now-timedelta(minutes=30)
+                    or not moved_refresh(filtered_report(json.loads(snap[0])),game,now)):
+                raise ResearchHeld('research_game_already_attempted')
+            key = 'refresh|'+key
         if db.execute(store._sql('SELECT 1 FROM ai_research_claims WHERE event_key=?'),(key,)).fetchone():
             raise ResearchHeld('research_game_already_attempted')
         if external:

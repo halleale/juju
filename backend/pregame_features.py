@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from math import isfinite
 from urllib.parse import urlsplit
 
+from .schedule_feed import normalize
 from .briefing import break_even
 from .model_experiments import digest
 from .providers import timestamp, quote_status
@@ -88,7 +89,7 @@ class Reader:
         latest = max(r[0] for r in rows)
         same = [r for r in rows if r[0] == latest]
         # Fail closed when a tied source timestamp has incompatible contents.
-        if len({digest(r[2]['data']) for r in same}) != 1:
+        if len(same)>1 and len({digest(r[2]['data']) for r in same}) != 1:
             return None
         return max(same,key=lambda r:(r[1],r[2]['snapshotId']))[2]
 
@@ -131,7 +132,7 @@ class Reader:
             game = official_game(sched['data'].get('games') or [],row)
         except (ValueError,KeyError,TypeError,AttributeError):
             game = None
-        if not game or game['status'] != 1 or timestamp(game['tip']) != tip:
+        if not game or game['status'] != 1 or cutoff >= min(tip,timestamp(game['tip'])):
             return missing('nba_official_matchup_or_tip_unverified')
         reports = self.asof('nba-official','injuries',cutoff,128)
         if not reports:
@@ -151,13 +152,14 @@ class Reader:
         rows = data.get('rows')
         if not isinstance(rows,list) or any(not isinstance(r,dict) or not all(k in r for k in ('team','matchup','player','status')) for r in rows):
             return missing('nba_report_parse_unverified')
-        _,matched = matched_report(data,row,cutoff)
+        _,matched = matched_report(data,{**row,'kickoff':game['tip']},cutoff)
         team_names = {TEAMS[row[side]]:row[side] for side in SIDES}
         entries = [{'team':team_names[TEAMS[r['team']]],'player':r['player'],'status':r['status']}
                    for r in matched if r['status'] in STATE and isinstance(r['player'],str) and r['player']]
         out = self._listed(row,entries,'listed_players_only',data['url'],
                            [ref(sched),ref(item,data['publishedAt'])])
         if out['status'] != 'unavailable':
+            out["officialTip"] = game["tip"]
             self._attach_minutes(out,row,cutoff)
         return out
 
@@ -203,6 +205,14 @@ class Reader:
         out['minutesSourceUrl'] = data['sourceUrl']
         out['receipts'].append(ref(item,data['observedAt']))
 
+    def _ratings(self,row,cutoff):
+        item = self._supplied(self.league+'-ratings',row,cutoff)
+        if item and 'through' in item['data']:
+            through = timestamp(item['data']['through'])
+            if not through or not cutoff-timedelta(days=7) <= through < timestamp(item['data']['observedAt']):
+                return None
+        return item
+
     def efficiency(self,row,cutoff):
         if self.league == 'nfl':
             from .nfl_margin import features, FEATURES
@@ -223,31 +233,43 @@ class Reader:
                 return {'status':'available','values':dict(zip(FEATURES,x)),
                         'sourceUrl':SOURCE,'receipts':[ref(item,stats['observedAt'])]} if x is not None else missing('nfl_efficiency_team_history_missing')
             return missing('nfl_efficiency_receipt_missing')
-        provider = 'nba-ratings' if self.league == 'nba' else 'ncaab-ratings'
-        item = self._supplied(provider,row,cutoff)
+        item = self._ratings(row,cutoff)
         if not item:
             return missing('ratings_missing_or_stale')
         data = item['data']
         teams = data.get('teams')
-        key = 'netRating' if self.league == 'nba' else 'adjEm'
+        if not isinstance(teams,dict) or normalize(row['home'])==normalize(row['away']):
+            return missing('matched_rating_values_missing')
+        key = 'netRating' if self.league == 'nba' or data.get('method') else 'adjEm'
+        def lookup(side):
+            matches = [v for name,v in teams.items() if normalize(name)==normalize(row[side])]
+            if len(matches)!=1 or not isinstance(matches[0],dict):
+                return None
+            if data.get('through'):
+                last = timestamp(matches[0].get('lastStart'))
+                # A current season export can include a team on an academic break.
+                max_gap = 21 if self.league=='ncaab' else 7
+                if not last or not cutoff-timedelta(days=max_gap)<=last<=timestamp(data['through']):
+                    return None
+            return matches[0]
+        h,a = lookup('home'),lookup('away')
         vals = {}
         for metric,lo,hi in ((key,-100,100),('pace',30,150)):
-            h = teams.get(row['home']) if isinstance(teams,dict) else None
-            a = teams.get(row['away']) if isinstance(teams,dict) else None
             if isinstance(h,dict) and isinstance(a,dict) and numeric(h.get(metric),lo,hi) and numeric(a.get(metric),lo,hi):
                 vals[metric] = {'home':h[metric],'away':a[metric],'homeMinusAway':h[metric]-a[metric]}
         if not vals:
             return missing('matched_rating_values_missing')
         return {'status':'available' if len(vals)==2 else 'partial','values':vals,
                 'sourceUrl':data['sourceUrl'],'receipts':[ref(item,data['observedAt'])],
-                'scope':'supplied_source_snapshot_not_independent_confirmation'}
+                'through':data.get('through'),'lastStarts':{'home':h.get('lastStart'),'away':a.get('lastStart')},
+                'scope':data.get('method','supplied_source_snapshot_not_independent_confirmation')}
 
     def turnaround(self,row,cutoff):
         # Positive observations of previous completed games only. Does not
         # claim complete schedules, time rested, travel or absence of other games.
         tip = timestamp(row['kickoff'])
         entries = defaultdict(list)
-        lookback = timedelta(days=8 if self.league == 'nfl' else 3)
+        lookback = timedelta(days=8 if self.league == 'nfl' else 7)
         for item in self.asof('odds-finals',self.league,cutoff,512):
             stored = timestamp(item['ingestedAt'])
             for f in item['data'].get('results') or []:
@@ -271,12 +293,42 @@ class Reader:
                 conflicted_teams.update(t for v in vals for t in (v[3]['home'],v[3]['away']))
                 continue
             candidates.append(min(current,key=lambda v:v[2]['snapshotId']))
+        ratings = None
+        if self.league in ('nba','ncaab'):
+            from .training_results import supplement
+            from .season_archive import supplement as archive
+            from .basketball_signals import venue_change
+            key = ('schedule_context',cutoff)
+            if key not in self.windows:
+                games = []
+                supplement(self.db,self.league,cutoff,7,games,Counter())
+                archive(self.db,self.league,cutoff,7,games)
+                self.windows[key] = games
+            live_starts = defaultdict(list)
+            for start,_,_,f in candidates:
+                for side in SIDES:
+                    live_starts[normalize(f[side])].append(start)
+            wanted = {normalize(row[k]) for k in SIDES}
+            for g in self.windows[key]:
+                teams = {normalize(g[k]) for k in SIDES}
+                if not wanted.intersection(teams):
+                    continue
+                start = timestamp(g['kickoff'])
+                if not tip-lookback<=start<cutoff:
+                    continue
+                # Prefer live finals for the same team and scheduled start.
+                if any(abs(start-t)<=timedelta(minutes=15) for team in teams for t in live_starts[team]):
+                    continue
+                stored = g['resultObservedAt']
+                candidates.append((start,timestamp(stored),dict(snapshotId=g['resultSnapshotId'],ingestedAt=stored),
+                                   dict(g,providerUpdatedAt=stored)))
+            ratings = self._ratings(row,cutoff)
         sides,refs = {},[]
         for side in SIDES:
             team = row[side]
-            if team in conflicted_teams:
+            if normalize(team) in map(normalize,conflicted_teams):
                 continue
-            found = [v for v in candidates if team in (v[3]['home'],v[3]['away'])]
+            found = [v for v in candidates if normalize(team) in (normalize(v[3]['home']),normalize(v[3]['away']))]
             if not found:
                 continue
             latest = max(v[0] for v in found)
@@ -287,7 +339,15 @@ class Reader:
             hours = (tip-start).total_seconds()/3600
             sides[side] = {'previousObservedEventId':f['eventId'],'previousKickoff':start.isoformat(),
                            'hoursBetweenScheduledStarts':hours,'shortObservedTurnaround':hours <= (144 if self.league=='nfl' else 30)}
-            refs.append(ref(item,f['providerUpdatedAt']))
+            recent = [v for v in found if tip-v[0]<=timedelta(hours=96)]
+            sides[side]['observedGamesLast96h'] = len(recent)
+            for v in recent or matches:
+                refs.append(ref(v[2],v[3]['providerUpdatedAt']))
+            if ratings:
+                change = venue_change(ratings['data'],row,team,start)
+                if change is not None:
+                    sides[side]['changedVenueSinceObservedGame'] = change
+                    refs.append(ref(ratings,ratings['data']['observedAt']))
         if not sides:
             return missing('prior_completed_game_not_verified')
         return {'status':'partial','values':sides,'receipts':refs,

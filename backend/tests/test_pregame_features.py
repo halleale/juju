@@ -81,10 +81,27 @@ class PregameFeaturesTest(TestCase):
         self.assertEqual(packet['factors']['efficiency']['values']['netRating']['homeMinusAway'],3)
         self.assertTrue(packet['factors']['turnaround']['values']['home']['shortObservedTurnaround'])
         self.assertNotIn('away',packet['factors']['turnaround']['values'])
+        for delta in (10,-10,16):
+            quote = dict(self.row,kickoff=(self.tip+timedelta(minutes=delta)).isoformat())
+            result = Reader(self.db,'nba').availability(quote,self.now)
+            self.assertEqual(result['status'],'partial' if abs(delta)<=15 else 'unavailable')
         # A stale report cannot become current when no new source is present.
         self.assertEqual(Reader(self.db,'nba').availability(self.row,self.now-timedelta(minutes=20))['status'],'unavailable')
         packet['factors']['availability']['players'][0]['status']='Available'
         self.assertIsNone(verified_packet({**self.row,'pregameFeatures':packet},self.now))
+
+    def test_college_break_is_distinct_from_feed_staleness(self):
+        row = dict(self.row,league='ncaab')
+        at = self.now-timedelta(minutes=5)
+        last = (at-timedelta(days=12)).isoformat()
+        data = dict(observedAt=at.isoformat(),sourceUrl='https://example.com/box',
+                    through=(at-timedelta(days=1)).isoformat(),method='raw',
+                    teams={row[k]:dict(netRating=2,pace=72,lastStart=last) for k in ('home','away')})
+        self.db.save('ncaab-ratings','ncaab',data,at)
+        reader = Reader(self.db,'ncaab')
+        self.assertEqual(reader.efficiency(row,self.now)['status'],'available')
+        self.assertEqual(reader.efficiency(row,self.now+timedelta(days=6))['status'],'unavailable')
+        self.assertEqual(reader.efficiency(row,at-timedelta(seconds=1))['status'],'unavailable')
 
     def test_model_abstention_keeps_exact_market_label_separate(self):
         self.market()

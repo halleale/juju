@@ -348,6 +348,35 @@ class BudgetTests(TestCase):
             with self.assertRaisesRegex(ResearchHeld, 'unverified_tool_count'):
                 receipt_account(partial, external=True)
 
+    def test_one_moved_refresh_only_after_verified_completed_search(self):
+        self.provision()
+        env={'JUJU_STAGING_RESEARCH_PILOT':'1','JUJU_AI_SPEND_CONTROL':'openai'}
+        with patch.dict(os.environ,env,clear=True):
+            self.run_fake()
+            later = NOW+timedelta(minutes=35)
+            row = dict(game(),home='A',away='B',line=2.5,_refresh=True,marketObservedAt=later.isoformat())
+            def attempt(**changes):
+                return execute(self.db,dict(row,**changes),'refresh',later,'fixture',offline_transport=self.fake)
+            with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                attempt()
+            report = dict(game(),home='A',away='B',line=2,state='live',verification='linked',researchedAt=NOW.isoformat(),
+                          marketObservedAt=NOW.isoformat(),sources=['https://example.org/game'],
+                          researchConfidence='source_linked_ai_report_not_model_forecast',
+                          injuries=[dict(detail='Player listed out',sourceUrl='https://example.org/game')])
+            self.db.save('web-research','nba:a',report,NOW)
+            for invalid in [dict(line=2.25),dict(home='Other'),dict(marketObservedAt=NOW.isoformat())]:
+                with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                    attempt(**invalid)
+            from backend.web_research import refresh_slate_research
+            with patch('backend.web_research.research_game',return_value=dict(state='live')) as search:
+                refresh_slate_research(self.db,[dict(row,_refresh=False),game('b')],later)
+                self.assertEqual([c.args[1]['eventId'] for c in search.call_args_list],['b','a'])
+                self.assertTrue(search.call_args.args[1]['_refresh'])
+            attempt()
+            with self.assertRaisesRegex(ResearchHeld,'already_attempted'):
+                attempt()
+            self.assertEqual(len(self.calls),2)
+
     def test_external_after_local_expiration_preserves_stop_and_history(self):
         from backend.operational_status import budget_health
         self.provision(checked=NOW-timedelta(days=3))

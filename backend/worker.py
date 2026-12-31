@@ -275,9 +275,15 @@ def _training(client, receipt, live):
             or os.getenv('JUJU_STAGING_ODDS_PILOT') != '1'):
         return
     from .season_archive import collect as archive
+    from .basketball_signals import collect as signals
+    receipt['basketballSignals'] = {}
     receipt['seasonArchive'] = {}
     receipt['trainingResults'] = {}
     for league in ('nba','ncaab'):
+        try:
+            receipt['basketballSignals'][league] = signals(client,league)
+        except Exception:
+            receipt['basketballSignals'][league] = {'status':'unavailable'}
         try:
             receipt['seasonArchive'][league] = archive(client, league)
         except Exception:
