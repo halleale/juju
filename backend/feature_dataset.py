@@ -31,7 +31,7 @@ class DatasetAudit:
         self.market_only += int(not forecast)
         if self.include_rows:
             self.rows.append({
-                'league': row['league'], 'eventId': row['eventId'],
+                'league': row['league'], 'eventId': row['eventId'], 'decision':row.get('status'),
                 'home':row['home'],'away':row['away'],'kickoff':row['kickoff'],
                 'modelVersion':row.get('modelVersion'),'modelFingerprint':row.get('modelFingerprint'),
                 'features':packet,
