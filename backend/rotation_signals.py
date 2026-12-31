@@ -47,6 +47,7 @@ def summarize(league,fixtures,players,now):
         result[team] = dict(lastStart=recent[0][0].isoformat(),
                             starterContinuity=sum(len(a&b) for a,b in zip(lineups,lineups[1:]))/20)
         if league=='nba':
-            result[team]['players'] = [dict(team=team,player=next(iter(names[k])),minutes=v/5)
+            result[team]['players'] = [dict(team=team,player=next(iter(names[k])),minutes=v/5,
+                                           startsLastFive=sum(k in lineup for lineup in lineups))
                                       for k,v in totals.items() if len(names[k])==1 and v<=240]
     return result

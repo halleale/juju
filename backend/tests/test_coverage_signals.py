@@ -29,7 +29,7 @@ class CoverageSignalsTest(TestCase):
         self.ratings = dict(rolling=True,through=self.last,observedAt=seen.isoformat(),
                             sourceUrl='https://example.org/box',rotationUrl='https://example.org/player',
                             venues=[dict(self.game,id=123)],teams={'One':dict(netRating=4,pace=90,lastStart=self.last,
-                            games=5,players=[dict(team='One',player='Test Player',minutes=28)])})
+                            games=5,players=[dict(team='One',player='Test Player',minutes=28,startsLastFive=4)])})
         self.db.save('nba-ratings','nba',self.ratings,seen)
 
     def quotes(self,ago=10):
@@ -72,7 +72,9 @@ class CoverageSignalsTest(TestCase):
         factors = dict(availability=out,turnaround={},efficiency={},market={})
         row = dict(self.game,features=dict(factors=factors),exactOffer=dict(selection='Two'))
         self.assertEqual(dict(signals(row))['listedOutMinutes'],-28)
+        self.assertEqual(dict(signals(row))['listedOutStarterEquivalents'],-.8)
         out['players'].append(dict(team='One',player='Missing, Player',status='Out'))
+        self.assertNotIn('listedOutStarterEquivalents',dict(signals(row)))
         self.assertNotIn('listedOutMinutes',dict(signals(row)))
 
     def test_rotation_requires_five_complete_games(self):
@@ -89,5 +91,7 @@ class CoverageSignalsTest(TestCase):
         info = summarize('nba',schedule,players,self.now)['One']
         self.assertEqual(info['starterContinuity'],1)
         self.assertEqual(info['players'][0]['minutes'],30)
+        self.assertEqual(info['players'][0]['startsLastFive'],5)
+        self.assertEqual(info['players'][-1]['startsLastFive'],0)
         self.assertFalse(summarize('nba',schedule,players[1:],self.now))
         self.assertFalse(summarize('nba',schedule,players+players[:1],self.now))
