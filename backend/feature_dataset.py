@@ -86,4 +86,6 @@ class DatasetAudit:
             }
         if self.include_rows:
             result['rows'] = self.rows
+            from .signal_evaluation import evaluate
+            result['signalEvaluation'] = evaluate(self.rows)
         return result
