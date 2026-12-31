@@ -737,3 +737,14 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .game-card-link { gap:6px; }
   .league-block .league-head { margin:4px 0 8px; }
 }
+
+.today-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.today-summary a { display:inline-flex; align-items:center; min-height:44px; font-size:14px; font-weight:600; text-decoration:none; }
+.today-summary a:hover { text-decoration:underline; }
+.today-group { margin:0 0 18px; }
+.today-group h3 { font-size:18px; letter-spacing:-.025em; margin:6px 0 10px; }
+.today-group .game-card { height:100%; }
+.today-group .game-card-link { flex:1; }
+.today-group .quote-row { margin-top:auto; }
+.today-group .today-move { display:block; margin:4px 0; color:var(--body); font-size:13px; }
+.today-group .game-card .thesis-line { font-size:14px; -webkit-line-clamp:3; }

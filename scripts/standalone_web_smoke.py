@@ -66,7 +66,7 @@ def main():
                         route.continue_()
                 page.route('**/*',guard)
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(origin)
+                page.goto(origin+'/games')
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Sign-in layout overflow'
                 page.get_by_label('Username').fill('fixture')
                 page.get_by_label('Password').fill('test-only-password')

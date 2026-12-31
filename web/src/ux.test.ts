@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rankedPicks, forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { todaySections, rankedPicks, forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
@@ -147,5 +147,30 @@ describe('picks board',()=>{
       {...game,offers:[{...offer,bookKey:'other'}]},{...game,offers:[{...offer,odds:-115}]}];
     for(const row of invalid) expect(rankedPicks([row],true,now)).toEqual([]);
     for(const at of [now-1,now+300001]) expect(rankedPicks([game],true,at)).toEqual([]);
+  });
+});
+
+describe('Today',()=>{
+  const now=Date.parse('2026-12-26T16:00:00Z');
+  const day='2026-12-26';
+  const web={kind:'web' as const,observedAt:base.savedAt,detail:'Report',sourceUrl:'https://example.org'};
+  const report={...base,brief:{web,move:null}};
+  const pending={...base,eventId:'next',scheduleOnly:true};
+  it('prioritizes followed games and avoids duplicate cards',()=>{
+    const rows=todaySections([base,report,pending],['nfl:x'],now,day,false);
+    expect(rows.map(r=>r.title)).toEqual(['Following']);
+    expect(rows[0].games).toEqual([report]);
+  });
+  it('falls back to upcoming games without implying a recommendation',()=>{
+    const rows=todaySections([pending,{...base,sample:true},{...base,scheduleChanged:true}],[],now,day,false);
+    expect(rows).toEqual([{title:'Up next',games:[pending],published:false}]);
+    expect(todaySections([pending],[],Date.parse(pending.kickoff),day,true)).toEqual([]);
+  });
+  it('orders current reports by source time and keeps stale coverage separate',()=>{
+    const newer={...report,eventId:'new',brief:{web:{...web,observedAt:new Date(now).toISOString()},move:null}};
+    const old={...report,eventId:'stale',webResearch:{state:'stale'}};
+    const rows=todaySections([report,newer,old],[],now,day,false);
+    expect(rows[0].games).toEqual([newer,report]);
+    expect(rows[1].title).toBe('Matchup research');
   });
 });
