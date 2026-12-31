@@ -89,6 +89,14 @@ class RollingSignalsTest(TestCase):
         self.assertFalse(_allowed_fact('North reports no player injuries.',college.SOURCE))
         self.assertIn('conference game-day',_evidence_prompt(self.game))
 
+    def test_old_audit_starts_new_protocol_once(self):
+        self.db.save('private-signal-audit','ncaab',{},self.now-timedelta(hours=2))
+        daily(self.db,'ncaab',self.now)
+        daily(self.db,'ncaab',self.now+timedelta(hours=25))
+        current = self.db.latest('private-signal-audit','ncaab')['data']
+        self.assertEqual(current['spreadDiagnostics']['startedAt'],self.now.isoformat())
+        self.assertFalse(current['spreadDiagnostics']['recommendationsEnabled'])
+
     def test_daily_aggregate_stays_private(self):
         self.assertEqual(daily(self.db,'ncaab',self.now)['status'],'insufficient_history')
         self.assertEqual(daily(self.db,'ncaab',self.now)['status'],'cached')

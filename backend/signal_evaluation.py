@@ -93,7 +93,10 @@ def daily(db,league,now):
     from .validation import report
     provider = 'private-signal-audit'
     prior = db.latest(provider,league)
-    if prior and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+    from .forecast_bias import PROTOCOL,summarize
+    previous = prior['data'].get('spreadDiagnostics',{}) if prior else {}
+    start = timestamp(previous.get('startedAt')) if previous.get('protocol')==PROTOCOL else None
+    if start and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
         return dict(status='cached',asOf=prior['ingestedAt'])
     audit = report(db,league,now,days=28,include_feature_rows=True)
     dataset = audit['featureDataset']
@@ -108,7 +111,8 @@ def daily(db,league,now):
         benchmarks.append(dict(modelFingerprint=model,decision=decision,games=len(rows),
                                covers=sum(r['settlement']=='cover' for r in rows),
                                currentBrier=brier('modelCoverGivenNoPush'),noVigBrier=brier('marketCoverGivenNoPush')))
-    summary = dict(asOf=now.isoformat(),windowDays=28,historyLimited=audit['validationHistoryLimited'],
+    diagnostics = summarize(dataset['rows'],start or now)
+    summary = dict(spreadDiagnostics=diagnostics,asOf=now.isoformat(),windowDays=28,historyLimited=audit['validationHistoryLimited'],
                    pending=audit['pendingGrades'],invalidGrades=audit['invalidGrades'],
                    coverage=dataset['factorCoverage'],benchmarks=benchmarks,**dataset['signalEvaluation'])
     db.save(provider,league,summary,now)
