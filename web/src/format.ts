@@ -14,6 +14,7 @@ export function formatKickoff(value: string): string {
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    timeZone: 'America/New_York',
     timeZoneName: 'short',
   }).format(date);
 }

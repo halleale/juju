@@ -190,3 +190,9 @@ export function rankedPicks(games: Game[], enabled:boolean, now:number) {
   }).sort((a,b)=>Number(b.summary.status==='play')-Number(a.summary.status==='play') ||
     b.confidence-a.confidence || Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff));
 }
+
+// A market observation or recent team form alone is not a web report.
+export function hasWebReport(game: Game): boolean {
+  return !game.scheduleOnly && !game.scheduleChanged && !game.sample &&
+    !!game.brief?.web?.detail.trim() && game.webResearch?.state !== 'stale';
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coverageCaption, formatClv, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption, thesisHeadline, verdictKind } from './format';
+import { formatKickoff, coverageCaption, formatClv, formatOffer, formatOfferPair, formatUnits, leagueTitle, stanceCaption, thesisHeadline, verdictKind } from './format';
 
 describe('format helpers', () => {
   it('labels the three live leagues', () => {
@@ -40,4 +40,9 @@ describe('format helpers', () => {
       { selection: 'Away', line: 3.5, odds: -110, bookKey: 'draftkings' },
     ], { bookKey: 'draftkings' })).toContain('Away +3.5');
   });
+});
+
+it('shows the same Eastern date as the slate for games near UTC midnight', () => {
+  expect(formatKickoff('2026-12-31T01:30:00Z')).toContain('Dec 30');
+  expect(formatKickoff('2026-07-01T04:30:00Z')).toContain('Jul 1');
 });
