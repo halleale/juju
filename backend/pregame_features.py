@@ -183,11 +183,29 @@ class Reader:
 
     def _attach_minutes(self, out, row, cutoff):
         item = self._supplied('nba-minutes',row,cutoff)
+        rotation = False
+        if not item:
+            item = self._ratings(row,cutoff)
+            rotation = True
         if not item:
             out['minutesStatus'] = 'unavailable'
             return
         data = item['data']
         players = data.get('players')
+        if rotation:
+            if not https(data.get('rotationUrl')):
+                out['minutesStatus'] = 'unavailable'
+                return
+            players = []
+            for side in SIDES:
+                teams = [v for name,v in data['teams'].items() if normalize(name)==normalize(row[side])]
+                if len(teams)!=1:
+                    continue
+                last = timestamp(teams[0].get('lastStart'))
+                if last and cutoff-timedelta(days=7)<=last<=timestamp(data['through']):
+                    players.extend(dict(p,team=row[side]) for p in teams[0].get('players',[]))
+            out['minutesScope'] = 'last_five_team_games'
+
         if not isinstance(players,list):
             out['minutesStatus'] = 'unavailable'
             return
@@ -199,13 +217,17 @@ class Reader:
         # Exact source name only. No inferred replacement or impact coefficient.
         count = 0
         for player in out['players']:
-            vals = grouped[(player['team'],player['player'])]
+            name = player['player']
+            if rotation and name.count(',')==1:
+                last,first = name.split(',')
+                name = first.strip()+' '+last.strip()
+            vals = grouped[(player['team'],name)]
             if len(vals) == 1:
                 player['observedAverageMinutes'] = vals[0]
                 count += 1
         out['minutesStatus'] = 'partial' if count else 'unmatched'
         out['minutesMatchedPlayers'] = count
-        out['minutesSourceUrl'] = data['sourceUrl']
+        out['minutesSourceUrl'] = data['rotationUrl' if rotation else 'sourceUrl']
         out['receipts'].append(ref(item,data['observedAt']))
 
     def _ratings(self,row,cutoff):
@@ -257,12 +279,15 @@ class Reader:
             return matches[0]
         h,a = lookup('home'),lookup('away')
         vals = {}
-        for metric,lo,hi in ((key,-100,100),('pace',30,150)):
+        for metric,lo,hi in ((key,-100,100),('pace',30,150),('opponentAdjustedNet',-100,100),('starterContinuity',0,1)):
+            if metric=='starterContinuity' and not https(data.get('rotationUrl')):
+                continue
             if isinstance(h,dict) and isinstance(a,dict) and numeric(h.get(metric),lo,hi) and numeric(a.get(metric),lo,hi):
                 vals[metric] = {'home':h[metric],'away':a[metric],'homeMinusAway':h[metric]-a[metric]}
         if not vals:
             return missing('matched_rating_values_missing')
-        return {'status':'available' if len(vals)==2 else 'partial','values':vals,
+        return {'status':'available' if key in vals and 'pace' in vals else 'partial','values':vals,
+                'rotationSourceUrl':data.get('rotationUrl'),
                 'sourceUrl':data['sourceUrl'],'receipts':[ref(item,data['observedAt'])],
                 'through':data.get('through'),'lastStarts':{'home':h.get('lastStart'),'away':a.get('lastStart')},
                 'scope':data.get('method','supplied_source_snapshot_not_independent_confirmation')}

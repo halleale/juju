@@ -10,7 +10,7 @@ def signals(row):
     f = row['features']['factors']
     sign = 1 if row['exactOffer']['selection']==row['home'] else -1
     values = f['efficiency'].get('values',{})
-    for key in ('netRating','adjEm','pace'):
+    for key in ('netRating','adjEm','pace','opponentAdjustedNet','starterContinuity'):
         if key in values:
             yield key, sign*values[key]['homeMinusAway']
     prior = f['market'].get('prior') or {}
@@ -21,6 +21,11 @@ def signals(row):
         counts = status['counts']
         label = 'reportedOut' if row['league']=='ncaab' else 'listedOut'
         yield label, sign*(counts['home'].get('Out',0)-counts['away'].get('Out',0))
+        if row['league']=='nba' and status.get('minutesScope')=='last_five_team_games':
+            absent = [p for p in status['players'] if p['status']=='Out']
+            if all('observedAverageMinutes' in p for p in absent):
+                yield 'listedOutMinutes', sign*sum(p['observedAverageMinutes']*(1 if p['team']==row['home'] else -1)
+                                                   for p in absent)
     games = f['turnaround'].get('values',{})
     for key in ('hoursBetweenScheduledStarts','observedGamesLast96h','changedVenueSinceObservedGame'):
         if all(key in games.get(s,{}) for s in ('home','away')):

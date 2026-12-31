@@ -217,8 +217,14 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
         now = client.clock()
     _record_validation(client, receipt)
     upcoming = saved_upcoming_all(client.store, now)
+    if collect and client.transport is request and os.getenv('JUJU_STAGING_ODDS_PILOT')=='1':
+        try:
+            from .coverage_checkpoint import capture
+            receipt['earlyForecasts'] = capture(client,upcoming)
+        except Exception:
+            receipt['earlyForecasts'] = {'status':'unavailable'}
     if research:
-        _research(client, receipt, now, upcoming)
+        _research(client, receipt, client.clock(), upcoming)
     try:
         _refresh_coverage(client.store, receipt, client.clock())
     except Exception:
@@ -373,9 +379,15 @@ def _record_validation(client, receipt):
     from .validation import register_due, grade_due
     try:
         at = client.clock()
-        receipt['validationRegistrations'] = receipt.get('earlyRegistrations', 0) + len(register_due(client.store, at))
+        registrations = register_due(client.store, at)
+        receipt['validationRegistrations'] = receipt.get('earlyRegistrations', 0) + len(registrations)
         grade_due(client.store, client.clock())
         receipt['validationStatus'] = 'ok'
+        try:
+            from .coverage_checkpoint import gaps
+            receipt['forecastGaps'] = gaps(client.store,registrations)
+        except Exception:
+            receipt['forecastGaps'] = {'status':'unavailable'}
     except Exception:
         receipt.setdefault('alerts', []).append({'kind': 'validation_failure',
                                   'detail': 'Saved-data validation did not finish; check the worker logs.'})
