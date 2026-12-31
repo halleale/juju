@@ -1010,8 +1010,8 @@ function PushSettings() {
     </fieldset>
     <p className="meta">Pick alerts require a published recommendation and a recent matching price. Private forecasts stay silent.</p>
     {push.syncFailed && <p role="alert">Changes haven’t synced. Previous alerts may still arrive. <button className="chip" onClick={push.retrySync}>Retry</button></p>}
-    <p className="meta">{!push.supported?'Browser push is unavailable. On iPhone, add Juju to your Home Screen and open it there.':!push.loaded?'Checking push availability…':!push.configured?'Push signing credentials have not been configured on this server.':push.enabled?(push.syncFailed?'Sync pending.':push.syncing?'Saving changes…':!push.topics.length?'Alerts muted.':'Enabled for this device.'):'Notifications are off.'}</p>
-    <div className="actions">{push.enabled?<button className="chip" disabled={push.busy} onClick={push.disable}>Disable notifications</button>:<button disabled={!push.ready||push.busy||!push.configured||!push.topics.length} onClick={push.enable}>Enable notifications</button>}</div>
+    <p className="meta">{!push.supported?'Browser push is unavailable. On iPhone, add Juju to your Home Screen and open it there.':!push.loaded?'Checking push availability…':push.setupError?push.setupError:!push.configured?'Device notifications are unavailable. You can still view updates in your Watchlist.':push.enabled?(push.syncFailed?'Sync pending.':push.syncing?'Saving changes…':!push.topics.length?'Alerts muted.':'Enabled for this device.'):'Notifications are off.'}</p>
+    <div className="actions">{push.enabled?<button className="chip" disabled={push.busy} onClick={push.disable}>Disable notifications</button>:<button disabled={!!push.setupError||!push.ready||push.busy||!push.configured||!push.topics.length} onClick={push.enable}>Enable notifications</button>}</div>
     {push.message&&<p className="muted" role="status">{push.message}</p>}
     <Link to="/feed?watch=1">View watchlist updates →</Link>
     <p className="meta">Team logos served from a third-party catalog with text fallbacks. Logo marks belong to their respective owners.</p>

@@ -1,4 +1,5 @@
 import {describe,it,expect} from 'vitest';
+import {pushSetupError} from './push';
 import {readTopics,watchUpdates} from './alerts';
 import type {SlateResponse,Game} from './types';
 
@@ -28,5 +29,16 @@ describe('watchlist alerts',()=>{
     for(const row of [game,{...game,sample:true},{...game,webResearch:{state:'stale'}}]){
       expect(watchUpdates([],slate(row),['nba:x'],row===game?Date.parse(game.kickoff):now)).toEqual([]);
     }
+  });
+});
+
+describe('notification setup feedback',()=>{
+  it('directs signed-out users to sign in',()=>{
+    expect(pushSetupError(Object.assign(new Error(),{status:401}))).toMatch(/Sign in/);
+  });
+  it('distinguishes denied access from temporary failures',()=>{
+    expect(pushSetupError({status:403})).toMatch(/account/);
+    expect(pushSetupError({status:503})).toMatch(/Reload/);
+    expect(pushSetupError(new TypeError('fetch failed'))).toMatch(/Reload/);
   });
 });
