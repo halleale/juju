@@ -19,7 +19,8 @@ def signals(row):
     status = f['availability']
     if status.get('bothTeamsListed'):
         counts = status['counts']
-        yield 'listedOut', sign*(counts['home'].get('Out',0)-counts['away'].get('Out',0))
+        label = 'reportedOut' if row['league']=='ncaab' else 'listedOut'
+        yield label, sign*(counts['home'].get('Out',0)-counts['away'].get('Out',0))
     games = f['turnaround'].get('values',{})
     for key in ('hoursBetweenScheduledStarts','observedGamesLast96h','changedVenueSinceObservedGame'):
         if all(key in games.get(s,{}) for s in ('home','away')):
@@ -37,35 +38,74 @@ def evaluate(rows):
         for name,x in signals(r):
             groups[r['league'],r['modelVersion'],r['modelFingerprint'],name].append(
                 (timestamp(r['kickoff']),timestamp(r['features']['asOf']),timestamp(r['gradedAt']),
-                 x,r['modelCoverGivenNoPush'],int(r['settlement']=='cover')))
+                 x,r['modelCoverGivenNoPush'],int(r['settlement']=='cover'),r.get('marketCoverGivenNoPush')))
     results = []
     for (league,version,fingerprint,name),samples in groups.items():
         terms = []
-        for tip,cutoff,_,x,p,y in samples:
-            day = tip.astimezone(ET).date()
-            train = [(v,out-base) for t,_,grade,v,base,out in samples
-                     if grade<cutoff and t.astimezone(ET).date()<day]
-            # Small exploratory burn-in, never a promotion rule.
-            if len(train)<20:
+        # A row can enter training only after grading AND after its slate
+        # ends. Keep running centered moments as the cutoff advances.
+        from datetime import datetime, time, timedelta
+        pending = sorted((max(grade, datetime.combine(t.astimezone(ET).date()+timedelta(days=1),time.min,ET)),
+                          v,out-base) for t,_,grade,v,base,out,_ in samples)
+        n = 0
+        center = error_mean = ss = cross = 0.
+        for tip,cutoff,_,x,p,y,market in sorted(samples,key=lambda s:s[1]):
+            while n<len(pending) and pending[n][0]<cutoff:
+                _,v,error = pending[n]
+                n += 1
+                diff = v-center
+                center += diff/n
+                error_mean += (error-error_mean)/n
+                ss += diff*(v-center)
+                cross += diff*(error-error_mean)
+            if n<20 or ss<=0:
                 continue
-            center = sum(v for v,_ in train)/len(train)
-            ss = sum((v-center)**2 for v,_ in train)
-            if not ss:
-                continue
-            slope = sum((v-center)*error for v,error in train)/ss
+            slope = cross/ss
             delta = min(.05,max(-.05,slope*(x-center)))
             q = min(1,max(0,p+delta))
             def loss(prob):
                 return -log(max(1e-12,prob if y else 1-prob))
             terms.append(dict(tip=tip,outcome=y,probability=q,brier=(q-y)**2,marketBrier=(p-y)**2,
-                              logLoss=loss(q),marketLogLoss=loss(p)))
+                              logLoss=loss(q),marketLogLoss=loss(p),
+                              noVigBrier=(market-y)**2 if market is not None else None))
         result = dict(league=league,modelVersion=version,modelFingerprint=fingerprint,signal=name,
                       eligible=len(samples),tested=len(terms),recommendationsEnabled=False)
         if terms:
             m = score_summary(terms)
+            if all(t['noVigBrier'] is not None for t in terms):
+                result['noVigBrier'] = sum(t['noVigBrier'] for t in terms)/len(terms)
             result.update(currentBrier=m['marketBrier'],challengerBrier=m['brier'],
                           improvement95=m['brierImprovement95'],slateDays=m['slateDays'],
                           currentLogLoss=m['marketLogLoss'],challengerLogLoss=m['logLoss'])
         results.append(result)
     return dict(status='exploratory' if any(r['tested'] for r in results) else 'insufficient_history',
                 comparisons=results,minimumPriorGrades=20,recommendationsEnabled=False)
+
+
+def daily(db,league,now):
+    """Save aggregates only, once per rolling 24h. Never publish individual offers."""
+    from datetime import timedelta
+    from .validation import report
+    provider = 'private-signal-audit'
+    prior = db.latest(provider,league)
+    if prior and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+        return dict(status='cached',asOf=prior['ingestedAt'])
+    audit = report(db,league,now,days=28,include_feature_rows=True)
+    dataset = audit['featureDataset']
+    grouped = defaultdict(list)
+    for row in dataset['rows']:
+        if row['forecastAvailable'] and row['settlement'] in ('cover','loss') and row.get('modelFingerprint'):
+            grouped[row['modelFingerprint'],row['decision']].append(row)
+    benchmarks = []
+    for (model,decision),rows in grouped.items():
+        def brier(key):
+            return sum((r[key]-int(r['settlement']=='cover'))**2 for r in rows)/len(rows)
+        benchmarks.append(dict(modelFingerprint=model,decision=decision,games=len(rows),
+                               covers=sum(r['settlement']=='cover' for r in rows),
+                               currentBrier=brier('modelCoverGivenNoPush'),noVigBrier=brier('marketCoverGivenNoPush')))
+    summary = dict(asOf=now.isoformat(),windowDays=28,historyLimited=audit['validationHistoryLimited'],
+                   pending=audit['pendingGrades'],invalidGrades=audit['invalidGrades'],
+                   coverage=dataset['factorCoverage'],benchmarks=benchmarks,**dataset['signalEvaluation'])
+    db.save(provider,league,summary,now)
+    return dict(status=summary['status'],gradedForecasts=sum(b['games'] for b in benchmarks),
+                signalsTested=sum(c['tested']>0 for c in summary['comparisons']))

@@ -115,6 +115,10 @@ def _evidence_prompt(game):
         'No historical series, past meetings, blanket health assurances or inferred injuries. '
         'Do not repeat the tip time or venue. Never infer stats from score tables. '
         'Omit uncertain claims. If nothing matches return NONE.\n'
+        + ('For men’s college basketball prioritize the conference game-day availability report. '
+           'Only name players with an explicit status for this game. Never infer a status from prior absences. '
+           'Do not infer a medical cause from an availability designation. '
+           if game.get('league')=='ncaab' else '')
         + ('Recheck for new official participation updates since the earlier report. ' if game.get('_refresh') else '')
         + f"League: {game.get('league')}\nAway: {game.get('away')}\nHome: {game.get('home')}\n"
         f"Start (UTC): {game.get('kickoff')}\n"
@@ -126,7 +130,7 @@ def _evidence_prompt(game):
 _EXCLUDED = re.compile(
     r"\b(?:all[- ]time|series|head[- ]to[- ]head|last (?:meeting|matchup)|previous meeting|"
     r"first meeting|opponent history|fully healthy|clean bill of health|no (?:known |reported |listed )?"
-    r"(?:injuries|absences|injury|players|one listed)|injury[- ]free|no one on the injury report)\b"
+    r"(?:player injuries|injuries|absences|injury|players|one listed)|injury[- ]free|no one on the injury report)\b"
     r"|\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b", re.I)
 
 

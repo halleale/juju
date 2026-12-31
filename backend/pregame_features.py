@@ -96,8 +96,11 @@ class Reader:
     def availability(self, row, cutoff):
         if self.league == 'nba':
             return self._nba_availability(row,cutoff)
+        if self.league == 'ncaab':
+            from .college_availability import availability
+            return availability(self,row,cutoff)
         if self.league != 'nfl':
-            return missing('no_structured_college_player_status_source')
+            return missing('unsupported_league')
         from .injuries import SOURCE
         # NFL game status is saved in the pregame decision (top flagged rows,
         # not a complete injury report). Never infer availability from absence.

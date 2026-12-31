@@ -1,7 +1,9 @@
 """Private paired team boxes and schedule context, separate from model inputs."""
 from collections import defaultdict
 from datetime import timedelta
-from hashlib import sha256
+import json
+import re
+from hashlib import sha256, sha1
 from io import BytesIO
 
 from .providers import timestamp
@@ -72,41 +74,87 @@ def summarize(league, schedule, boxes, now):
         if (r['season']==2027 and r['season_type']==2 and tip and abs(tip-now)<=timedelta(days=8)
                 and type(r['venue_id']) is int and r['venue_id']>0):
             venues.append(dict(home=r['home_display_name'],away=r['away_display_name'],
+                               homeSchool=r.get('home_location'),awaySchool=r.get('away_location'),
                                kickoff=tip.isoformat(),venue=r['venue_id'],id=r['game_id']))
     return dict(teams=teams,through=through.isoformat(),venues=venues,
                 method='season_raw_per_100_estimated_possessions_including_ot')
+
+
+def discover(client,code):
+    """Resolve the public branch once, then use immutable URLs for both files."""
+    api = f'https://api.github.com/repos/sportsdataverse/hoopR-{code}-data'
+    commits = json.loads(client.transport(api+'/commits?per_page=1')[0])
+    revision = commits[0]['sha']
+    if not re.fullmatch('[0-9a-f]{40}',revision):
+        raise ValueError('invalid revision')
+    tree = json.loads(client.transport(api+f'/git/trees/{revision}?recursive=1')[0])
+    if tree['sha']!=revision or tree['truncated'] is not False:
+        raise ValueError('incomplete metadata')
+    def blob(path):
+        entry, = [e for e in tree['tree'] if e['path']==code+'/'+path]
+        if (entry['type']!='blob' or entry['mode']!='100644' or not 0<entry['size']<=5_000_000
+                or not re.fullmatch('[0-9a-f]{40}',entry['sha'])):
+            raise ValueError('invalid export')
+        return entry['sha'],entry['size']
+    return revision,blob(f'schedules/parquet/{code}_schedule_2027.parquet'),blob('team_box/parquet/team_box_2027.parquet')
+
+
+def verified_table(body, expected, columns):
+    # Git blob identity checks transport consistency, not publisher trust.
+    if isinstance(expected,tuple):
+        oid,size = expected
+        if len(body)!=size or sha1(f'blob {size}\0'.encode()+body,usedforsecurity=False).hexdigest()!=oid:
+            raise ValueError('export mismatch')
+    elif sha256(body).hexdigest()!=expected:
+        raise ValueError('seed mismatch')
+    import pyarrow.parquet as pq
+    table = pq.ParquetFile(BytesIO(body),thrift_string_size_limit=2_000_000,thrift_container_size_limit=100_000)
+    meta = table.metadata
+    if (not 0<meta.num_rows<=40000 or meta.num_columns>200 or meta.num_row_groups>100
+            or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups))>150_000_000
+            or not set(columns)<=set(table.schema.names)):
+        raise ValueError('unexpected season file')
+    return table.read(columns=columns,use_threads=False).to_pylist()
 
 
 def collect(client, league):
     code, revision, sched_sha, box_sha = PINS[league]
     provider = league+'-ratings'
     prior = client.store.latest(provider,league)
-    if prior and prior['data'].get('revision')==revision:
-        data = prior['data']
-        status = 'stale' if client.clock()-timestamp(data['through'])>timedelta(days=7) else 'saved'
-        return dict(status=status,teams=len(data['teams']),through=data['through'])
-    failed = client.store.latest(provider+'-attempt',league)
-    if failed and client.clock()-timestamp(failed['ingestedAt'])<timedelta(hours=12):
-        return dict(status='cooldown')
-    base = f'https://raw.githubusercontent.com/sportsdataverse/hoopR-{code}-data/{revision}/{code}/'
-    source = base+'team_box/parquet/team_box_2027.parquet'
-    schedule = base+f'schedules/parquet/{code}_schedule_2027.parquet'
-
-    def read(url, digest, columns):
-        import pyarrow.parquet as pq
-        body, _ = client.transport(url)
-        if sha256(body).hexdigest()!=digest:
-            raise ValueError('unreviewed export')
-        return pq.ParquetFile(BytesIO(body)).read(columns=columns,use_threads=False).to_pylist()
-
+    old = prior['data'] if prior else {}
+    now = client.clock()
+    last = client.store.latest(provider+'-attempt',league)
+    def retained(status):
+        if not prior:
+            return dict(status=status)
+        stale = now-timestamp(old['through'])>timedelta(days=7)
+        return dict(status='stale' if stale else 'saved',teams=len(old['teams']),through=old['through'],refresh=status)
+    if last and now-timestamp(last['ingestedAt'])<timedelta(hours=12):
+        return retained('cooldown')
+    if prior and old.get('rolling') and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+        return retained('current')
     try:
-        fixtures = read(schedule,sched_sha,COLUMNS+['venue_id'])
-        boxes = read(source,box_sha,BOX)
+        if prior or now-timestamp('2026-12-30T03:00:00Z')>timedelta(days=7):
+            revision,sched_sha,box_sha = discover(client,code)
+            if revision==old.get('revision') and old.get('rolling'):
+                client.store.save(provider+'-attempt',league,{'status':'unchanged'},client.clock())
+                return retained('unchanged')
+        base = f'https://raw.githubusercontent.com/sportsdataverse/hoopR-{code}-data/{revision}/{code}/'
+        source = base+'team_box/parquet/team_box_2027.parquet'
+        schedule = base+f'schedules/parquet/{code}_schedule_2027.parquet'
+        a,b = client.transport(schedule)[0],client.transport(source)[0]
+        fixtures = verified_table(a,sched_sha,COLUMNS+['venue_id','home_location','away_location'])
+        boxes = verified_table(b,box_sha,BOX)
         data = summarize(league,fixtures,boxes,client.clock())
+        if prior and (timestamp(data['through'])<timestamp(old['through'])
+                      or len(data['teams'])<.95*len(old['teams'])
+                      or sum(t['games'] for t in data['teams'].values())<.98*sum(t['games'] for t in old['teams'].values())):
+            raise ValueError('regressive update')
+        data.update(rolling=True,boxDigest=sha256(b).hexdigest(),scheduleDigest=sha256(a).hexdigest())
     except Exception as exc:
         result = dict(status='unavailable',category=type(exc).__name__)
         client.store.save(provider+'-attempt',league,result,client.clock())
-        return result
+        return dict(retained('unavailable'),category=result['category'])
     at = client.clock()
     data.update(sourceUrl=source,scheduleUrl=schedule,revision=revision,observedAt=at.isoformat())
     client.store.save(provider,league,data,at)
