@@ -30,13 +30,15 @@ class GamePage(HTMLParser):
             self.payload.append(data)
 
 
-def parse_schedule(body, day):
+def parse_schedule(body, day, *, finals=None):
     """The page contains other sports, advertising cards and final results; ignore them."""
     try:
         props=json.loads(''.join(GamePage(body.decode('utf-8')).payload))['props']['pageProps']
         if props['selectedDate']!=day or props.get('hasError') is not False:
             raise ValueError('NBA date was not verified.')
         rows={}
+        scores={}
+        names={code:name for name,code in TEAMS.items()}
         for module in props['gameCardFeed']['modules']:
             for card in module.get('cards',[]):
                 g=card.get('cardData')
@@ -56,6 +58,17 @@ def parse_schedule(body, day):
                 if gid in rows and rows[gid]!=projection:
                     raise ValueError('The NBA schedule contained conflicting game cards.')
                 rows[gid]=projection
+                if (finals is not None and state==3 and isinstance(g.get('gameStatusText'),str)
+                        and re.fullmatch(r'Final(?:/\d*OT)?',g['gameStatusText'])):
+                    hs,aws=(g[k].get('score') for k in ('homeTeam','awayTeam'))
+                    if all(type(n) is int and 0<n<=250 for n in (hs,aws)) and hs!=aws:
+                        if gid in scores and scores[gid]!=(hs,aws):
+                            raise ValueError('Conflicting NBA scores')
+                        scores[gid]=(hs,aws)
+        for gid,(hs,aws) in scores.items():
+            row=rows[gid]
+            finals.append(dict(eventId='nba:nba:'+gid,sourceEventId=gid,kickoff=row['tip'],
+                               home=names[row['home']],away=names[row['away']],homeScore=hs,awayScore=aws))
         return list(rows.values())
     except (KeyError, AttributeError, TypeError, UnicodeError):
         raise ValueError('NBA game cards were not readable.') from None
@@ -68,7 +81,11 @@ def collect_schedule(db, day, now, transport):
     if prior and timedelta(0)<=now-timestamp(prior['ingestedAt'])<=timedelta(minutes=10):
         return prior['data']['games']
     body,_=transport(SOURCE+day)
-    games=parse_schedule(body,day)
+    finals=[]
+    games=parse_schedule(body,day,finals=finals)
+    if finals:
+        from .alternate_scores import save
+        save(db,'nba',day,finals,now)
     if games:
         db.save('nba-official-schedule',day,{'games':games},now)
     return games

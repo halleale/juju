@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from .agent_cycle import event_identity, settle
 from .providers import timestamp
+from .alternate_scores import url as alternate_url
 from .schedule_feed import ET, normalize, source_url
 
 MAX_SHIFT = timedelta(minutes=15)
@@ -58,7 +59,10 @@ class Scoreboards:
         if day not in self.days:
             daily = self.db.recent('training-finals-' + league, day, 64)
             partial = self.db.recent('intraday-finals-' + league, day, 64)
-            self.days[day] = sorted([(s, False) for s in daily] + [(s, True) for s in partial],
+            alternate = self.db.recent('alternate-finals-' + league, day, 64)
+            self.days[day] = sorted([(s, False, 'espn') for s in daily] +
+                                    [(s, True, 'espn') for s in partial] +
+                                    [(s, True, 'nba' if league == 'nba' else 'ncaa') for s in alternate],
                                     key=lambda item: item[0]['snapshotId'])
         receipts = self.days[day]
         if len(receipts) >= 64:
@@ -67,11 +71,13 @@ class Scoreboards:
         if not all(pair) or pair[0] == pair[1]:
             return None
         proof = None
-        for snap, partial in receipts:
+        by_source = {}
+        for snap, partial, source in receipts:
             data, observed = snap['data'], timestamp(snap['ingestedAt'])
             if data.get('sample') or data.get('ok') is not True or not observed or observed > self.now:
                 continue
-            if data.get('day') != day or data.get('sourceUrl') != source_url(league, day):
+            expected = source_url(league,day) if source == 'espn' else alternate_url(league,day)
+            if data.get('day') != day or data.get('sourceUrl') != expected:
                 return None
             matches = []
             for game in data.get('games') or []:
@@ -89,14 +95,16 @@ class Scoreboards:
             game = matches[0]
             tip = timestamp(game.get('kickoff'))
             key = game.get('sourceEventId')
-            if (not isinstance(key, str) or not key.isdigit() or game.get('eventId') != f'espn:{league}:{key}'
+            if (not isinstance(key, str) or not key.isdigit() or game.get('eventId') != f'{source}:{league}:{key}'
                     or sum(g.get('eventId') == game['eventId'] for g in data['games']) != 1
                     or not tip or tip.astimezone(ET).date().isoformat() != day
                     or not frozen < tip or max(start, revised, tip) >= observed
                     or max(abs(tip - start), abs(tip - revised)) > MAX_SHIFT
                     or any(type(game.get(k)) is not int or game[k] != final[k] for k in ('homeScore','awayScore'))):
                 return None
-            if proof and (game['eventId'], tip.isoformat()) != (proof['scoreboardEventId'], proof['scoreboardKickoff']):
+            # Identifiers are local to their own feed. Every source must
+            # agree on teams and scores, even after the first grade.
+            if by_source.setdefault(source,(key,tip)) != (key,tip):
                 return None
             if not proof:
                 if graded_at and observed > graded_at:

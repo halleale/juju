@@ -209,6 +209,12 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     ensure_lifecycle(client.store, now)
     record_lessons(client.store, now)
     now = client.clock()
+    if (collect and client.transport is request and os.getenv('JUJU_PUBLIC_SCHEDULE','1') == '1'
+            and os.getenv('JUJU_STAGING_ODDS_PILOT') == '1'
+            and receipt.get('basketballSites',{}).get('ncaab') not in ('cached','observed',None)):
+        from .alternate_scores import collect_college
+        receipt['collegeScoreCheck'] = collect_college(client)
+        now = client.clock()
     _record_validation(client, receipt)
     upcoming = saved_upcoming_all(client.store, now)
     if research:
