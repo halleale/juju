@@ -5,6 +5,13 @@ export function decodePublicKey(value:string): ArrayBuffer {
   const bytes = Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-value.length%4)%4)),char=>char.charCodeAt(0));
   return bytes.buffer as ArrayBuffer;
 }
+export function pushSetupError(error:unknown) {
+  const status=(error as {status?:number}|null)?.status;
+  if(status===401)return 'Sign in to manage notifications.';
+  if(status===403)return 'Notifications aren’t available for this account.';
+  return 'Couldn’t check notifications. Reload the page to try again.';
+}
+
 export function usePushAlerts(ids:string[]) {
   const supported = typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   const [registration,setRegistration] = useState<ServiceWorkerRegistration|null>(null);
@@ -13,6 +20,7 @@ export function usePushAlerts(ids:string[]) {
   const [enabled,setEnabled] = useState(false);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
+  const [setupError,setSetupError] = useState('');
   const [loaded,setLoaded] = useState(false);
   const [topics,setTopics]=useState<Topic[]>(()=>{
     try { return readTopics(localStorage.getItem(TOPIC_KEY)); } catch { return readTopics(null); }
@@ -50,7 +58,7 @@ export function usePushAlerts(ids:string[]) {
         if(sub && Notification.permission==='granted'){
           setEnabled(true);
         }
-      }catch(e){if(active)setMessage(e instanceof Error?e.message:'Push setup unavailable.');}
+      }catch(e){if(active)setSetupError(pushSetupError(e));}
       finally{if(active)setLoaded(true);}
     })();
     return ()=>{active=false;};
@@ -95,5 +103,5 @@ export function usePushAlerts(ids:string[]) {
     }catch(e){setMessage(e instanceof Error?e.message:'Could not disable notifications.');}
     finally{inFlight.current=false;setBusy(false);}
   }
-  return {topics,toggleTopic,syncing,syncFailed,retrySync:()=>setRetry(n=>n+1),supported,loaded:!supported||loaded,configured:!!key,ready:!!registration,enabled,busy,message,enable,disable};
+  return {setupError,topics,toggleTopic,syncing,syncFailed,retrySync:()=>setRetry(n=>n+1),supported,loaded:!supported||loaded,configured:!!key,ready:!!registration,enabled,busy,message,enable,disable};
 }
