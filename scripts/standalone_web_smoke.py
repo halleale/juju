@@ -73,7 +73,7 @@ def main():
                 page.get_by_role('button',name='Sign in').click()
                 page.get_by_text('Sample data',exact=False).wait_for()
                 page.get_by_role('button',name='NBA',exact=True).click()
-                page.get_by_label('Game date (ET)').select_option('')
+                page.get_by_role('button', name='All upcoming', exact=True).click()
                 page.get_by_text('Sample Lakes',exact=True).wait_for()
                 page.locator('a.game-card-link').first.click()
                 page.get_by_role('tab',name='Market',exact=True).click()
@@ -83,6 +83,7 @@ def main():
                 page.locator('.bottom-nav').get_by_role('link',name='Games',exact=True).click()
                 date = (now + timedelta(days=2)).astimezone(ZoneInfo('America/New_York')).date().isoformat()
                 nba = page.get_by_role('button', name='NBA', exact=True)
+                page.get_by_role('button', name='Find a team').click()
                 search = page.get_by_role('searchbox', name='Find a team')
                 card = page.locator('a.game-card-link')
 
@@ -96,11 +97,11 @@ def main():
 
                 for attempt in range(20):
                     page.get_by_role('button', name='All sports', exact=True).click()
-                    page.get_by_label('Game date (ET)').select_option('')
+                    page.get_by_role('button', name='All upcoming', exact=True).click()
                     search.fill('')
                     # No wait for a render between inputs. Previously the date erased the league.
                     nba.click()
-                    page.get_by_label('Game date (ET)').select_option(date)
+                    page.locator(f'button[data-date="{date}"]').click()
                     search.fill('Fixture')
                     check_slate()
                     if attempt % 2:
@@ -113,7 +114,7 @@ def main():
                     if attempt % 2:
                         page.go_back()
                     else:
-                        page.get_by_role('link', name='Upcoming games', exact=False).click()
+                        page.get_by_role('link', name='← Games', exact=True).click()
                     check_slate()
                     expect(card).to_be_focused()
                     assert abs(page.evaluate('window.scrollY') - position) <= 2, (attempt, position, page.evaluate('window.scrollY'))

@@ -265,7 +265,7 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
   const active = useRef(false);
   const inFlight = useRef(false);
   const watchOnly = watched || params.get('watch') === '1';
-  const [searchOpen,setSearchOpen] = useState(false);
+  const [searchOpen,setSearchOpen] = useState(!!search);
   const searchInput = useRef<HTMLInputElement>(null);
   const showSearch = searchOpen || !!search;
   const onlyResearch = params.get('research') === '1';
