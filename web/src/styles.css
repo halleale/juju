@@ -431,11 +431,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .hero-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .hero-metrics .metric { min-width: 0; }
 .hero-metrics .metric strong { font-size: 15px; overflow-wrap: anywhere; }
-.market-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 14px 0; color: var(--dim); font-size: 12px; }
-.market-summary strong { display: block; color: var(--ink); font-size: 25px; font-variant-numeric: tabular-nums; }
-.market-chart { background: var(--bg-elev); border-radius: 12px; padding: 12px; max-width: 660px; }
 .market-chart select { margin-top: 6px; }
-.chart-dates { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--dim); }
 .factor-detail { display: block; color: var(--dim); margin-top: 4px; font-size: 12px; }
 .evidence-item { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .evidence-list { padding-left: 18px; }
@@ -748,3 +744,40 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .today-group .quote-row { margin-top:auto; }
 .today-group .today-move { display:block; margin:4px 0; color:var(--body); font-size:13px; }
 .today-group .game-card .thesis-line { font-size:14px; -webkit-line-clamp:3; }
+
+/* The selected book owns the chart and the highlighted quote. */
+.market-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; font-variant-numeric:tabular-nums; }
+.market-layout .panel { min-width:0; overflow-wrap:anywhere; }
+.market-chart select { min-width:0; max-width:100%; scroll-margin:80px 0; }
+.market-team { margin:0 0 12px; color:var(--body); font-weight:600; }
+.market-switch { display:grid; grid-template-columns:1fr 1fr; padding:3px; border-radius:13px; margin:12px 0; background:var(--bg); }
+.market-switch button, .point-reader button, .saved-book-row button { border:0; background:transparent; color:var(--body); min-height:44px; padding:0; border-radius:10px; font-weight:650; }
+.market-switch button[aria-pressed=true] { background:var(--line); color:var(--ink); }
+.quote-plot { padding:12px; border-radius:14px; background:var(--bg-elev); }
+.quote-plot svg { width:100%; display:block; cursor:crosshair; margin:8px 0 0; }
+.plot-caption,.plot-times,.quote-log li { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+.plot-caption { flex-wrap:wrap; }
+.plot-caption strong { font-size:17px; }
+.plot-caption span,.plot-times,.point-reader small { font-size:12px; color:var(--body); }
+.plot-times span:last-child { text-align:right; }
+.point-reader { margin-top:12px; display:grid; grid-template-columns:44px minmax(0,1fr) 44px; align-items:center; gap:5px; text-align:center; }
+.point-reader strong,.point-reader small { display:block; }
+.point-reader button { font-size:24px; background:var(--panel-2); color:var(--ink); }
+.point-reader button:disabled { opacity:.4; }
+.quote-plot .meta:last-child, .book-panel .meta:last-child { margin-bottom:0; }
+.quote-log summary { cursor:pointer; padding:14px 0 4px; font-size:14px; }
+.quote-log ol { padding:0; margin:0; font-size:13px; }
+.quote-log li { border-top:1px solid var(--line); padding:8px 0; flex-wrap:wrap; }
+.saved-book-row { grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,.8fr); padding:6px 8px; }
+.saved-book-row button { color:var(--accent); width:100%; text-align:left; overflow-wrap:anywhere; }
+.saved-book-row button:focus-visible { outline:2px solid var(--accent); }
+.saved-book-row strong,.saved-book-row span:nth-child(2) { text-align:center; }
+.saved-book-row span:last-child { text-align:right; color:var(--body); }
+.saved-book-row.selected-book { background:#1b3840; box-shadow:inset 3px 0 var(--accent); }
+@media (max-width:420px) {
+  .market-layout .panel { padding:12px; }
+  .quote-plot { padding:8px; }
+}
+@media (min-width:900px) {
+  .market-layout { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
+}

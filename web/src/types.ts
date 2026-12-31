@@ -66,6 +66,7 @@ export type Thesis = {
 
 export type MarketQuote = { line?: number; odds?: number; observedAt?: string; updatedAt?: string };
 export type MarketAnalysis = {
+  selection?: string;
   state: string;
   bookCount?: number;
   consensus?: { firstSavedLine?: number; currentLine?: number; lineMove?: number; completeThreeBook?: boolean };

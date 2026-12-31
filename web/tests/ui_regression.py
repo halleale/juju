@@ -623,6 +623,41 @@ def archived_team_form(browser):
         ctx.close()
 
 
+def market_interactions(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
+    try:
+        books = f.data["leagues"]["nba"]["games"][0]["currentMarket"]["books"]
+        books["fanduel"]["transitions"] = [
+            dict(toLine=-2, toOdds=-115, at=(NOW-timedelta(hours=1)).isoformat()),
+            dict(toLine=-3.5, toOdds=-110, at=AT),
+        ]
+        books["draftkings"] = {"latestSaved": dict(line=-3.5, odds=-105, observedAt=AT)}
+        page.goto(ORIGIN + "/games/nba/nba-0")
+        page.get_by_role("tab", name="Market").click()
+        panel = page.locator(".market-layout")
+        expect(panel.get_by_role("img")).to_have_count(1)
+        expect(panel.locator(".point-reader")).to_contain_text("-3.5 · -110")
+        panel.get_by_role("button", name="Previous observation").click()
+        expect(panel.locator(".point-reader")).to_contain_text("-2 · -115")
+        panel.get_by_role("button", name="Price", exact=True).click()
+        expect(panel.locator(".quote-plot")).to_contain_text("3 saved points")
+        panel.get_by_role("button", name="Previous observation").click()
+        expect(panel.locator(".point-reader")).to_contain_text("-2 · -115")
+        panel.locator("summary").click()
+        expect(panel.locator(".quote-log li")).to_have_count(3)
+        panel.locator("summary").click()
+        no_overflow(page)
+        panel.screenshot(path=str(OUT / "market-comparison.png"))
+        panel.get_by_role("button", name="DraftKings").click()
+        expect(panel.locator("select")).to_have_value("draftkings")
+        expect(panel.locator(".point-reader")).to_contain_text("-3.5 · -105")
+        expect(panel.get_by_role("img")).to_have_count(0)
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def history_charts(browser):
     ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
     try:
@@ -730,6 +765,7 @@ def main():
                 chat(browser)
                 discovery_and_comparison(browser)
                 research_cards(browser)
+                market_interactions(browser)
                 history_charts(browser)
                 archived_team_form(browser)
                 auth_and_accessibility(browser)
