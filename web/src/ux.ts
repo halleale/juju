@@ -196,3 +196,32 @@ export function hasWebReport(game: Game): boolean {
   return !game.scheduleOnly && !game.scheduleChanged && !game.sample &&
     !!game.brief?.web?.detail.trim() && game.webResearch?.state !== 'stale';
 }
+
+// Input is the selected sport's upcoming Eastern-day slate. Each matchup gets one slot.
+export function todaySections(games:Game[], watched:string[], now:number, day:string, enabled:boolean) {
+  const key = (g:Game)=>watchId(g.league,g.eventId);
+  const upcoming=games.filter(g=>!g.sample && !g.scheduleChanged && Date.parse(g.kickoff)>now)
+    .sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
+  const research=discoverResearch(upcoming,watched,now,day,upcoming.length);
+  const following=new Set(watched);
+  const used=new Set<string>();
+  const sections:{title:string; games:Game[]; published:boolean}[]=[];
+  function add(title:string, candidates:Game[], limit:number, published=false) {
+    const selected:Game[]=[];
+    for (const game of candidates) {
+      if(used.has(key(game))) continue;
+      selected.push(game);
+      used.add(key(game));
+      if(selected.length===limit) break;
+    }
+    if(selected.length) sections.push({title,games:selected,published});
+  }
+  add('Picks and leans',rankedPicks(games,enabled,now).map(p=>p.game),3,true);
+  add('Following',[...research,...upcoming].filter(g=>following.has(key(g))),4);
+  add('Latest reports',research.filter(hasWebReport).sort((a,b)=>
+    Date.parse(b.brief!.web!.observedAt)-Date.parse(a.brief!.web!.observedAt)),4);
+  add('Line changes',research.filter(g=>g.brief?.move),4);
+  add('Matchup research',research,4);
+  if(!sections.length) add('Up next',upcoming,4);
+  return sections;
+}

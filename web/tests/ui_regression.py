@@ -233,7 +233,7 @@ def visual(browser):
         ctx, page, f = make_page(browser, width=width, height=height)
         try:
             f.data["leagues"]["nfl"]["games"][0]["matchupDepth"] = {"factors": [{"id":"nfl_matchup_efficiency","status":"verified","detail":"Synthetic source metrics","sourceUrl":"https://example.invalid/stats","observedAt":AT,"values":{"away":{"passOff":0.1,"passAllowed":-0.1,"games":8},"home":{"passOff":-0.2,"passAllowed":0.2,"games":9}}}]}
-            page.goto(ORIGIN)
+            page.goto(ORIGIN + "/games")
             expect(page.get_by_role("group", name="Game date (ET)")).to_be_visible()
             expect(page.locator(".game-card")).to_have_count(6)
             expect(page.get_by_text("Local research session", exact=True)).to_be_visible()
@@ -244,7 +244,8 @@ def visual(browser):
             page.locator(".matchup-comparison").scroll_into_view_if_needed()
             snapshot(page, f"comparison-{width}", reset_scroll=False)
             no_overflow(page)
-            page.goto(ORIGIN + "/discover")
+            page.goto(ORIGIN)
+            expect(page.get_by_role("heading", name="Today", exact=True)).to_be_visible()
             expect(page.locator(".discover-result")).to_have_count(3)
             snapshot(page, f"discover-{width}")
             no_overflow(page)
@@ -263,7 +264,7 @@ def large_slate(browser, engine):
     ctx, page, f = make_page(browser, large=True, mobile=True)
     try:
         start = perf_counter()
-        page.goto(ORIGIN)
+        page.goto(ORIGIN + "/games")
         expect(page.locator(".game-card")).to_have_count(66)
         elapsed(f"{engine}/cold-slate-ms", start, 5000)
         assert f.hits["slate"] == 1 and not any(k.startswith("games/") for k in f.hits), f.hits
@@ -307,7 +308,7 @@ def failures(browser, engine):
     try:
         f.failures["slate"] = "hold"
         with page.expect_request(lambda req: urlsplit(req.url).path == "/api/slate"):
-            page.goto(ORIGIN)
+            page.goto(ORIGIN + "/games")
         expect(page.get_by_role("status", name="Loading research")).to_be_visible()
         # Advance the browser's clock, not the CI wall clock, across the 25-second timeout.
         page.clock.fast_forward(26_000)
@@ -354,7 +355,7 @@ def coverage_and_watch(browser):
         f.data["leagues"]["nba"]["scheduleCoverage"].update(officialComplete=True, listedUpcoming=1)
         f.data["leagues"]["ncaab"]["games"] = []
         f.data["leagues"]["ncaab"]["scheduleCoverage"].update(state="unavailable", officialComplete=False)
-        page.goto(ORIGIN)
+        page.goto(ORIGIN + "/games")
         expect(page.locator(".market-warning")).to_contain_text("Saved scan is stale")
         expect(page.get_by_text("Odds updates are paused.", exact=True)).to_have_count(1)
         f.data["marketUpdates"] = "scheduled"
@@ -419,7 +420,7 @@ def pick_presentation(browser):
         other = f.data["leagues"]["nba"]["games"][0]
         other.update(publishPicks=False, recommendationsEnabled=False, pick=deepcopy(game_row["pick"]),
                      forecastStatus=dict(state='skipped',reason='No current spread was saved during the check.'))
-        page.goto(ORIGIN)
+        page.goto(ORIGIN + "/games")
         expect(page.locator(".game-card .pick-title").first).to_have_text("NFL Fixture Away 00 +3.5")
         expect(page.locator(".game-card .pick-price").first).to_have_text("Pick · Spread · -110 · FanDuel")
         expect(page.locator(".game-card .pick-play")).to_have_count(1)
@@ -436,6 +437,11 @@ def pick_presentation(browser):
         no_overflow(page)
         f.data["marketUpdates"] = "scheduled"
         game_row["pick"].update(coverProbability=.56, countercase="Synthetic risk.")
+        page.goto(ORIGIN)
+        expect(page.locator(".today-group .pick-play")).to_have_count(1)
+        expect(page.get_by_text("Synthetic validated pick fixture only.", exact=False)).to_be_visible()
+        page.get_by_role("button",name="NBA",exact=True).click()
+        expect(page.locator(".today-group .pick-play")).to_have_count(0)
         page.goto(ORIGIN + "/picks")
         expect(page.locator(".picks-board .pick-play")).to_have_count(1)
         expect(page.get_by_text("Synthetic risk.", exact=True)).to_be_visible()
@@ -560,6 +566,7 @@ def discovery_and_comparison(browser):
             "values": {"away": {"passOff": 0.1}, "home": {"passOff": -0.2}}}]}
         f.data["leagues"]["nfl"]["games"].append({**game("nfl", 88), "sample": True})
         page.goto(ORIGIN + "/discover")
+        expect(page.get_by_role("heading",name="Today",exact=True)).to_be_visible()
         expect(page.locator(".discover-result")).to_have_count(3)
         assert f.hits["slate"] == 1 and not any(k.startswith("games/") for k in f.hits), f.hits
         page.get_by_role("button", name="NFL", exact=True).click()
@@ -572,7 +579,7 @@ def discovery_and_comparison(browser):
         page.get_by_role("tab", name="Market").click()
         expect(page.get_by_role("table", name="Saved sportsbook quotes")).to_be_visible()
         expect(page.get_by_role("cell", name="-3.5 · -110")).to_be_visible()
-        page.get_by_role("link", name="← Discover", exact=True).click()
+        page.get_by_role("link", name="← Today", exact=True).click()
         expect(page.get_by_role("button", name="NFL", exact=True)).to_have_attribute("aria-pressed","true")
         expect(page.locator(".discover-result")).to_have_count(1)
         f.failures["slate"] = 401
@@ -645,7 +652,7 @@ def history_charts(browser):
 def auth_and_accessibility(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True, private=True)
     try:
-        page.goto(ORIGIN)
+        page.goto(ORIGIN + "/games")
         expect(page.get_by_role("textbox", name="Email")).to_be_visible()
         no_overflow(page)
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
@@ -653,6 +660,8 @@ def auth_and_accessibility(browser):
         expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()
         page.goto(ORIGIN + "/?auth_fixture=1#access_token=fixture-magic-token&type=magiclink")
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+        expect(page.get_by_role("heading",name="Today",exact=True)).to_be_visible()
+        page.get_by_role("link",name="Games",exact=True).click()
         expect(page.locator(".game-card")).to_have_count(6)
         assert "access_token" not in page.url and f.hits["auth/email/link"] == 1
         page.get_by_role("button", name="Find a team").click()

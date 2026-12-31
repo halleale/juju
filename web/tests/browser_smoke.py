@@ -40,7 +40,7 @@ with sync_playwright() as p:
   turns.clear()
   page.route('**/api/**',mock)
   page.route('https://a.espncdn.com/**', lambda route: route.fulfill(status=404,body='Missing test asset'))
-  page.goto('http://127.0.0.1:5173/')
+  page.goto('http://127.0.0.1:5173/games')
   expect(page.get_by_role('group',name='Game date (ET)')).to_be_visible()
   if not page.get_by_role('button',name='Add matchup to watchlist').count():
    page.get_by_role('button',name='All upcoming',exact=True).click()
