@@ -676,11 +676,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .with-briefs .sport-tabs { margin-bottom:4px; }
   .with-briefs .discover-cards { gap:10px; }
   .with-briefs .game-card:has(.card-highlight) { position:relative; padding:10px 12px; }
-  .with-briefs .game-card:has(.card-highlight) .card-top { position:absolute; right:10px; top:5px; }
-  .with-briefs .game-card:has(.card-highlight) .card-top .badge { display:none; }
-  .with-briefs .game-card:has(.card-highlight) .eyebrow { padding-right:52px; min-height:34px; display:flex; align-items:center; }
   .with-briefs .game-card:has(.card-highlight) .game-card-link { gap:4px; }
-  .with-briefs .game-card:has(.card-highlight) .card-cta { display:none; }
 }
 .brief-detail .source a, .brief-actions button {
   display:inline-flex;
@@ -706,3 +702,38 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .research-queue a { display:grid; gap:6px; padding:16px 0; border-top:1px solid var(--line); color:inherit; }
 .research-queue a:last-child { padding-bottom:0; }
 .research-queue small { color:var(--dim); }
+
+/* Mobile game list */
+.games-heading { align-items:center; gap:8px; margin:4px 0 8px; }
+.games-heading .page-title { margin:0 auto 0 0; }
+.games-heading button[aria-expanded=true] { color:var(--accent); border-color:currentColor; }
+.games-heading button:disabled { opacity:.5; }
+#game-search { width:100%; min-height:44px; border:1px solid var(--line-strong); padding:8px 12px; border-radius:12px; color:var(--ink); background:var(--panel); font-size:16px; }
+.day-strip { display:flex; position:relative; overflow-x:auto; gap:6px; border-bottom:1px solid var(--line); }
+.day-strip button { flex:none; padding:0 10px; min-height:44px; color:var(--body); background:none; border:0; border-bottom:2px solid transparent; font-size:14px; }
+.day-strip button[aria-pressed=true] { color:var(--ink); font-weight:700; border-bottom-color:var(--accent); }
+.day-strip button:focus-visible, .sport-tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+.slate-tools, .quote-row, .game-status { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; }
+.slate-tools { font-size:14px; color:var(--body); }
+.slate-tools label, .slate-tools a { cursor:pointer; min-height:44px; display:flex; align-items:center; gap:8px; }
+.slate-tools input { width:18px; height:18px; margin:0; accent-color:var(--accent); }
+.coverage-details { color:var(--body); font-size:14px; }
+.coverage-details summary { padding:12px 0; cursor:pointer; }
+.game-card { min-width:0; padding:4px 14px 12px; gap:2px; border-radius:16px; }
+.game-card .card-top { margin:0; }
+.game-card .watch-button { border:none; margin-right:-8px; }
+.game-card .eyebrow, .game-card .saved-label, .game-status, .game-status .badge, .game-card .card-highlight small { font-size:12px; letter-spacing:normal; text-transform:none; }
+.game-card .team-name { font-size:16px; overflow-wrap:anywhere; line-height:1.25; }
+.game-card .team-price { font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }
+.game-status, .quote-row { color:var(--body); }
+.game-card .card-timing { margin:0; color:var(--body); }
+.quote-row { border-top:1px solid var(--line); padding-top:8px; }
+.quote-row .card-cta { padding:0; border:0; font-size:13px; color:var(--body); }
+.line-summary { font-variant-numeric:tabular-nums; color:var(--body); font-size:14px; }
+@media (max-width:600px) {
+  .sport-tabs .chip { min-height:44px; font-size:14px; }
+  .slate-overview span, .slate-caption { font-size:12px; }
+  .slate-caption { flex-wrap:wrap; }
+  .game-card-link { gap:6px; }
+  .league-block .league-head { margin:4px 0 8px; }
+}
