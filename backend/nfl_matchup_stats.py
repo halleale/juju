@@ -33,7 +33,7 @@ def kickoff(q):
         return None
 
 
-def eligible_history(schedule, stats, season, week, checked):
+def eligible_history(schedule, stats, season, week, checked, *, measure=None):
     prior={}
     dup=set()
     for game in schedule:
@@ -65,10 +65,16 @@ def eligible_history(schedule, stats, season, week, checked):
             if (r.get('season')!=season or r.get('week')!=game['week'] or r.get('season_type')!='REG'
                 or r.get('opponent_team')!=other):
                 break
-            epa,att,sacks=(number(r.get(key,'')) for key in ('passing_epa','attempts','sacks_suffered'))
-            if None in (epa,att,sacks) or att<10 or sacks<0:
-                break
-            parsed.append((team,other,epa,att+sacks,sacks))
+            if measure is not None:
+                value = measure(r)
+                if value is None:
+                    break
+                parsed.append((team,other,*value,0))
+            else:
+                epa,att,sacks=(number(r.get(key,'')) for key in ('passing_epa','attempts','sacks_suffered'))
+                if None in (epa,att,sacks) or att<10 or sacks<0:
+                    break
+                parsed.append((team,other,epa,att+sacks,sacks))
         if len(parsed)==2:
             out.extend(parsed)
     return out

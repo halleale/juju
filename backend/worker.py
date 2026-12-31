@@ -293,15 +293,21 @@ def _training(client, receipt, live):
         receipt['collegeAvailability'] = availability(client)
     except Exception:
         receipt['collegeAvailability'] = {'status':'unavailable'}
+    from .nfl_signals import collect as nfl_signals
+    try:
+        receipt['nflSignals'] = nfl_signals(client)
+    except Exception:
+        receipt['nflSignals'] = {'status':'unavailable'}
     receipt['signalAudit'] = {}
     receipt['basketballSignals'] = {}
     receipt['seasonArchive'] = {}
     receipt['trainingResults'] = {}
-    for league in ('nba','ncaab'):
+    for league in LEAGUES:
         try:
             receipt['signalAudit'][league] = daily(client.store,league,client.clock())
         except Exception:
             receipt['signalAudit'][league] = {'status':'unavailable'}
+    for league in ('nba','ncaab'):
         try:
             receipt['basketballSignals'][league] = signals(client,league)
         except Exception:

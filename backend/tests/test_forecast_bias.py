@@ -32,8 +32,9 @@ class BiasAuditTests(TestCase):
             return dict(self.row,exactOffer=dict(self.row['exactOffer'],**kwargs))
         rows = [self.row,changed(capturedAt=self.start.isoformat()),dict(self.row,modelFingerprint='b'*64),
                 changed(line=3),changed(capturedAt=self.row['kickoff']),dict(self.row,settlement='push'),
-                dict(self.row,forecastAvailable=False),dict(self.row,league='nfl')]
+                dict(self.row,forecastAvailable=False),dict(self.row,league='nfl'),dict(self.row,league='unsupported')]
         groups = [g for g in summarize(rows,self.start)['groups'] if g['decision']=='all']
-        self.assertEqual(len(groups),3)
-        self.assertEqual(sum(g['games'] for g in groups),3)
+        self.assertEqual(len(groups),4)
+        self.assertEqual(sum(g['league']=='nfl' for g in groups),1)
+        self.assertEqual(sum(g['games'] for g in groups),4)
         self.assertEqual(sum(g['period']=='exploratory' for g in groups),1)
