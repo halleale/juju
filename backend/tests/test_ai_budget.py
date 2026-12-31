@@ -362,7 +362,7 @@ class BudgetTests(TestCase):
             report = dict(game(),home='A',away='B',line=2,state='live',verification='linked',researchedAt=NOW.isoformat(),
                           marketObservedAt=NOW.isoformat(),sources=['https://example.org/game'],
                           researchConfidence='source_linked_ai_report_not_model_forecast',
-                          injuries=[dict(detail='Player listed out',sourceUrl='https://example.org/game')])
+                          situational=[dict(detail='Visitors played last night',sourceUrl='https://example.org/game')])
             self.db.save('web-research','nba:a',report,NOW)
             for invalid in [dict(line=2.25),dict(home='Other'),dict(marketObservedAt=NOW.isoformat())]:
                 with self.assertRaisesRegex(ResearchHeld,'already_attempted'):

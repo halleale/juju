@@ -58,6 +58,14 @@ def compose_decision(db, row, now, slate_rows=None):
         'lineMovement': row.get('moves') or [],
         'researchStatus': _research_status(row),
     }
+    if league=='nba' and not row.get('sample'):
+        from .nba_injuries import current_evidence
+        try:
+            current = current_evidence(db,row,now)
+        except (ValueError,TypeError,KeyError,AttributeError):
+            current = []
+        composed['evidence'] = [e for e in row.get('evidence') or [] if e.get('kind')!='availability'] + current
+        composed['researchStatus'] = _research_status(composed)
     # The worker owns lifecycle initialization; read views use defaults when absent.
     trace = row.get('researchTrace') or latest_trace(db, league, row['decisionKey'])
     generated_trace = not trace
