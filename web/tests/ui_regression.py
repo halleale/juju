@@ -636,6 +636,37 @@ def archived_team_form(browser):
         ctx.close()
 
 
+def watch_preferences(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
+    try:
+        f.events = [dict(kind="line_move", league=key, eventId=key+"-0", detail=key+" alert", savedAt=AT)
+                    for key in ("nba","nfl")]
+        page.goto(ORIGIN+"/games?league=nba")
+        page.get_by_role("button",name="Add matchup to watchlist").first.click()
+        page.get_by_role("link",name="Watchlist",exact=True).click()
+        page.get_by_text("Manage alerts",exact=True).click()
+        reports = page.get_by_role("checkbox", name="New research reports")
+        expect(reports).not_to_be_checked()
+        expect(page.get_by_role("checkbox",name="Player availability changes")).to_be_checked()
+        reports.check()
+        page.reload()
+        page.get_by_text("Manage alerts",exact=True).click()
+        expect(reports).to_be_checked()
+        expect(page.get_by_role("button",name="Enable notifications")).to_be_disabled()
+        no_overflow(page)
+        page.screenshot(path=str(OUT / "watch-settings.png"),full_page=True)
+        page.get_by_role("link",name="My updates").click()
+        expect(page.get_by_text("nba alert",exact=True)).to_be_visible()
+        expect(page.get_by_text("nfl alert",exact=True)).to_have_count(0)
+        page.get_by_role("link",name="Open briefing").click()
+        page.get_by_role("link",name="← Updates").click()
+        expect(page.get_by_role("button",name="Watchlist only")).to_have_attribute("aria-pressed","true")
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def market_interactions(browser):
     ctx, page, f = make_page(browser, width=320, height=720, mobile=True)
     try:
@@ -778,6 +809,7 @@ def main():
                 chat(browser)
                 discovery_and_comparison(browser)
                 research_cards(browser)
+                watch_preferences(browser)
                 market_interactions(browser)
                 history_charts(browser)
                 archived_team_form(browser)
