@@ -36,6 +36,7 @@ def summarize(league, schedule, boxes, now):
     games = completed(schedule, league, now)
     by_id = {r['game_id']:r for r in schedule}
     pairs, stats, names = defaultdict(list), defaultdict(list), defaultdict(set)
+    opponents = defaultdict(list)
     for r in boxes:
         pairs[r['game_id']].append(r)
     for g in games:
@@ -55,12 +56,19 @@ def summarize(league, schedule, boxes, now):
         for side, other in [('home','away'),('away','home')]:
             names[normalize(g[side])].add(event[side+'_id'])
             stats[g[side]].append((pace,g[side+'Score']-g[other+'Score'],timestamp(g['kickoff'])))
+            opponents[g[side]].append((g[other],100*(g[side+'Score']-g[other+'Score'])/pace))
+    # Shrink small samples toward zero. This uses the season schedule alone.
+    adjusted = dict.fromkeys(opponents,0.)
+    prior = 8 if league=='nba' else 12
+    for _ in range(30):
+        adjusted = {team:sum(diff+adjusted[other] for other,diff in games)/(len(games)+prior)
+                    for team,games in opponents.items()}
     teams = {}
     for name, rows in stats.items():
         if len(names[normalize(name)])!=1 or len(rows)<3:
             continue
         total = sum(r[0] for r in rows)
-        teams[name] = dict(netRating=100*sum(r[1] for r in rows)/total,pace=total/len(rows),
+        teams[name] = dict(opponentAdjustedNet=adjusted[name],netRating=100*sum(r[1] for r in rows)/total,pace=total/len(rows),
                            games=len(rows),lastStart=max(r[2] for r in rows).isoformat())
     if not teams:
         raise ValueError('no matched teams')
@@ -80,7 +88,7 @@ def summarize(league, schedule, boxes, now):
                 method='season_raw_per_100_estimated_possessions_including_ot')
 
 
-def discover(client,code):
+def discover(client,code,*,players=None):
     """Resolve the public branch once, then use immutable URLs for both files."""
     api = f'https://api.github.com/repos/sportsdataverse/hoopR-{code}-data'
     commits = json.loads(client.transport(api+'/commits?per_page=1')[0])
@@ -96,10 +104,15 @@ def discover(client,code):
                 or not re.fullmatch('[0-9a-f]{40}',entry['sha'])):
             raise ValueError('invalid export')
         return entry['sha'],entry['size']
+    if players is not None:
+        try:
+            players.append(blob('player_box/parquet/player_box_2027.parquet'))
+        except (ValueError,KeyError,TypeError):
+            pass
     return revision,blob(f'schedules/parquet/{code}_schedule_2027.parquet'),blob('team_box/parquet/team_box_2027.parquet')
 
 
-def verified_table(body, expected, columns):
+def verified_table(body, expected, columns, *, max_rows=40000):
     # Git blob identity checks transport consistency, not publisher trust.
     if isinstance(expected,tuple):
         oid,size = expected
@@ -110,7 +123,7 @@ def verified_table(body, expected, columns):
     import pyarrow.parquet as pq
     table = pq.ParquetFile(BytesIO(body),thrift_string_size_limit=2_000_000,thrift_container_size_limit=100_000)
     meta = table.metadata
-    if (not 0<meta.num_rows<=40000 or meta.num_columns>200 or meta.num_row_groups>100
+    if (not 0<meta.num_rows<=max_rows or meta.num_columns>200 or meta.num_row_groups>100
             or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups))>150_000_000
             or not set(columns)<=set(table.schema.names)):
         raise ValueError('unexpected season file')
@@ -131,12 +144,14 @@ def collect(client, league):
         return dict(status='stale' if stale else 'saved',teams=len(old['teams']),through=old['through'],refresh=status)
     if last and now-timestamp(last['ingestedAt'])<timedelta(hours=12):
         return retained('cooldown')
-    if prior and old.get('rolling') and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+    if prior and old.get('contextVersion')==2 and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
         return retained('current')
     try:
+        from . import rotation_signals
+        player_files = []
         if prior or now-timestamp('2026-12-30T03:00:00Z')>timedelta(days=7):
-            revision,sched_sha,box_sha = discover(client,code)
-            if revision==old.get('revision') and old.get('rolling'):
+            revision,sched_sha,box_sha = discover(client,code,players=player_files)
+            if revision==old.get('revision') and old.get('contextVersion')==2 and old.get('rotationTeams'):
                 client.store.save(provider+'-attempt',league,{'status':'unchanged'},client.clock())
                 return retained('unchanged')
         base = f'https://raw.githubusercontent.com/sportsdataverse/hoopR-{code}-data/{revision}/{code}/'
@@ -150,6 +165,22 @@ def collect(client, league):
                       or len(data['teams'])<.95*len(old['teams'])
                       or sum(t['games'] for t in data['teams'].values())<.98*sum(t['games'] for t in old['teams'].values())):
             raise ValueError('regressive update')
+        if revision==PINS[league][1] and not player_files:
+            player_files.append(rotation_signals.SEEDS[league])
+        data.update(contextVersion=2,rotationTeams=0)
+        if player_files:
+            try:
+                url = base+'player_box/parquet/player_box_2027.parquet'
+                raw = client.transport(url)[0]
+                table = verified_table(raw,player_files[0],rotation_signals.COLUMNS,max_rows=300000)
+                rotations = rotation_signals.summarize(league,fixtures,table,client.clock())
+                for team,stats in data['teams'].items():
+                    if team in rotations and rotations[team]['lastStart']==stats['lastStart']:
+                        stats.update(rotations[team])
+                        data['rotationTeams']+=1
+                data.update(rotationUrl=url,rotationDigest=sha256(raw).hexdigest())
+            except Exception as exc:
+                data['rotationError'] = type(exc).__name__
         data.update(rolling=True,boxDigest=sha256(b).hexdigest(),scheduleDigest=sha256(a).hexdigest())
     except Exception as exc:
         result = dict(status='unavailable',category=type(exc).__name__)
@@ -158,7 +189,7 @@ def collect(client, league):
     at = client.clock()
     data.update(sourceUrl=source,scheduleUrl=schedule,revision=revision,observedAt=at.isoformat())
     client.store.save(provider,league,data,at)
-    return dict(status='imported',teams=len(data['teams']),through=data['through'])
+    return dict(status='imported',teams=len(data['teams']),through=data['through'],rotationTeams=data['rotationTeams'])
 
 
 def venue_change(data, row, team, previous):
@@ -169,3 +200,36 @@ def venue_change(data, row, team, previous):
              and normalize(team) in (normalize(v['home']),normalize(v['away']))]
     if len(current)==len(prior)==1 and current[0]['id']!=prior[0]['id']:
         return current[0]['venue']!=prior[0]['venue']
+
+
+def schedule_context(db,row,now):
+    """Descriptive facts only for an unpriced, unchanged public fixture."""
+    from .pregame_features import Reader,numeric
+    from .schedule_feed import same_fixture
+    league = row.get('league')
+    tip = timestamp(row.get('kickoff'))
+    if (league not in PINS or not row.get('scheduleOnly') or row.get('sample') or row.get('scheduleChanged')
+            or not tip or tip<=now or not row.get('eventId','').startswith('espn:'+league+':')):
+        return None
+    item = Reader(db,league)._ratings(row,now)
+    if not item:
+        return None
+    data = item['data']
+    venues = [v for v in data.get('venues',[]) if same_fixture(v,row)]
+    if (len(venues)!=1 or row['eventId']!=f"espn:{league}:{venues[0]['id']}"
+            or timestamp(venues[0]['kickoff'])<=now or not data.get('rolling')):
+        return None
+    stats = []
+    for side in ('away','home'):
+        matches = [v for k,v in data['teams'].items() if normalize(row[side])==normalize(k)]
+        if len(matches)!=1:
+            continue
+        team = matches[0]
+        last = timestamp(team.get('lastStart'))
+        if (last and now-last<=timedelta(days=21 if league=='ncaab' else 7) and last<=timestamp(data['through'])
+                and numeric(team.get('pace'),30,150) and numeric(team.get('netRating'),-100,100)
+                and type(team.get('games')) is int and team['games']>=3):
+            stats.append(dict(team=row[side],games=team['games'],lastStart=team['lastStart'],
+                              netRating=round(team['netRating'],1),pace=round(team['pace'],1)))
+    if stats:
+        return dict(teams=stats,sourceUrl=data['sourceUrl'])

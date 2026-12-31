@@ -111,6 +111,7 @@ export type Game = {
   away: string;
   kickoff: string;
   scheduleOnly?: boolean;
+  scheduleContext?: {teams: {team:string;games:number;lastStart:string;netRating:number;pace:number}[];sourceUrl:string} | null;
   scheduleChanged?: boolean;
   scheduleSource?: string;
   savedAt: string;

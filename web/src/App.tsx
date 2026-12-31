@@ -667,6 +667,17 @@ function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
       <p className="muted">Schedule checked {formatKickoff(game.savedAt)}.</p>
       {game.sourceUrl && <Sources urls={[game.sourceUrl]}/>}
     </section>
+    {game.scheduleContext && <section className="hero">
+      <h2>Season form</h2>
+      {game.scheduleContext.teams.map(t => <div key={t.team}>
+        <h3>{t.team}</h3>
+        <p>{t.netRating > 0 ? '+' : ''}{t.netRating.toFixed(1)} points per 100 possessions vs. opponents · {t.pace.toFixed(1)} estimated possessions per game</p>
+        <p className="muted">{t.games} games through {formatKickoff(t.lastStart)}</p>
+      </div>)}
+      {game.scheduleContext.teams.length === 1 && <p>Comparable data for the other team is unavailable.</p>}
+      <p className="muted">Includes overtime. These averages do not adjust for opponent strength.</p>
+      <Sources urls={[game.scheduleContext.sourceUrl]}/>
+    </section>}
     <TeamHistoryPanel game={game}/>
   </article>;
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;

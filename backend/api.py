@@ -454,7 +454,7 @@ def _research_reader_view(request, payload):
         if not isinstance(value, dict):
             return value
         private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
-                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus'}
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'scheduleContext'}
         result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
         if 'ops' in value and isinstance(value['ops'], dict):
             # Keep the public availability indication without operational
@@ -503,6 +503,12 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
             if is_operator(auth.get('mode'), auth.get('subject')):
                 from .forecast_status import describe
                 row['forecastStatus'] = describe(db, row, now)
+                if row.get('scheduleOnly'):
+                    from .basketball_signals import schedule_context
+                    try:
+                        row['scheduleContext'] = schedule_context(db,row,now)
+                    except (TypeError,ValueError,KeyError,AttributeError):
+                        row['scheduleContext'] = None
                 archive_form.project(row, archive_form.index(db, league, now), now, detail=True)
         return row
     row = read_saved_view(detail)

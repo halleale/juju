@@ -27,6 +27,10 @@ class BasketballSignalsTest(TestCase):
         data = summarize('nba',self.games,self.boxes,self.now)
         self.assertEqual(data['teams']['One']['netRating'],10)
         self.assertEqual(data['teams']['Two']['pace'],100)
+        adjusted = data['teams']['One']['opponentAdjustedNet']
+        self.assertGreater(adjusted,0)
+        self.assertLess(adjusted,10)
+        self.assertAlmostEqual(adjusted,-data['teams']['Two']['opponentAdjustedNet'])
         self.assertTrue(venue_change(data,data['venues'][0],'Two',self.now-timedelta(days=2)))
         for bad in [self.boxes[:-1],self.boxes+self.boxes[:1],[dict(self.boxes[0],team_score=99)]+self.boxes[1:]]:
             with self.assertRaises(ValueError):
