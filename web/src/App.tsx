@@ -11,6 +11,7 @@ import {
 import { matchupRead } from './research';
 import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
+import { TOPICS, watchUpdates, type Topic } from './alerts';
 import { usePushAlerts } from './push';
 import { rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
@@ -335,6 +336,10 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
         }}><Icon name="search"/></button>}
       <button className="icon-button" aria-label={refreshing ? "Refreshing…" : "Refresh"} title="Reload saved games" onClick={reload} disabled={refreshing}><Icon name="refresh"/></button>
     </div>
+    {watchOnly && <div className="watch-tools">
+      <Link to="/feed?watch=1"><Icon name="bell"/> My updates</Link>
+      <details><summary>Manage alerts</summary><PushSettings/></details>
+    </div>}
     {!emptyWatchlist && <>
       <input id="game-search" ref={searchInput} hidden={!showSearch} type="search" placeholder="Find a team" aria-label="Find a team"
         value={search} onChange={e=>filter({q:e.target.value})}/>
@@ -732,9 +737,9 @@ type ResearchTab = typeof researchTabs[number];
 
 function GameDetail({league, eventId}: {league?: string; eventId?: string}) {
   const location = useLocation();
-  const backLabel = location.state?.slatePath === '/watchlist' ? 'Watchlist' :
+  const backLabel = location.state?.slatePath === '/feed' ? 'Updates' : location.state?.slatePath === '/watchlist' ? 'Watchlist' :
     location.state?.slatePath === '/' ? 'Today' : location.state?.slatePath === '/picks' ? 'Picks' : 'Games';
-  const backTo = (location.state?.slatePath === "/picks" ? "/picks" : location.state?.slatePath === "/watchlist" ? "/watchlist" : location.state?.slatePath === "/" ? "/" : "/games") + (typeof location.state?.slateSearch === "string" && location.state.slateSearch.startsWith("?") ? location.state.slateSearch : location.state?.slatePath ? "" : `?league=${league || "all"}`);
+  const backTo = (location.state?.slatePath === "/feed" ? "/feed" : location.state?.slatePath === "/picks" ? "/picks" : location.state?.slatePath === "/watchlist" ? "/watchlist" : location.state?.slatePath === "/" ? "/" : "/games") + (typeof location.state?.slateSearch === "string" && location.state.slateSearch.startsWith("?") ? location.state.slateSearch : location.state?.slatePath ? "" : `?league=${league || "all"}`);
   const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState('');
   const [retry,setRetry] = useState(0);
@@ -852,24 +857,45 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
 function FeedPage() {
   const [filter,setFilter] = useState('all');
   const [attempt,setAttempt] = useState(0);
-  const [watched,setWatched] = useState(false);
+  const [params,setParams]=useSearchParams();
+  const watched=params.get('watch')==='1';
+  const [slate,setSlate]=useState<SlateResponse|null>(null);
+  const [partial,setPartial]=useState(false);
+  const [now,setNow]=useState(Date.now);
+  useEffect(()=>{
+    if(!watched){setSlate(null);return;}
+    let active=true;
+    const refresh=()=>loadSlateSummary().then(value=>{
+      if(active){setSlate(value);setPartial(false);setNow(Date.now());}
+    }).catch(()=>{if(active){setSlate(null);setPartial(true);}});
+    void refresh();
+    const poll=setInterval(()=>{if(!document.hidden)void refresh();},60000);
+    const clock=setInterval(()=>setNow(Date.now()),15000);
+    return ()=>{active=false;clearInterval(poll);clearInterval(clock);};
+  },[watched,attempt]);
   const {ids} = useContext(WatchContext);
   const [data, setData] = useState<FeedResponse | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let active=true;
-    loadFeed().then(result=>{if(active)setData(result);}).catch((err: Error) => {if(active)setError(err.message);});
-    return()=>{active=false;};
+    const refresh=()=>loadFeed().then(result=>{
+      if(active){setData(result);setError('');}
+    }).catch((err:Error)=>{if(active){setData(null);setError(err.message);}});
+    void refresh();
+    const poll=setInterval(()=>{if(!document.hidden)void refresh();},60000);
+    return()=>{active=false;clearInterval(poll);};
   }, [attempt]);
   if (error) return <div role="alert"><p className="bad">{error}</p><button className="chip" onClick={()=>{setError('');setAttempt(n=>n+1);}}>Retry</button></div>;
   if (!data) return <Skeleton/>;
-  const events = data.events.filter(e=>(filter==='all'||e.league===filter)&&(!watched||!!e.league&&!!e.eventId&&ids.includes(watchId(e.league,e.eventId))));
+  const events=(watched?watchUpdates(data.events,slate,ids,now):data.events).filter(e=>filter==='all'||e.league===filter);
   return (
     <section>
       <h2 className="page-title">Updates</h2>
-      <p className="page-copy">Saved market changes, player availability and research rechecks.</p>
-      <div className="filters">{LEAGUES.map(item=><button key={item} className={`chip ${filter===item?'active':''}`} aria-pressed={filter===item} onClick={()=>setFilter(item)}>{item==='all'?'All sports':leagueShort(item)}</button>)}<button className={`chip ${watched?'active':''}`} aria-pressed={watched} onClick={()=>setWatched(!watched)}>Watchlist only</button></div>
-      {events.length === 0 && <p className="empty">No saved updates matching this view. This does not mean nothing has changed.</p>}
+      <p className="page-copy">{watched?'Saved updates for games you follow.':'Saved market changes, player availability and research rechecks.'}</p>
+      {watched && partial && <p role="status">Could not check current reports and picks. <button className="chip" onClick={()=>setAttempt(n=>n+1)}>Retry</button></p>}
+      <div className="filters">{LEAGUES.map(item=><button key={item} className={`chip ${filter===item?'active':''}`} aria-pressed={filter===item} onClick={()=>setFilter(item)}>{item==='all'?'All sports':leagueShort(item)}</button>)}<button className={`chip ${watched?'active':''}`} aria-pressed={watched} onClick={()=>setParams(watched?{}:{watch:"1"},{replace:true})}>Watchlist only</button></div>
+      {watched && !ids.length ? <p className="panel">Bookmark a matchup to see its updates here. <Link to="/games">Browse games →</Link></p> :
+        events.length===0 && <p className="empty">No saved updates match this view.</p>}
       <div className="feed-list">
         {events.map((event, index) => (
           <article className="alert-card" key={`${event.savedAt}-${index}`}>
@@ -885,7 +911,7 @@ function FeedPage() {
             </div>
             <p>{event.away && event.home ? `${event.away} at ${event.home}` : 'Desk alert'}</p>
             <p className="muted">{event.detail}</p>
-            {event.league && event.eventId && <Link to={`/games/${event.league}/${event.eventId}`}>Open briefing</Link>}
+            {event.league && event.eventId && <Link to={`/games/${event.league}/${event.eventId}`} state={{slatePath:"/feed",slateSearch:watched?"?watch=1":""}}>Open briefing</Link>}
           </article>
         ))}
       </div>
@@ -974,11 +1000,20 @@ function PushSettings() {
   const push=useContext(PushContext);
   const {ids}=useContext(WatchContext);
   if(!push)return null;
-  return <section className="panel"><h3>Watchlist notifications</h3>
-    <p>Receive browser alerts for material line or player availability changes in followed games. {ids.length} watched on this device.</p>
-    <p className="meta">{!push.supported?'Browser push is unavailable. On iPhone, add Juju to your Home Screen and open it there.':!push.loaded?'Checking push availability…':!push.configured?'Push signing credentials have not been configured on this server.':push.enabled?'Enabled for this device.':'Notifications are off.'}</p>
-    <div className="actions">{push.enabled?<button className="chip" disabled={push.busy} onClick={push.disable}>Disable notifications</button>:<button disabled={!push.ready||push.busy||!push.configured} onClick={push.enable}>Enable notifications</button>}</div>
+  return <section className="panel alert-prefs"><h3>Watchlist notifications</h3>
+    <p>{ids.length ? 'Choose alerts for the '+ids.length+(ids.length===1?' game':' games')+' you follow on this device.' : 'Bookmark a game to receive updates on this device.'}</p>
+    <fieldset disabled={push.busy}><legend>Alert types</legend>
+      {(Object.keys(TOPICS) as Topic[]).map(topic=><label key={topic}>
+        <input type="checkbox" checked={push.topics.includes(topic)} onChange={()=>push.toggleTopic(topic)}/>
+        {TOPICS[topic]}
+      </label>)}
+    </fieldset>
+    <p className="meta">Pick alerts require a published recommendation and a recent matching price. Private forecasts stay silent.</p>
+    {push.syncFailed && <p role="alert">Changes haven’t synced. Previous alerts may still arrive. <button className="chip" onClick={push.retrySync}>Retry</button></p>}
+    <p className="meta">{!push.supported?'Browser push is unavailable. On iPhone, add Juju to your Home Screen and open it there.':!push.loaded?'Checking push availability…':!push.configured?'Push signing credentials have not been configured on this server.':push.enabled?(push.syncFailed?'Sync pending.':push.syncing?'Saving changes…':!push.topics.length?'Alerts muted.':'Enabled for this device.'):'Notifications are off.'}</p>
+    <div className="actions">{push.enabled?<button className="chip" disabled={push.busy} onClick={push.disable}>Disable notifications</button>:<button disabled={!push.ready||push.busy||!push.configured||!push.topics.length} onClick={push.enable}>Enable notifications</button>}</div>
     {push.message&&<p className="muted" role="status">{push.message}</p>}
+    <Link to="/feed?watch=1">View watchlist updates →</Link>
     <p className="meta">Team logos served from a third-party catalog with text fallbacks. Logo marks belong to their respective owners.</p>
   </section>;
 }

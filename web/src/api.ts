@@ -138,11 +138,11 @@ export function clearChat(league?: League,eventId?: string): Promise<ChatHistory
 export function loadPushConfig(): Promise<{enabled:boolean;publicKey:string|null}> {
   return request('/api/push/config');
 }
-export function subscribePush(subscription: PushSubscriptionJSON, watched: string[]): Promise<{ok:boolean}> {
-  return request('/api/push/subscribe',{method:'POST',body:JSON.stringify({subscription,watched})});
+export function subscribePush(subscription: PushSubscriptionJSON, watched: string[], topics:string[]): Promise<{ok:boolean}> {
+  return request('/api/push/subscribe',{method:'POST',body:JSON.stringify({subscription,watched,topics})});
 }
-export function syncPush(endpoint:string, watched:string[]): Promise<{ok:boolean}> {
-  return request('/api/push/watches',{method:'POST',body:JSON.stringify({endpoint,watched})});
+export function syncPush(endpoint:string, watched:string[], topics:string[]): Promise<{ok:boolean}> {
+  return request('/api/push/watches',{method:'POST',body:JSON.stringify({endpoint,watched,topics})});
 }
 export function unsubscribePush(endpoint:string): Promise<{ok:boolean}> {
   return request('/api/push/unsubscribe',{method:'POST',body:JSON.stringify({endpoint})});

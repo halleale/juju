@@ -145,14 +145,40 @@ def valid_watches(watched):
     return sorted(set(watched))
 
 
-def save_subscription(store, owner, subscription, watched):
+DEFAULT_TOPICS = ('line_move', 'injury_flip')
+ALERT_TEXT = {
+    'line_move': 'Line or price changed',
+    'injury_flip': 'Player availability changed',
+    'research': 'New research available',
+    'pick': 'New published pick or lean',
+}
+
+
+def _preferences(watched, topics):
+    ids = valid_watches(watched)
+    if topics is None:
+        return json.dumps(ids)
+    if not isinstance(topics, list) or any(topic not in ALERT_TEXT for topic in topics):
+        raise ValueError('Invalid notification type.')
+    return json.dumps({'ids': ids, 'topics': sorted(set(topics))})
+
+
+def _read_preferences(raw):
+    saved = json.loads(raw)
+    # Existing subscriptions only opted in to line and availability changes.
+    if isinstance(saved, list):
+        return set(saved), set(DEFAULT_TOPICS)
+    return set(saved['ids']), set(saved['topics'])
+
+
+def save_subscription(store, owner, subscription, watched, topics=None):
     if not owner:
         raise ValueError('A personal session is required.')
     sub = validate_subscription(subscription)
-    watched = valid_watches(watched)
+    preferences = _preferences(watched, topics)
     with store.connect() as db:
         db.execute(store._sql('INSERT INTO push_subscriptions(endpoint,owner,body,watched) VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET owner=excluded.owner,body=excluded.body,watched=excluded.watched'),
-                   (sub['endpoint'], owner, json.dumps(sub), json.dumps(watched)))
+                   (sub['endpoint'], owner, json.dumps(sub), preferences))
 
 
 def remove_subscription(store, owner, endpoint):
@@ -160,11 +186,17 @@ def remove_subscription(store, owner, endpoint):
         db.execute(store._sql('DELETE FROM push_subscriptions WHERE owner=? AND endpoint=?'), (owner, endpoint))
 
 
-def update_watches(store, owner, endpoint, watched):
-    watched = valid_watches(watched)
+def update_watches(store, owner, endpoint, watched, topics=None):
+    preferences = _preferences(watched, topics)
     with store.connect() as db:
+        if topics is None:
+            # Older clients sync only game IDs. Do not undo a device's explicit mute.
+            previous = db.execute(store._sql('SELECT watched FROM push_subscriptions WHERE owner=? AND endpoint=?'),
+                                  (owner, endpoint)).fetchone()
+            if previous and isinstance(json.loads(previous[0]), dict):
+                preferences = _preferences(watched, list(_read_preferences(previous[0])[1]))
         result = db.execute(store._sql('UPDATE push_subscriptions SET watched=? WHERE owner=? AND endpoint=?'),
-                            (json.dumps(watched), owner, endpoint))
+                            (preferences, owner, endpoint))
         return result.rowcount > 0
 
 
@@ -197,31 +229,48 @@ def _send(sub, payload):
         return 0
 
 
-def notify_matches(store, events, now, send=None, limit=20):
+def notify_matches(store, events, now, send=None, limit=20, *, include_slate=False):
     """Best-effort, bounded delivery; claim before send prevents duplicate alerts."""
-    if not push_config()['enabled'] or not events:
+    if not push_config()['enabled'] or not (events or include_slate):
         return {'sent': 0, 'failed': 0}
     send = send or _send
     with store.connect() as db:
         db.execute(store._sql('DELETE FROM push_receipts WHERE created_at<?'), ((now-timedelta(days=7)).isoformat(),))
         subscriptions = db.execute('SELECT endpoint,owner,body,watched FROM push_subscriptions').fetchall()
+    targets = [(endpoint, owner, raw, *_read_preferences(watched))
+               for endpoint, owner, raw, watched in subscriptions]
+    # Rechecks cannot bypass the separate publication gates for reports and picks.
+    events = [event for event in events if event.get('trigger', event.get('kind')) in DEFAULT_TOPICS]
+    slate_failed = False
+    if include_slate:
+        ids = {key for _, _, _, watched, topics in targets
+               if topics.intersection({'research', 'pick'}) for key in watched}
+        if ids:
+            from .watch_alerts import saved_alerts
+            try:
+                events.extend(saved_alerts(store, ids, now))
+            except Exception:
+                # A projection outage must not block existing injury and line alerts.
+                slate_failed = True
     sent = failed = attempted = 0
     for event in events:
         league, event_id = event.get('league'), event.get('eventId')
+        topic = event.get('trigger', event.get('kind'))
         if (event.get('sample') or league not in LEAGUES or not isinstance(event_id, str)
                 or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', event_id)
-                or event.get('trigger', event.get('kind')) not in {'line_move', 'injury_flip'}
+                or topic not in ALERT_TEXT
                 or not event.get('generatedAt')):
             continue
-        key = hashlib.sha256(json.dumps([league, event_id, event.get('trigger'), event['generatedAt']]).encode()).hexdigest()
-        for endpoint, owner, raw, watched in subscriptions:
+        key = hashlib.sha256(json.dumps([league, event_id, topic, event.get('revision', event['generatedAt'])]).encode()).hexdigest()
+        for endpoint, owner, raw, watched, topics in targets:
             if attempted >= limit:
-                return {'sent': sent, 'failed': failed}
-            if f'{league}:{event_id}' not in json.loads(watched) or not valid_endpoint(endpoint) or not _claim(store, endpoint, key, now):
+                return {'sent': sent, 'failed': failed, **({'slateUnavailable': True} if slate_failed else {})}
+            if (topic not in topics or f'{league}:{event_id}' not in watched
+                    or not valid_endpoint(endpoint) or not _claim(store, endpoint, key, now)):
                 continue
             attempted += 1
-            payload = {'title': 'Juju research update', 'body': f"{event.get('away', 'Away')} at {event.get('home', 'Home')} — saved research changed."[:240],
-                       'url': f'/games/{league}/{event_id}', 'tag': f'{league}:{event_id}'}
+            payload = {'title': 'Juju research update', 'body': f"{event.get('away', 'Away')} at {event.get('home', 'Home')} — {ALERT_TEXT[topic]}."[:240],
+                       'url': f'/games/{league}/{event_id}', 'tag': f'{league}:{event_id}:{topic}'}
             try:
                 status = send(json.loads(raw), payload)
             except Exception:
@@ -232,4 +281,4 @@ def notify_matches(store, events, now, send=None, limit=20):
                 sent += 1
             else:
                 failed += 1
-    return {'sent': sent, 'failed': failed}
+    return {'sent': sent, 'failed': failed, **({'slateUnavailable': True} if slate_failed else {})}

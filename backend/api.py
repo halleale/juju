@@ -91,11 +91,13 @@ class ContextBody(BaseModel):
 class PushBody(BaseModel):
     subscription: dict
     watched: list[str] = Field(default_factory=list, max_length=100)
+    topics: list[Literal['line_move','injury_flip','research','pick']] | None = Field(default=None, max_length=4)
 
 
 class PushWatchBody(BaseModel):
     endpoint: str = Field(max_length=2048)
     watched: list[str] = Field(default_factory=list, max_length=100)
+    topics: list[Literal['line_move','injury_flip','research','pick']] | None = Field(default=None, max_length=4)
 
 
 class PushRemoveBody(BaseModel):
@@ -576,7 +578,7 @@ def api_push_subscribe(body: PushBody, request: Request):
     if not personal.push_config()['enabled']:
         return JSONResponse({'detail': 'Push is not configured on the server.'}, 503)
     try:
-        personal.save_subscription(store(), owner, body.subscription, body.watched)
+        personal.save_subscription(store(), owner, body.subscription, body.watched, body.topics)
     except ValueError as exc:
         return JSONResponse({'detail': str(exc)}, 400)
     return {'ok': True}
@@ -588,7 +590,7 @@ def api_push_watches(body: PushWatchBody, request: Request):
     if not owner:
         return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
     try:
-        updated = personal.update_watches(store(), owner, body.endpoint, body.watched)
+        updated = personal.update_watches(store(), owner, body.endpoint, body.watched, body.topics)
     except ValueError as exc:
         return JSONResponse({'detail': str(exc)}, 400)
     return {'ok': updated}

@@ -795,3 +795,14 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .read-fact p { margin:4px 0; }
 .read-fact small { color:var(--body); }
 @media(min-width:720px) { .read-checks { grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:24px; } }
+
+.watch-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; font-size:14px; }
+.watch-tools > a,.watch-tools summary { display:flex; gap:8px; align-items:center; min-height:44px; font-weight:600; color:var(--accent); text-decoration:none; cursor:pointer; }
+.watch-tools summary::after { content:'+'; font-size:20px; }
+.watch-tools details[open] { flex-basis:100%; min-width:0; }
+.watch-tools details[open] summary::after { content:'−'; }
+.alert-prefs fieldset { border:0; padding:0; margin:0; min-width:0; }
+.alert-prefs legend { color:var(--body); font-size:13px; font-weight:650; }
+.alert-prefs label { display:flex; align-items:center; gap:12px; cursor:pointer; min-height:48px; margin:0; border-bottom:1px solid var(--line); color:var(--ink); }
+.alert-prefs input[type=checkbox] { min-height:20px; width:20px; height:20px; flex:none; margin:0; accent-color:var(--accent); }
+.alert-prefs > a { display:inline-flex; align-items:center; min-height:44px; }

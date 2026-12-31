@@ -159,6 +159,11 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                 and os.getenv('JUJU_STAGING_RESEARCH_PILOT') == '1'
                 and (provider_managed() or os.getenv('JUJU_AI_TRIAL_CAP_MICROS'))):
             _research(client, receipt, client.clock())
+            try:
+                from .personalization import notify_matches
+                receipt['push'] = notify_matches(client.store, [], client.clock(), include_slate=True)
+            except Exception:
+                receipt['push'] = {'status': 'unavailable'}
         _training(client, receipt, collect)
         receipt['finishedAt'] = client.clock().isoformat()
         _alert(client.store,receipt,client.clock())
@@ -244,11 +249,11 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
                                   'generatedAt': event.get('generatedAt'),
                                   'flipped': (event.get('thesisDiff') or {}).get('flipped'),
                                   'detail': event.get('detail')})
-    # Browser push follows material saved rechecks only; delivery is optional
-    # and must not prevent collection or grading from completing.
+    # Watchlist delivery uses saved records only. A push failure
+    # must not prevent collection or grading from completing.
     try:
         from .personalization import notify_matches
-        receipt['push'] = notify_matches(client.store, reevals, now)
+        receipt['push'] = notify_matches(client.store, reevals, now, include_slate=collect)
     except Exception:
         receipt['push'] = {'status': 'unavailable'}
     try:
