@@ -199,6 +199,7 @@ def _research_gap(row, report, index, now):
 
 def slate_summary(db, league=None, now=None):
     """Read-only, compact list; detailed research is loaded per matchup."""
+    db.prefer_bulk_event_odds_history()
     now = now or utcnow()
     if sample_data_enabled():
         ensure_sample_data(db, now)
@@ -252,6 +253,7 @@ def slate_summary(db, league=None, now=None):
 
 
 def slate(db, league=None, now=None):
+    db.prefer_bulk_event_odds_history()
     now = now or utcnow()
     if sample_data_enabled():
         ensure_sample_data(db, now)

@@ -334,21 +334,42 @@ class Store:
     def latest(self, provider, target=None):
         return self.cached_read(('latest', provider, target), lambda: self._latest(provider, target))
 
-    def event_odds_history(self, league, event_id, limit=80):
-        """Read only the event's quotes from the same bounded market history.
+    def prefer_bulk_event_odds_history(self):
+        """A slate-wide caller can opt into one request-local history index."""
+        if self._read_cache is not None:
+            self._read_cache[('bulk-event-odds-history',)] = True
 
-        Index once per request instead of deep-copying and scanning every
-        game's odds history for every row. Preserve snapshot and quote order,
-        including duplicates, so market identity and freshness checks are unchanged.
+    def event_odds_history(self, league, event_id, limit=80, *, market='spreads'):
+        """Project one event's quotes from the same bounded market history.
+
+        PostgreSQL filters on the server to avoid transferring a whole league's
+        history to research/settlement workers for each fixture. The limit is
+        applied **before** filtering quotes: older matching games cannot replace
+        a newer snapshot which did not contain this event. Retain quote order,
+        duplicates, exact JSON scalar types, and original observation timestamps.
         """
-        key = ('event_odds_history', league, limit)
+        if not isinstance(event_id, str):
+            return []
+        target = f'{league}:{market}'
+        bulk = self._read_cache is not None and self._read_cache.get(('bulk-event-odds-history',))
+        if self.backend == 'postgres' and not bulk:
+            key = ('event_odds_history_projected', target, event_id, limit)
+            return self.cached_read(key, lambda: self._postgres_event_odds_history(
+                target, event_id, limit, include_empty=self._read_cache is None))
+
+        # A full slate already needs many fixtures, so one request-local
+        # index avoids repeatedly parsing the same league snapshots on the DB.
+        # SQLite is a local-file store and shares that same index in read scopes.
+        key = ('event_odds_history', target, limit)
 
         def index():
             by_event = {}
-            for snap in self.recent('odds', f'{league}:spreads', limit):
+            for snap in self.recent('odds', target, limit):
                 grouped = {}
-                for quote in snap.get('data', {}).get('quotes', []):
-                    grouped.setdefault(quote.get('eventId'), []).append(quote)
+                for quote in self._snapshot_quotes(snap):
+                    event = quote.get('eventId')
+                    if isinstance(event, str):
+                        grouped.setdefault(event, []).append(quote)
                 for event, quotes in grouped.items():
                     by_event.setdefault(event, []).append({
                         'snapshotId': snap['snapshotId'], 'ingestedAt': snap['ingestedAt'],
@@ -357,10 +378,50 @@ class Store:
             return by_event
 
         if self._read_cache is None:
-            return self.recent('odds', f'{league}:spreads', limit)
+            return [{'snapshotId': snap['snapshotId'], 'ingestedAt': snap['ingestedAt'],
+                     'data': {'quotes': [
+                         q for q in self._snapshot_quotes(snap) if q.get('eventId') == event_id
+                     ]}} for snap in self.recent('odds', target, limit)]
         if key not in self._read_cache:
             self._read_cache[key] = index()
         return deepcopy(self._read_cache[key].get(event_id, []))
+
+    @staticmethod
+    def _snapshot_quotes(snap):
+        data = snap.get('data')
+        quotes = data.get('quotes') if isinstance(data, dict) else None
+        return [q for q in quotes if isinstance(q, dict)] if isinstance(quotes, list) else []
+
+    def _postgres_event_odds_history(self, target, event_id, limit, *, include_empty):
+        # Use JSON (not JSONB) to retain number lexemes, including malformed
+        # float odds that strict validators must still reject as non-integers.
+        # LIMIT is inside the materialized CTE so no older matching quote can
+        # slip into the history window. Lateral aggregation preserves the
+        # ordinal position of matching quotes and keeps duplicates.
+        query = """
+            WITH recent AS MATERIALIZED (
+                SELECT id,at,body FROM snapshots WHERE provider=? AND target=?
+                ORDER BY id DESC LIMIT ?
+            )
+            SELECT recent.id,recent.at,event.quotes
+            FROM recent LEFT JOIN LATERAL (
+                SELECT json_agg(q.quote ORDER BY q.ord)::text AS quotes
+                FROM json_array_elements(
+                    CASE WHEN json_typeof(recent.body::json->'quotes')='array'
+                    THEN recent.body::json->'quotes' ELSE '[]'::json END
+                ) WITH ORDINALITY AS q(quote,ord)
+                WHERE json_typeof(q.quote->'eventId')='string'
+                  AND q.quote->>'eventId'=?
+            ) AS event ON true
+            ORDER BY recent.id DESC
+        """
+        with self.connect() as db:
+            rows = db.execute(self._sql(query), ('odds', target, limit, event_id)).fetchall()
+        # Unscoped reads historically retained snapshots without the event;
+        # preserve those boundaries because baseline search may stop there.
+        return [{'snapshotId': row[0], 'ingestedAt': row[1],
+                 'data': {'quotes': json.loads(row[2]) if row[2] else []}}
+                for row in rows if include_empty or row[2] is not None]
 
     def prefetch_latest(self, provider, targets):
         """Prime a request's latest-snapshot cache in bounded, indexed batches.

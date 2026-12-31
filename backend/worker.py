@@ -323,6 +323,7 @@ def _refresh_coverage(db, receipt, now):
     from .research_view import _reader_rows
     from .web_research import RESEARCH_PROVIDER, cached_research
     with db.read_scope():
+        db.prefer_bulk_event_odds_history()
         for league, group in receipt['leagues'].items():
             rows = _reader_rows(db, league, now)[0]
             snap = db.latest('odds', f'{league}:spreads')
