@@ -147,6 +147,16 @@ def collect_one(client, league):
 # Exact, full team labels observed across the two college feeds. Never
 # expand every 'St' (Saint and State are both common).
 _COLLEGE_NAMES = {
+    'appalachian st mountaineers': 'app state mountaineers',
+    'sam houston st bearkats': 'sam houston bearkats',
+    'florida int l golden panthers': 'florida international panthers',
+    'csu northridge matadors': 'cal state northridge matadors',
+    'csu bakersfield roadrunners': 'cal state bakersfield roadrunners',
+    'se missouri st redhawks': 'southeast missouri state redhawks',
+    'csu fullerton titans': 'cal state fullerton titans',
+    'n colorado bears': 'northern colorado bears',
+    'long beach st 49ers': 'long beach state beach',
+    'cal baptist lancers': 'california baptist lancers',
     'army knights': 'army black knights',
     'loyola md greyhounds': 'loyola maryland greyhounds',
     'boston univ terriers': 'boston university terriers',
@@ -166,6 +176,10 @@ _COLLEGE_NAMES = {
     'mt st mary s mountaineers': 'mount st mary s mountaineers',
     'prairie view panthers': 'prairie view a m panthers',
     **{team: team.replace(' st ', ' state ') for team in (
+        'georgia st panthers', 'arkansas st red wolves', 'missouri st bears',
+        'montana st bobcats', 'portland st vikings', 'new mexico st aggies',
+        'sacramento st hornets', 'jacksonville st gamecocks', 'kennesaw st owls',
+        'wichita st shockers', 'tennessee st tigers',
         'oklahoma st cowboys', 'coppin st eagles', 'delaware st hornets',
         'florida st seminoles', 'south carolina st bulldogs', 'indiana st sycamores',
         'norfolk st spartans', 'northwestern st demons', 'alcorn st braves',

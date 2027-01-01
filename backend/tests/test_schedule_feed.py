@@ -161,3 +161,21 @@ class ScheduleFeedTests(TestCase):
         self.assertIsNone(court(self.db,game,NOW))
         client=Providers(self.db,transport=lambda _:self.fail('duplicate request'),clock=lambda:NOW)
         self.assertEqual(collect_sites(client,'ncaab'),'cached')
+
+
+class CollegeVenueIdentityTests(TestCase):
+    def test_full_labels_match_only_the_same_game_in_the_verified_window(self):
+        from backend.schedule_feed import same_fixture
+        for old,new in [('Appalachian St Mountaineers','App State Mountaineers'),
+                        ('Georgia St Panthers','Georgia State Panthers'),
+                        ("Florida Int'l Golden Panthers",'Florida International Panthers'),
+                        ('Long Beach St 49ers','Long Beach State Beach'),
+                        ('Sam Houston St Bearkats','Sam Houston Bearkats'),
+                        ('CSU Northridge Matadors','Cal State Northridge Matadors')]:
+            game = dict(home=old,away='Portland St Vikings',kickoff=NOW.isoformat())
+            other = dict(game,home=new,away='Portland State Vikings')
+            self.assertTrue(same_fixture(game,other))
+            for changed in (dict(home='Georgia Bulldogs'),dict(away='Portland Pilots'),
+                            dict(kickoff=(NOW+timedelta(hours=1)).isoformat()),
+                            dict(home=other['away'],away=new)):
+                self.assertFalse(same_fixture(game,dict(other,**changed)))

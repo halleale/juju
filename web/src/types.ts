@@ -315,7 +315,21 @@ export type BankrollResponse = {
   };
 };
 
+type ReviewCounts = Partial<Record<'cover'|'loss'|'push'|'pending'|'unverified',number>>;
+export type ForecastHistory = Record<string,{
+  counts:Record<'lean'|'pass',ReviewCounts>;
+  total:number;
+  excluded:number;
+  skipped:Record<string,number>;
+  recent:{
+    home:string;away:string;kickoff:string;selection:string;line:number;bookKey:string;odds:number;
+    capturedAt:string;modelVersion:string;cover:number;market:number;push:number;
+    verdict:'lean'|'pass';outcome:keyof ReviewCounts;homeScore?:number;awayScore?:number;
+  }[];
+}>;
+
 export type PerformanceResponse = {
+  forecastHistory?: ForecastHistory;
   generatedAt: string;
   leagues: Record<string, {
     league: string;

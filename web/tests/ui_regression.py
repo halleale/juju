@@ -428,6 +428,32 @@ def coverage_and_watch(browser):
         ctx.close()
 
 
+def owner_history(browser):
+    for width in (320, 390):
+        ctx, page, fixture = make_page(browser, width=width, mobile=True)
+        try:
+            record = dict(selection="Florida International Panthers", away="Florida International Panthers",
+                          home="App State Mountaineers", line=-2.5, odds=-110, verdict="lean", bookKey="fanduel",
+                          cover=.53, market=.5, push=0, modelVersion="example", kickoff="2026-12-30T23:00Z",
+                          capturedAt="2026-12-30T22:15Z", outcome="cover", awayScore=70, homeScore=65)
+            history = dict(ncaab=dict(total=1, counts={"lean":{"cover":1}, "pass":{}}, recent=[record],
+                                      excluded=0, skipped={"No venue":2}),
+                           nba=dict(total=0, counts={"lean":{}, "pass":{}}, recent=[], excluded=0, skipped={}))
+            page.route("**/api/performance", lambda route: fixture.reply(route, dict(leagues={}, forecastHistory=history)))
+            page.route("**/api/learning", lambda route: fixture.reply(route, dict(segments={}, lessons=[],
+                                                                                headToHead=dict(champion={}, challenger={}))))
+            page.goto(ORIGIN + "/performance")
+            panel = page.locator(".forecast-record")
+            panel.locator("summary").last.click()
+            panel.get_by_text("70 at", exact=False).wait_for()
+            no_overflow(page)
+            panel.get_by_role("button", name="NBA", exact=True).click()
+            panel.get_by_text("No verified spreads", exact=False).wait_for()
+            no_overflow(page)
+        finally:
+            ctx.close()
+
+
 def owner_review(browser):
     for width in (320,390):
         ctx, page, fixture = make_page(browser, width=width, mobile=True, clock=True)
@@ -878,6 +904,7 @@ def main():
                 coverage_and_watch(browser)
                 pick_presentation(browser)
                 owner_review(browser)
+                owner_history(browser)
                 chat(browser)
                 discovery_and_comparison(browser)
                 research_cards(browser)

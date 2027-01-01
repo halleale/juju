@@ -139,6 +139,54 @@ class ProspectiveTests(TestCase):
                     else:
                         self.assertNotIn('"review"',response.text)
 
+    def test_history_only_for_owner_and_grades_exact_frozen_lean(self):
+        from backend import api
+        from fastapi.testclient import TestClient
+        self.setup_game()
+        quotes = self.quotes(self.now)
+        quotes[0]['odds'] = 100
+        self.db.save('odds','ncaab:spreads',{'quotes':quotes},self.now)
+        register_due(self.db,self.now)
+        later = self.tip + timedelta(hours=3)
+        history = {}
+        report(self.db,'ncaab',later,owner_history=history)
+        self.assertEqual(history['ncaab']['counts']['lean'],{'pending':1})
+        final = dict(self.row,homeScore=86,awayScore=80,providerUpdatedAt=later.isoformat())
+        self.db.save('odds-finals','ncaab',{'results':[final]},later)
+        grade_due(self.db,later)
+        client = TestClient(api.app)
+        with (patch.dict(os.environ,{'JUJU_OWNER_USER':'owner'}),
+              patch.object(api,'read_saved_view',side_effect=lambda read:read(self.db)),
+              patch('backend.research_view.utcnow',return_value=later)):
+            for identity in [('user','owner'),('user','reader'),('service','owner'),
+                             ('gateway','owner'),('loopback','local-dev')]:
+                with patch.object(api,'identify',return_value=identity):
+                    response = client.get('/api/performance')
+                    self.assertEqual(response.status_code,200)
+                    self.assertEqual(response.headers['Cache-Control'],'no-store')
+                    if identity != ('user','owner'):
+                        self.assertNotIn('forecastHistory',response.text)
+                        continue
+                    data = response.json()['forecastHistory']['ncaab']
+                    self.assertEqual(data['counts'],{'lean':{'cover':1},'pass':{}})
+                    saved = data['recent'][0]
+                    self.assertEqual((saved['homeScore'],saved['awayScore'],saved['odds']),(86,80,100))
+                    self.assertNotIn('offers',saved)
+        grade = self.db.latest('agent-validation-grade-ncaab','game')
+        self.db.save('agent-validation-grade-ncaab','game',grade['data'],later)
+        report(self.db,'ncaab',later,owner_history=history)
+        self.assertEqual(history['ncaab']['counts']['lean'],{'unverified':1})
+        self.assertNotIn('awayScore',history['ncaab']['recent'][0])
+
+    def test_pass_is_separate_and_history_not_in_standard_report(self):
+        self.setup_game()
+        register_due(self.db,self.now)
+        history = {}
+        public = report(self.db,'ncaab',self.tip,owner_history=history)
+        self.assertEqual(history['ncaab']['counts'],{'lean':{},'pass':{'pending':1}})
+        self.assertNotIn('forecastHistory',public)
+        self.assertNotIn('recent',public)
+
     def test_forecast_review_counts_skips_and_rejects_duplicate_records(self):
         from backend.forecast_status import describe
         from backend.coverage_board import recent_forecasts

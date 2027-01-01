@@ -458,12 +458,14 @@ def ops_health(db, now=None):
     }
 
 
-def performance_payload(db, now=None):
+def performance_payload(db, now=None, *, include_owner_history=False):
+    history = {} if include_owner_history else None
     now = now or utcnow()
     return {
         'generatedAt': now.isoformat(),
         'recommendationsEnabled': False,
-        'leagues': all_performance(db, now),
+        'leagues': all_performance(db, now, owner_history=history),
+        **({'forecastHistory':history} if include_owner_history else {}),
         'postmortem': latest_postmortem(db),
         'proposal': latest_proposal(db),
         'ops': ops_health(db, now),

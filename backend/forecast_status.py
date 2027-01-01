@@ -1,4 +1,4 @@
-"""Read-only owner diagnostics. Only an explicit owner detail request may include a saved evaluation."""
+"""Read-only owner diagnostics. Only explicit owner requests may include saved evaluations."""
 from .providers import timestamp
 from .shadow_cycle import WINDOW
 from .validation import EVALUATED, PROTOCOL
@@ -86,7 +86,7 @@ def _review(db, row, at, now):
         return None
     # Only report a change we actually observed. No current-price claim.
     changed = False
-    latest = db.latest('odds', row['league']+':spreads')
+    latest = db.latest('odds', row['league']+':spreads') if db is not None else None
     seen = timestamp(latest['ingestedAt']) if latest else None
     if seen and captured < seen <= now and not latest['data'].get('sample'):
         newer = _pairs(latest['data'].get('quotes', []), row, seen).get(book)
@@ -98,3 +98,37 @@ def _review(db, row, at, now):
                 bookKey=book, capturedAt=offer['capturedAt'], changed=changed,
                 cover=proof['primaryProbability'], market=proof['marketProbability'],
                 push=replay['modelPush'], breakEven=break_even(offer['odds']), threshold=TEST_MIN_EDGE)
+
+
+def history(rows, validated, grade_counts, now):
+    """Only replay original predictions. Final scores come from report's audited grades."""
+    from collections import Counter
+    grades = {row['eventId']: offer for row, _, offer in validated}
+    records = []
+    unverified = 0
+    skips = Counter()
+    for event, item in rows.items():
+        row = item['data']
+        if row.get('status') not in EVALUATED:
+            skips[REASONS.get(row.get('reason'), 'Other forecast requirements were not met.')] += 1
+            continue
+        at = timestamp(item['ingestedAt'])
+        tip = timestamp(row['kickoff'])
+        try:
+            review = _review(None, row, at, now) if WINDOW[0] <= tip-at <= WINDOW[1] else None
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+            review = None
+        if not review:
+            unverified += 1
+            continue
+        grade = grades.get(event)
+        record = {k:review[k] for k in ('selection','line','odds','bookKey','capturedAt','verdict','cover','market','push')}
+        record.update(home=row['home'], away=row['away'], kickoff=row['kickoff'],
+                      modelVersion=row['modelVersion'], outcome='unverified' if grade_counts[event] else 'pending')
+        if grade:
+            record.update(outcome=grade['settlement'], homeScore=grade['homeScore'], awayScore=grade['awayScore'])
+        records.append(record)
+    records.sort(key=lambda r: timestamp(r['kickoff']), reverse=True)
+    counts = {kind:dict(Counter(r['outcome'] for r in records if r['verdict']==kind))
+              for kind in ('lean','pass')}
+    return dict(counts=counts, skipped=dict(skips), excluded=unverified, total=len(records), recent=records[:50])

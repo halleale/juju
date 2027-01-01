@@ -9,6 +9,7 @@ import {
   leagueShort, leagueTitle,
 } from './format';
 import { matchupRead } from './research';
+import { ForecastRecord } from './ForecastRecord';
 import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
 import { TOPICS, watchUpdates, type Topic } from './alerts';
@@ -1168,6 +1169,7 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
   if (!data || !learning || (diagnostics && !bankroll)) return <section>
     <h2 className="page-title">{diagnostics?'Settings and diagnostics':'Track record'}</h2>
     {diagnostics?<><PushSettings/><DataSettings/></>:data?<div className="slate-stats"><div><span>Graded matchups</span><strong>{Object.values(data.leagues).reduce((sum,l)=>sum+l.gradedDecisions,0)}</strong></div></div>:null}
+    {!diagnostics && data?.forecastHistory && <ForecastRecord history={data.forecastHistory}/>}
     {error?<p className="bad" role="alert">Some diagnostics could not load. {error}</p>:<Skeleton/>}
   </section>;
   const graded = Object.values(learning.segments).reduce((sum, league) => sum + league.gradedOffers, 0);
@@ -1213,12 +1215,12 @@ function LearningPage({diagnostics=false}: {diagnostics?:boolean}) {
       {!diagnostics && <>
       <p className="page-copy">Last 28 days of graded research. These are not placed bets or proof of a profitable model.</p>
       <div className="notice warn">Prediction validation is in progress. No model has been approved for publication.</div>
-      <section className="panel"><div className="slate-caption"><h3>Private forecasts</h3><Link to="/picks">Picks →</Link></div>
+      {data.forecastHistory ? <ForecastRecord history={data.forecastHistory}/> : <section className="panel"><div className="slate-caption"><h3>Private forecasts</h3><Link to="/picks">Picks →</Link></div>
         <p className="meta">Last 28 days · A game can have many quotes but only one forecast. Pick win rate and ROI require published picks.</p>
         {Object.values(learning.segments).map(({league,prospective:p})=><div key={league} className="stat-row">
           <span>{leagueShort(league)}</span><strong>{p ? (p.forecastedGames-p.pendingGrades)+' graded · '+p.pendingGrades+' pending · '+p.abstainedGames+' skipped' : 'Unavailable'}</strong>
         </div>)}
-      </section>
+      </section>}
       <div className="slate-stats">
         <div><span>Graded matchups</span><strong>{games}</strong></div>
         <div><span>Saved offers graded</span><strong>{graded}</strong></div>

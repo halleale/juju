@@ -1,0 +1,26 @@
+import { describe,expect,it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ForecastRecord } from './ForecastRecord';
+import type { ForecastHistory } from './types';
+
+describe('private forecast history',()=>{
+  it('distinguishes graded passes, pending leans and missed windows',()=>{
+    const data:ForecastHistory={nba:{counts:{lean:{pending:1},pass:{cover:1}},total:2,excluded:0,
+      skipped:{'Missing venue':2},recent:[{
+        home:'Boston',away:'New York',kickoff:'2026-12-31T20:00:00Z',selection:'Boston',
+        line:-3,odds:-110,bookKey:'draftkings',capturedAt:'2026-12-31T18:55:00Z',modelVersion:'test-v1',
+        cover:.51,market:.5,push:.04,verdict:'pass',outcome:'cover',homeScore:100,awayScore:90
+      }]}};
+    const html=renderToStaticMarkup(<ForecastRecord history={data}/>);
+    for (const label of ['Owner only','Test side · Covered','DraftKings','Missing venue','4.0%','test-v1','1 pass excluded']) {
+      expect(html).toContain(label);
+    }
+    expect(html).not.toContain('ROI');
+  });
+  it('does not fabricate selections for an empty report',()=>{
+    const html=renderToStaticMarkup(<ForecastRecord history={{nfl:{counts:{lean:{},pass:{}},total:0,
+      excluded:0,skipped:{},recent:[]}}}/>);
+    expect(html).toContain('No verified spreads');
+    expect(html).not.toContain('Model cover');
+  });
+});
