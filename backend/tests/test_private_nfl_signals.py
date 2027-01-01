@@ -90,8 +90,7 @@ class NFLSignals(TestCase):
         self.assertEqual(saved['windowDays'],112)
         self.assertNotIn('rows',saved)
 
-    def test_registered_nfl_abstention_is_graded_against_market_only(self):
-        from backend.validation import register_due, grade_due, report
+    def prepare_nfl(self):
         with patch('backend.nfl_signals.fetch_matchup_stats',return_value=self.source):
             collect(self.client)
         cut = self.now + timedelta(minutes=170)
@@ -102,6 +101,42 @@ class NFLSignals(TestCase):
                   for b in ('draftkings','fanduel','betmgm','betrivers')
                   for s,line in [('home',-3.5),('away',3.5)]]
         self.db.save('odds','nfl:spreads',dict(quotes=quotes),cut)
+        return cut, game, quotes
+
+    def test_private_registration_replays_saved_prior_and_never_backfills(self):
+        from backend.validation import register_due, grade_due, report
+        from backend.nfl_private import fitted
+        from backend.model_experiments import verified_comparison
+        cut, game, quotes = self.prepare_nfl()
+        row, = register_due(self.db,cut,private_nfl=True)
+        self.assertIn(row['status'], ('test_pass','test_lean'))
+        self.assertEqual(row['historyEvidence']['historyGames'],867)
+        self.assertTrue(verified_comparison(row,cut))
+        self.assertEqual(sum(fitted()[0].cases.values()),867)
+        self.assertFalse(row['publishPicks'])
+        self.assertEqual(register_due(self.db,cut,private_nfl=True),[])
+        later = cut + timedelta(hours=5)
+        self.db.save('odds-finals','nfl',dict(results=[dict(game,homeScore=21,awayScore=14,
+                     providerUpdatedAt=later.isoformat())]),later)
+        grade_due(self.db,later)
+        history = {}
+        audit = report(self.db,'nfl',later,owner_history=history)
+        self.assertEqual(audit['forecastedGames'],1)
+        self.assertIn(history['nfl']['recent'][0]['outcome'],('cover','loss'))
+
+    def test_no_private_forecast_without_exact_evidence(self):
+        from backend.nfl_private import register
+        cut, game, quotes = self.prepare_nfl()
+        reader = Reader(self.db,'nfl')
+        data = dict(game,offers=quotes,savedAt=cut.isoformat(),quoteSnapshotId=1)
+        self.assertTrue(register(reader,data,cut))
+        for change in [dict(offers=quotes[:4]),dict(home='Another Team'),dict(eventId='different'),
+                       dict(savedAt=(cut+timedelta(seconds=1)).isoformat())]:
+            self.assertIsNone(register(reader,dict(data,**change),cut))
+
+    def test_registered_nfl_abstention_is_graded_against_market_only(self):
+        from backend.validation import register_due, grade_due, report
+        cut, game, quotes = self.prepare_nfl()
         row = register_due(self.db,cut)[0]
         self.assertEqual(row['status'],'not_evaluated')
         later = cut + timedelta(hours=5)

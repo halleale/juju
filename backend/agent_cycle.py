@@ -462,7 +462,7 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
                     due.clear()
                 league, snap, error = pull(league)
                 prefetched[league]=(snap, error)
-                if after_scans and urgent(league) and league in ('nba','ncaab') and snap and not error:
+                if after_scans and urgent(league) and snap and not error:
                     due.append(league)
             if due:
                 after_scans(tuple(due))

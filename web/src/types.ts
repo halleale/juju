@@ -320,6 +320,8 @@ export type ForecastHistory = Record<string,{
   counts:Record<'lean'|'pass',ReviewCounts>;
   total:number;
   excluded:number;
+  possessionTrial?:{games:number;version:string;promotionEligible:false;
+    trialBrier?:number;currentBrier?:number;marketBrier?:number};
   comparison?:Partial<Record<'all'|'favorite'|'underdog'|'even',{
     games:number;covers:number;modelBrier:number;marketBrier:number;
   }>>;

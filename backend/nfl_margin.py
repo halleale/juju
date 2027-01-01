@@ -77,6 +77,14 @@ class MarginModel:
         self.weights = fit(rows)
         self.cases = Counter((r['anchor'],r['margin']) for r in rows)
 
+    @classmethod
+    def from_summary(cls, weights, cases):
+        """Restore a digest-verified, fixed model without refitting on the worker."""
+        model = cls.__new__(cls)
+        model.weights = tuple(weights)
+        model.cases = Counter({(a,m):n for a,m,n in cases})
+        return model
+
     def distribution(self, center):
         # Smooth historical integer final margins by nearby spread, not shifted normal
         # residuals. In particular, 3 and 7 keep their actual empirical mass.

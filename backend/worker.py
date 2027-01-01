@@ -90,9 +90,11 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     if execution_mode == 'cron' and interval_seconds == 1800:
         from .providers import timestamp
         prior = (client.store.latest('scheduler-receipt', 'worker') or {}).get('data', {})
-        previous = timestamp(prior.get('startedAt'))
-        if previous and prior.get('executionMode') == 'cron' and started - previous > timedelta(minutes=40):
-            receipt['previousStartGapSeconds'] = int((started - previous).total_seconds())
+        # An intentional in-slot delay is not a missed external launch.
+        previous = timestamp(prior.get('launchedAt') or prior.get('startedAt'))
+        launch = getattr(client,'launch_time',None) or started
+        if previous and prior.get('executionMode') == 'cron' and launch - previous > timedelta(minutes=40):
+            receipt['previousStartGapSeconds'] = int((launch - previous).total_seconds())
             receipt['alerts'].append({'kind':'cron_gap',
                 'detail':'More than 40 minutes between worker starts. Check deployment and scheduler logs.'})
     if getattr(client, 'launch_time', None):
@@ -121,15 +123,31 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     # A late cron launch has little time left before the hour or half hour.
     # Use saved fixtures first and defer optional network reads until after scans.
     defer = execution_mode == 'cron' and interval_seconds == 1800 and started.minute % 30 >= 28
+    if not defer and collect and execution_mode == 'cron' and interval_seconds == 1800:
+        from .forecast_dispatch import urgent_nfl
+        try:
+            defer = urgent_nfl(client.store, started)
+        except (KeyError, TypeError, AttributeError, ValueError):
+            defer = False
     if not defer:
         discover()
+
+    if (not defer and collect and include_context and client.transport is request
+            and os.getenv('JUJU_PUBLIC_SCHEDULE','1') == '1'
+            and os.getenv('JUJU_STAGING_ODDS_PILOT') == '1'):
+        try:
+            _pregame_reports(client,receipt)
+        except Exception:
+            receipt['pregameReports'] = 'unavailable'
 
     def register_after_scans(leagues):
         # Freeze existing briefs before other leagues' context and future
         # game analysis consume the remaining time in the validation window.
         from .validation import register_due
         try:
-            early = register_due(client.store, client.clock(), existing_briefs_for=leagues)
+            early = register_due(client.store, client.clock(), existing_briefs_for=leagues,
+                                 private_nfl=(collect and client.transport is request
+                                              and os.getenv('JUJU_STAGING_ODDS_PILOT') == '1'))
             receipt['earlyRegistrations'] = receipt.get('earlyRegistrations', 0) + len(early)
         except Exception:
             receipt['alerts'].append({'kind':'validation_retry', 'detail':'Retrying in normal validation pass.'})
@@ -279,6 +297,50 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     return record_worker_receipt(client.store, receipt, client.clock())
 
 
+def _pregame_reports(client, receipt):
+    """Move optional source checks before capture only with time left for every scan."""
+    from .providers import timestamp
+    from .nba_injuries import collect_report, ET
+    from .nba_schedule import collect_schedule
+    from .college_availability import collect as availability
+    from .shadow_cycle import WINDOW
+    now = client.clock()
+    due = {}
+    for league in LEAGUES:
+        snap = client.store.latest('provider-events',league)
+        if not snap or snap['data'].get('sample'):
+            return
+        observed = timestamp(snap['ingestedAt'])
+        if not observed or not timedelta(0) <= now-observed <= timedelta(minutes=65):
+            return
+        for event in snap['data']['events']:
+            tip = timestamp(event['kickoff'])
+            if not tip:
+                return
+            if timedelta(0) < tip-now <= timedelta(minutes=8):
+                return
+            if WINDOW[0] <= tip-now <= WINDOW[1]:
+                due[league] = min(due.get(league,tip),tip)
+    if not due:
+        return
+    def room():
+        return min(due.values())-client.clock() >= WINDOW[0]+timedelta(minutes=3)
+    if 'nba' in due and room():
+        try:
+            day = due['nba'].astimezone(ET).date().isoformat()
+            collect_schedule(client.store, day, client.clock(), client.transport)
+            if room():
+                collect_report(client.store,client.clock(),client.transport)
+                receipt['nbaPregameReport'] = 'checked'
+        except Exception:
+            receipt['nbaPregameReport'] = 'unavailable'
+    if 'ncaab' in due and room():
+        try:
+            receipt['collegeAvailability'] = availability(client)
+        except Exception:
+            receipt['collegeAvailability'] = {'status':'unavailable'}
+
+
 def _training(client, receipt, live):
     from .providers import request
     from .training_results import collect
@@ -289,10 +351,11 @@ def _training(client, receipt, live):
     from .basketball_signals import collect as signals
     from .college_availability import collect as availability
     from .signal_evaluation import daily
-    try:
-        receipt['collegeAvailability'] = availability(client)
-    except Exception:
-        receipt['collegeAvailability'] = {'status':'unavailable'}
+    if 'collegeAvailability' not in receipt:
+        try:
+            receipt['collegeAvailability'] = availability(client)
+        except Exception:
+            receipt['collegeAvailability'] = {'status':'unavailable'}
     from .nfl_signals import collect as nfl_signals
     try:
         receipt['nflSignals'] = nfl_signals(client)
@@ -391,7 +454,10 @@ def _record_validation(client, receipt):
     from .validation import register_due, grade_due
     try:
         at = client.clock()
-        registrations = register_due(client.store, at)
+        from .providers import request
+        registrations = register_due(client.store, at, private_nfl=(
+            receipt.get('mode') == 'live' and client.transport is request
+            and os.getenv('JUJU_STAGING_ODDS_PILOT') == '1'))
         receipt['validationRegistrations'] = receipt.get('earlyRegistrations', 0) + len(registrations)
         grade_due(client.store, client.clock())
         receipt['validationStatus'] = 'ok'
@@ -473,6 +539,16 @@ def main(argv=None):
         if delay:
             time.sleep(delay)
     store = open_store(args.db)
+    if launched:
+        from .forecast_dispatch import nfl_wait
+        try:
+            extra = nfl_wait(store, utcnow())
+        except Exception:
+            # A bad or unavailable schedule must never block the normal scan.
+            extra = 0
+        if extra:
+            time.sleep(extra)
+            delay += extra
     client = Providers(store)
     if launched:
         client.launch_time = launched

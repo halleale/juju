@@ -26,6 +26,13 @@ describe('private forecast history',()=>{
     expect(html).toContain('Underdogs');
     expect(html).not.toContain('Favorites');
   });
+  it('shows the private trial only for comparable grades',()=>{
+    const group={counts:{lean:{},pass:{}},total:0,excluded:0,skipped:{},recent:[]};
+    const trial={games:1,version:'test',promotionEligible:false as const,trialBrier:.24,currentBrier:.25,marketBrier:.26};
+    const html=renderToStaticMarkup(<ForecastRecord history={{nba:{...group,possessionTrial:trial}}}/>);
+    expect(html).toContain('Test 0.2400 · Current 0.2500 · Market 0.2600');
+    expect(renderToStaticMarkup(<ForecastRecord history={{nba:{...group,possessionTrial:{...trial,games:0}}}}/>)).not.toContain('Possession-based');
+  });
   it('does not fabricate selections for an empty report',()=>{
     const html=renderToStaticMarkup(<ForecastRecord history={{nfl:{counts:{lean:{},pass:{}},total:0,
       excluded:0,skipped:{},recent:[]}}}/>);

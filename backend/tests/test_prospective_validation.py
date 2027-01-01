@@ -50,6 +50,25 @@ class ProspectiveTests(TestCase):
             self.db.save('odds-finals','ncaab',{'results':finals},
                          self.now+timedelta(minutes=1) if future_history else self.now-timedelta(hours=1))
 
+    def test_possession_trial_is_frozen_on_identical_offer_and_rejects_edits(self):
+        from backend.possession_trial import trial, scores
+        self.setup_game()
+        self.db.save('ncaab-ratings','ncaab', dict(observedAt=self.now.isoformat(),
+            sourceUrl='https://example.org/boxes', method='paired', teams={
+            'Home':dict(netRating=6,opponentAdjustedNet=3,pace=72),
+            'Away':dict(netRating=2,opponentAdjustedNet=1,pace=68)}), self.now)
+        row, = register_due(self.db,self.now)
+        self.assertEqual(row['possessionTrial'],trial(row,self.now))
+        grade = dict(row['modelComparison']['offer'],settlement='loss')
+        pairs = [(row,self.now,grade)]
+        self.assertEqual(scores(pairs)['games'],1)
+        self.assertAlmostEqual(scores(pairs)['trialBrier'],row['possessionTrial']['cover']**2)
+        grade['settlement']='push'
+        self.assertEqual(scores(pairs)['games'],0)
+        grade['settlement']='cover'
+        row['possessionTrial']['cover']=0
+        self.assertEqual(scores(pairs)['games'],0)
+
     def test_first_pass_preserves_early_offer_without_preempting_new_briefs(self):
         self.setup_game()
         extra = dict(self.row, eventId='second',home='Other')
