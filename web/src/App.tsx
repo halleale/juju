@@ -140,22 +140,7 @@ export default function App() {
       ? 'This sign-in link has expired or is invalid. Request a new one.' : '';
   });
   useEffect(() => {
-    if (!linkHandled.current) {
-      linkHandled.current = true;
-      const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const token = fragment.get('access_token');
-      if (token || fragment.has('error')) {
-        // Clear the credential and refresh token before any later navigation.
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-        if (token && fragment.get('type') === 'magiclink') {
-          exchangeEmailLink(token).then(() => window.location.replace('/')).catch(() => {
-            setMessage('This sign-in link has expired or is invalid. Request a new one.');
-            setBusy(false);
-          });
-        }
-      }
-    }
-    authStatus().then((status) => {
+    const checkSession=()=>authStatus().then((status) => {
       setAuth('ready');
       setEnabled(status.loginEnabled);
       setEmailEnabled(Boolean(status.emailLoginEnabled));
@@ -163,6 +148,24 @@ export default function App() {
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
     }).catch(() => setAuth('failed'));
+    // Never mount the signed-in app on the transient magic-link page.
+    // Replay of this effect must also wait for exchange and navigation.
+    if (linkHandled.current) return;
+    linkHandled.current = true;
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = fragment.get('access_token');
+    if (token || fragment.has('error')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      if (token && fragment.get('type') === 'magiclink') {
+        exchangeEmailLink(token).then(() => window.location.replace('/')).catch(() => {
+          setMessage('This sign-in link has expired or is invalid. Request a new one.');
+          setBusy(false);
+          void checkSession();
+        });
+        return;
+      }
+    }
+    void checkSession();
   }, []);
   if(auth==='loading') return <main className="welcome"><p role="status">Opening Juju…</p></main>;
   if(auth==='failed') return <main className="welcome"><section className="panel">

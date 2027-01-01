@@ -117,6 +117,8 @@ class Fixture:
             self.reply(route, {"detail": "Session expired" if mode in (401, 403) else "Fixture service unavailable"}, mode)
             return
         if path == "auth/status":
+            if "auth_fixture=1" in req.headers.get("referer", ""):
+                self.errors.append("Session check raced the magic-link exchange")
             self.reply(route, {"loginEnabled": self.private, "loopbackDev": not self.private,
                                "emailLoginEnabled": self.private, "emailLoginRequired": self.private,
                                "viewerName": "Fixture owner" if self.private and self.signed_in else ""})
