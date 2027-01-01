@@ -573,6 +573,9 @@ function DiscoverPage({picks=false}:{picks?:boolean}) {
   const todayGames=groups.flatMap(g=>g.games).filter(g=>!g.sample&&Number.isFinite(Date.parse(g.kickoff))&&Date.parse(g.kickoff)>now&&dateKey(g.kickoff)===today);
   const stale=groups.some(g=>g.games.length && (g.marketSnapshotStatus!=='saved'||g.coverage.marketSnapshotStatus!=='saved'));
   const enabled=verified && data?.recommendationsEnabled===true && data.marketUpdates==='scheduled' && !data.demoFixtures && !stale;
+  const asOf=Date.now();
+  const ranked=rankedPicks(todayGames,enabled && !picks,asOf);
+  useExpiry(Math.min(...ranked.map(p=>Math.min(p.captured+quoteLifetime+1,Date.parse(p.game.kickoff)))));
   if (picks) return <section>
     <div className="page-heading"><h2 className="page-title">Picks</h2>
       <button className="chip refresh-button" onClick={reload} disabled={refreshing}>{refreshing?'Refreshing…':'Refresh'}</button></div>
@@ -584,7 +587,7 @@ function DiscoverPage({picks=false}:{picks?:boolean}) {
       </>}
   </section>;
   const suffix=league==='all'?'':'?league='+league;
-  const sections=todaySections(todayGames,ids,now,today,enabled);
+  const sections=todaySections(todayGames,ids,asOf,today,enabled,ranked);
   const count=sections.reduce((total,section)=>total+section.games.length,0);
   const date=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',month:'short',day:'numeric'}).format(now);
   return <section className="discover-page with-briefs">
@@ -599,9 +602,10 @@ function DiscoverPage({picks=false}:{picks?:boolean}) {
     {error&&<div className="notice warn" role="alert">{data?'Showing previously loaded research. ':''}{error} <button className="chip" onClick={reload}>Retry</button></div>}
     {!data&&!error&&<Skeleton/>}
     {data&&<>
-      <div className="today-summary">
+      <div className="today-summary today-index">
         <Link to={'/games'+suffix}>{todayGames.length} upcoming {todayGames.length===1?'game':'games'} →</Link>
-        <Link to={'/picks'+suffix}>Picks →</Link>
+        <Link to={'/picks'+suffix}>{ranked.length ? 'View all picks ('+ranked.length+')' :
+          !verified ? 'Picks' : enabled ? 'No qualifying picks' : 'No published picks'} →</Link>
       </div>
       {data.demoFixtures&&<p className="notice warn">Sample games are excluded from Today.</p>}
       <MarketNotice status={data.marketUpdates}/>
@@ -611,8 +615,8 @@ function DiscoverPage({picks=false}:{picks?:boolean}) {
         <p>{league==='all'?'The schedule may be incomplete. Check the next dates for more games.':'Try another sport or check the next dates.'}</p>
         <Link to={'/games?when=upcoming'+(league==='all'?'':'&league='+league)}>Browse upcoming games →</Link>
       </div>}
-      {sections.map(({title,games,published})=><section key={title} className="today-group">
-        <h3>{title}</h3>
+      {sections.map(({title,games,published})=><section key={title} className={'today-group'+(published?' today-ranked':'')}>
+        <h3>{title}<span className="group-count">{games.length}</span></h3>
         <div className="cards discover-cards">{games.map(game=>
           <div key={watchId(game.league,game.eventId)} className="discover-result">
             <GameCard game={game} enabled={published} today/>
@@ -701,6 +705,8 @@ function TeamHistoryPanel({game}: {game:Game}) {
 }
 
 const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
+const todayTime=new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZone:'America/New_York'});
+
 function MatchupLink({game,children}:{game:Game;children:React.ReactNode}) {
   const location = useLocation();
   const returnTo = useContext(ReturnContext);
@@ -741,7 +747,7 @@ const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Ga
   const line = today && !updated && !game.scheduleOnly && !highlight && !showForm && market?.state==='observed' ? market.consensus : null;
   const move = today && !game.scheduleChanged && !game.scheduleOnly ? game.brief?.move : null;
   return <article className="game-card">
-    <div className="card-top"><p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
+    <div className="card-top"><p className="eyebrow">{leagueShort(game.league)} · {today ? todayTime.format(new Date(game.kickoff))+' ET' : formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
     <MatchupLink game={game}>
 
     {showForm && <small className="form-label">Last 5 archived games · W–L through date shown</small>}
@@ -756,11 +762,11 @@ const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Ga
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> :
       <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? 'Not evaluated · Awaiting odds' : decision.title}</span></div>}
     {line && !enabled && Number.isFinite(line.firstSavedLine) && Number.isFinite(line.currentLine) && line.firstSavedLine!==line.currentLine &&
-      <span className="today-move">{market?.selection || game.home} spread · First saved {formatLine(line.firstSavedLine)} → Latest saved {formatLine(line.currentLine)}</span>}
+      <span className="today-move">{market?.selection || game.home} spread · {formatLine(line.firstSavedLine)} → {formatLine(line.currentLine)}</span>}
     {timing && (!highlight || game.researchGap) && <p className="meta card-timing">{timing}</p>}
     <div className="quote-row">
       <p className="meta saved-label" title={formatKickoff(saved)}>{game.scheduleChanged ? 'Schedule updated' : game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+(updated?' · Latest saved':' · Original quote')} · {relativeAge(saved)}</p>
-      <span className="card-cta">{hasResearch(game)?'View research':'View matchup'} →</span>
+      <span className="card-cta">{hasResearch(game)?'Research':'Matchup'} →</span>
     </div>
     </MatchupLink></article>;
 });

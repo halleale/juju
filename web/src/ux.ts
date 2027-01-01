@@ -236,7 +236,7 @@ export function hasWebReport(game: Game): boolean {
 }
 
 // Input is the selected sport's upcoming Eastern-day slate. Each matchup gets one slot.
-export function todaySections(games:Game[], watched:string[], now:number, day:string, enabled:boolean) {
+export function todaySections(games:Game[], watched:string[], now:number, day:string, enabled:boolean, ranked=rankedPicks(games,enabled,now)) {
   const key = (g:Game)=>watchId(g.league,g.eventId);
   const upcoming=games.filter(g=>!g.sample && !g.scheduleChanged && Date.parse(g.kickoff)>now)
     .sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
@@ -254,7 +254,9 @@ export function todaySections(games:Game[], watched:string[], now:number, day:st
     }
     if(selected.length) sections.push({title,games:selected,published});
   }
-  add('Picks and leans',rankedPicks(games,enabled,now).map(p=>p.game),3,true);
+  add('Picks and leans',ranked.map(p=>p.game),3,true);
+  // Overflow belongs on the full Picks board, never in a research-only card.
+  for(const {game} of ranked) used.add(key(game));
   add('Following',[...research,...upcoming].filter(g=>following.has(key(g))),4);
   add('Latest reports',research.filter(hasWebReport).sort((a,b)=>
     Date.parse(b.brief!.web!.observedAt)-Date.parse(a.brief!.web!.observedAt)),4);
