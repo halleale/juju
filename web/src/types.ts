@@ -116,6 +116,8 @@ export type Game = {
   away: string;
   kickoff: string;
   scheduleOnly?: boolean;
+  seasonComparison?: Record<'away'|'home', {games:number; through:string; pace:number; adjustedNet:number}> &
+    {observedAt:string; sourceUrl:string};
   scheduleContext?: {teams: {team:string;games:number;lastStart:string;netRating:number;pace:number}[];sourceUrl:string} | null;
   scheduleChanged?: boolean;
   scheduleSource?: string;

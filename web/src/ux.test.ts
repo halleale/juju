@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { todaySections, rankedPicks, forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
+import { seasonSummary, hasWebReport, todaySections, rankedPicks, forecastExplanation, formRecord, hasResearch, researchTiming, discoverResearch, matchupComparisons, gameSignal, parseWatchlist, pickSummary, relativeAge, relevantGames, watchId } from './ux';
 import type { Game } from './types';
 const base: Game = { decisionKey: 'a', eventId: 'x', league: 'nfl', home: 'Home', away: 'Away', kickoff: '2026-12-26T18:00:00Z', savedAt: '2026-12-26T10:00:00Z', researchStatus: 'sourced', verdictLabel: 'Research only', offers: [] };
 describe('research UI', () => {
@@ -191,5 +191,20 @@ describe('Today',()=>{
     const rows=todaySections([report,newer,old],[],now,day,false);
     expect(rows[0].games).toEqual([newer,report]);
     expect(rows[1].title).toBe('Matchup research');
+  });
+});
+
+describe('season comparisons', () => {
+  it('keeps team history separate from current research and picks', () => {
+    const side={games:10,pace:70,adjustedNet:5,through:'2026-12-23T18:00:00Z'};
+    const game:Game={...base,league:'nba',researchStatus:'market_only',seasonComparison:{
+      away:side,home:{...side,adjustedNet:7.5},observedAt:base.savedAt,sourceUrl:'https://github.com/example'}};
+    expect(seasonSummary(game)).toContain('Home lead by 2.5');
+    expect(discoverResearch([game],[],Date.parse(base.savedAt),"2026-12-26")).toEqual([game]);
+    expect(hasResearch(game)).toBe(true);
+    expect(gameSignal(game).priority).toBe(0);
+    expect(hasWebReport(game)).toBe(false);
+    for(const change of [{scheduleChanged:true},{sample:true},{scheduleOnly:true},{kickoff:base.savedAt}])
+      expect(seasonSummary({...game,...change})).toBeNull();
   });
 });

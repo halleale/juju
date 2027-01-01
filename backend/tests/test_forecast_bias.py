@@ -38,3 +38,15 @@ class BiasAuditTests(TestCase):
         self.assertEqual(sum(g['league']=='nfl' for g in groups),1)
         self.assertEqual(sum(g['games'] for g in groups),4)
         self.assertEqual(sum(g['period']=='exploratory' for g in groups),1)
+
+    def test_spread_bands_score_both_sides_from_underdog_perspective(self):
+        def record(line, result):
+            return dict(self.row, exactOffer=dict(self.row['exactOffer'], line=line), settlement=result)
+        data = summarize([record(-10.5, 'cover'), record(12.5, 'loss'), record(-9.5, 'loss')], self.start)
+        bands = data['groups'][0]['underdogBySpread']
+        large = bands['doubleDigit']
+        self.assertEqual((large['games'],large['selectedUnderdogs'],large['underdogCovers']), (2,1,0))
+        self.assertAlmostEqual(large['meanUnderdogProbability'], .5)
+        self.assertAlmostEqual(large['modelMinusMarketBrier'], .01)
+        self.assertEqual(bands['singleDigit']['underdogCovers'], 1)
+        self.assertAlmostEqual(bands['singleDigit']['meanUnderdogProbability'], .4)

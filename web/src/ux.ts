@@ -40,8 +40,22 @@ export function formRecord(game:Game, side:'home'|'away') {
   return row.wins+'–'+(5-row.wins);
 }
 
+export function seasonSummary(game: Game): string | null {
+  const pair = game.seasonComparison;
+  if (!pair || game.sample || game.scheduleOnly || game.scheduleChanged ||
+      !sourceLink(pair.sourceUrl) || !(Date.parse(pair.observedAt) < Date.parse(game.kickoff))) return null;
+  for (const team of [pair.away, pair.home]) {
+    if (!team || !Number.isFinite(team.adjustedNet) || !Number.isFinite(team.pace) ||
+        !Number.isInteger(team.games) || team.games < 3 || !(Date.parse(team.through)<Date.parse(pair.observedAt))) return null;
+  }
+  const delta = pair.away.adjustedNet - pair.home.adjustedNet;
+  if (delta === 0) return 'Both teams have the same adjusted scoring margin this season.';
+  const leader = delta > 0 ? game.away : game.home;
+  return leader+' lead by '+Math.abs(delta).toFixed(1)+' points per 100 possessions in opponent-adjusted season margin.';
+}
+
 export function hasResearch(game: Game): boolean {
-  return !game.scheduleOnly && (!!game.archiveForm || !!game.brief?.web || !!game.brief?.move ||
+  return !game.scheduleOnly && (!!seasonSummary(game) || !!game.archiveForm || !!game.brief?.web || !!game.brief?.move ||
     game.researchStatus === 'sourced' || game.researchStatus === 'partial');
 }
 
@@ -55,6 +69,7 @@ export function gameSignal(game: Game): { label: string; tone: 'neutral' | 'info
   if (game.latestReeval?.diff?.flipped) return { label: 'Research changed', tone: 'info', priority: 4 };
   const market = game.currentMarket?.state === 'observed' ? game.currentMarket : game.marketAnalysis;
   if (market?.state === 'observed' && Math.abs(market.consensus?.lineMove ?? 0) > 0) return { label: 'Saved line movement', tone: 'info', priority: 2 };
+  if (seasonSummary(game)) return {label:'Season comparison',tone:'neutral',priority:0};
   if (game.archiveForm) return {label:'Team results',tone:'neutral',priority:0};
   return { label: game.researchStatus === 'sourced' ? 'Research available' : game.researchStatus === 'partial' ? 'Partial research' : 'Market data only', tone: 'neutral', priority: 0 };
 }
@@ -156,7 +171,7 @@ export function discoverResearch(games: Game[], watched: string[], now: number, 
   if (!Number.isFinite(now)) return [];
   const date = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
   const dayAt = (at:number) => {const p=date.formatToParts(at);return ['year','month','day'].map(k=>p.find(part=>part.type===k)?.value).join('-');};
-  const score = (g: Game) => g.brief?.move && hasWebReport(g) ? 5 : g.brief?.move ? 4 : hasWebReport(g) ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' || g.archiveForm ? 1 : 0;
+  const score = (g: Game) => g.brief?.move && hasWebReport(g) ? 5 : g.brief?.move ? 4 : hasWebReport(g) ? 3 : g.researchStatus === 'sourced' ? 2 : g.researchStatus === 'partial' || g.archiveForm || seasonSummary(g) ? 1 : 0;
   const unique = new Map<string,Game>();
   for (const g of games) {
     const start = Date.parse(g.kickoff);

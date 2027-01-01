@@ -387,6 +387,7 @@ def _training(client, receipt, live):
 
 def _refresh_coverage(db, receipt, now):
     # Re-read after research writes. Count only reports the matchup card can show.
+    from . import season_comparison
     from .agent_cycle import coverage_receipt
     from .card_brief import card_brief, report_baseline, spread_index
     from .research_view import _reader_rows
@@ -405,6 +406,10 @@ def _refresh_coverage(db, receipt, now):
                 if (card_brief(row, report, index, now) or {}).get('web'):
                     linked.add(event)
             counts = coverage_receipt(snap, rows, now, web_events=linked)
+            if league in ('nba', 'ncaab'):
+                ratings = season_comparison.index(db, league, now)
+                group['coverage']['ownerSeasonComparisons'] = sum(
+                    season_comparison.compare(row, ratings, now) is not None for row in rows)
             for key in ('upcomingBriefs', 'withVerifiedContext', 'withLinkedResearch', 'marketOnly'):
                 group['coverage'][key] = counts[key]
 
