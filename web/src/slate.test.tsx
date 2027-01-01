@@ -136,3 +136,27 @@ describe('matchup research narrative',()=>{
     expect(html).not.toContain('Lineup uncertain.');
   });
 });
+
+describe('owner forecast review',()=>{
+  const now=Date.now();
+  const kickoff=new Date(now+65*60000).toISOString();
+  const at=new Date(now-5*60000).toISOString();
+  const review={verdict:'lean' as const,selection:'Boston',line:-3.5,odds:-110,bookKey:'draftkings',
+    capturedAt:at,expiresAt:kickoff,changed:false,cover:.56,market:.5,push:0,breakEven:.52381,threshold:.02};
+  const status={state:'recorded' as const,recordedAt:at,review};
+  const preview={...game,kickoff,forecastStatus:status};
+  it('shows the original test price only on detail and distinguishes passes and changes',()=>{
+    const html=detail(preview);
+    for(const text of ['Saved lean','DraftKings','56.0%','52.4%','50.0%','No live recommendation']) expect(html).toContain(text);
+    expect(slate([preview])).not.toContain('56.0%');
+    const pass=detail({...preview,forecastStatus:{...status,review:{...review,verdict:'pass',line:-3,changed:true,cover:.51,push:.04}}});
+    for(const text of ['Pass','fell short','price changed','push chance 4.0%']) expect(pass).toContain(text);
+    expect(pass).not.toContain('Saved lean');
+  });
+  it('hides review on expiry, identity mismatch and ineligible states',()=>{
+    for (const change of [{sample:true},{scheduleChanged:true},{publishPicks:true},{recommendationsEnabled:true},
+      {home:'Other'},{kickoff:at},{forecastStatus:{...status,review:{...review,expiresAt:at}}}]) {
+      expect(detail({...preview,...change})).not.toContain('Private forecast review');
+    }
+  });
+});

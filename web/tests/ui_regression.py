@@ -406,6 +406,29 @@ def coverage_and_watch(browser):
         ctx.close()
 
 
+def owner_review(browser):
+    for width in (320,390):
+        ctx, page, fixture = make_page(browser, width=width, mobile=True, clock=True)
+        try:
+            row = fixture.data['leagues']['nba']['games'][0]
+            row['kickoff'] = (NOW + timedelta(minutes=65)).isoformat()
+            row['forecastStatus'] = dict(state='recorded',recordedAt=AT,review=dict(
+                selection=row['home'],verdict='lean',bookKey='fanduel',line=-3.5,odds=-110,
+                capturedAt=AT,expiresAt=row['kickoff'],cover=.56,market=.5,breakEven=.52381,
+                push=0,changed=True,threshold=.02))
+            page.goto(ORIGIN + '/games/nba/nba-0')
+            review = page.locator('.owner-review')
+            expect(review).to_contain_text('Saved lean')
+            expect(review).to_contain_text('The line or price changed')
+            expect(review).to_contain_text('56.0%')
+            no_overflow(page)
+            page.clock.fast_forward(66*60*1000)
+            expect(review).to_have_count(0)
+            assert not fixture.errors, fixture.errors
+        finally:
+            ctx.close()
+
+
 def pick_presentation(browser):
     ctx, page, f = make_page(browser, width=390, mobile=True)
     try:
@@ -824,6 +847,7 @@ def main():
                 failures(browser, name)
                 coverage_and_watch(browser)
                 pick_presentation(browser)
+                owner_review(browser)
                 chat(browser)
                 discovery_and_comparison(browser)
                 research_cards(browser)

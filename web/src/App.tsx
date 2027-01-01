@@ -258,6 +258,35 @@ function useExpiry(deadline:number) {
   },[deadline]);
 }
 
+function OwnerForecast({game}: {game:Game}) {
+  const status=game.forecastStatus;
+  const review=status?.state==='recorded' ? status.review : undefined;
+  const expiry=review ? Math.min(Date.parse(review.expiresAt),Date.parse(game.kickoff)) : NaN;
+  useExpiry(expiry);
+  const now=Date.now();
+  if (!review || status?.state!=='recorded' || game.sample || game.scheduleOnly || game.scheduleChanged ||
+      game.publishPicks || game.recommendationsEnabled || !(now<expiry) ||
+      !(Date.parse(review.capturedAt)<=Date.parse(status.recordedAt) && Date.parse(status.recordedAt)<=now) ||
+      ![game.home,game.away].includes(review.selection) || !['lean','pass'].includes(review.verdict)) {
+    return <PickPanel game={game} enabled={game.marketUpdates==='scheduled'} compact={pickSummary(game,game.marketUpdates==='scheduled').status === 'unpublished'}/>;
+  }
+  const pct=(p:number)=>(p*100).toFixed(1)+'%';
+  const lean=review.verdict==='lean';
+  return <section className="owner-review" aria-label="Private forecast review">
+    <p className="eyebrow">Owner only · Experimental spread</p>
+    <h2>{lean ? 'Saved lean' : 'Pass'} · {review.selection} {formatLine(review.line)}</h2>
+    <p className="meta">{bookLabel(review.bookKey)} · {formatOdds(review.odds)} · Saved {formatKickoff(review.capturedAt)}</p>
+    {review.changed && <p className="warn">The line or price changed. This result applies only to the original quote.</p>}
+    <dl>
+      <div><dt>Model cover</dt><dd>{pct(review.cover)}</dd></div>
+      <div><dt>Market</dt><dd>{pct(review.market)}</dd></div>
+      <div><dt>Break-even</dt><dd>{pct(review.breakEven)}</dd></div>
+    </dl>
+    <p>{lean ? 'The model cleared' : 'The model fell short of'} the test threshold of {(review.threshold*100).toFixed(0)} percentage points above break-even.</p>
+    <p className="meta">Market excludes the bookmaker margin. {review.push>0 && <>Cover rates exclude pushes. Estimated push chance {pct(review.push)}. </>}Saved for accuracy testing only. No live recommendation.</p>
+  </section>;
+}
+
 function PickPanel({game, compact=false, enabled=true}: {game:Game;compact?:boolean;enabled?:boolean}) {
   const summary=pickSummary(game,enabled);
   useExpiry(summary.captured===undefined ? NaN : Math.min(Date.parse(game.kickoff),summary.captured+quoteLifetime+1));
@@ -854,7 +883,7 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
     <section className="hero">
       <div className="card-top"><p className="eyebrow">{leagueTitle(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
       <div className="matchup-hero"><Team name={game.away} league={game.league}/><span className="muted">AT</span><Team name={game.home} league={game.league}/></div>
-      <PickPanel game={game} enabled={game.marketUpdates==='scheduled'} compact={pickSummary(game,game.marketUpdates==='scheduled').status === 'unpublished'}/>
+      <OwnerForecast game={game}/>
       {latest && <p className="line-summary">
         <strong>{latest.selection} {formatLine(latest.line)} ({formatOdds(latest.odds)})</strong>
         {' · '}{bookLabel(latest.bookKey)} · Latest saved {relativeAge(latest.capturedAt)}
