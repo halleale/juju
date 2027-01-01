@@ -31,6 +31,18 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
     </div>
     <p className="meta">{passes} {passes===1?'pass':'passes'} excluded from the lean record. Counts include all tested model versions.</p>
     {!!(lean.unverified || group.excluded) && <p className="warn">{(lean.unverified||0)+group.excluded} unverified leans or forecasts excluded.</p>}
+    {group.comparison?.all && <details key={league+'-scores'}>
+      <summary>How did leans compare with the market?</summary>
+      <p>Lower Brier scores mean more accurate probabilities. Both forecasts use the same side and line, with the bookmaker margin removed from the market estimate.</p>
+      {(['all','underdog','favorite','even'] as const).map(side=>{
+        const score=group.comparison?.[side];
+        if (!score) return null;
+        return <p key={side}><strong>{{all:'All leans',underdog:'Underdogs',favorite:'Favorites',even:'Pick’em'}[side]}</strong>
+          {' · '}{score.covers} of {score.games} covered<br/>
+          Juju {score.modelBrier.toFixed(4)} · Market {score.marketBrier.toFixed(4)}</p>;
+      })}
+      <p className="meta">Only verified wins and losses count. Small samples can be misleading.</p>
+    </details>}
     {skips.length>0 && <details key={league}>
       <summary>Skipped games · {skips.reduce((sum,[,n])=>sum+n,0)}</summary>
       {skips.map(([reason,n])=><p key={reason}>{n} · {reason}</p>)}

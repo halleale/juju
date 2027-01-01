@@ -166,7 +166,8 @@ class ScheduleFeedTests(TestCase):
 class CollegeVenueIdentityTests(TestCase):
     def test_full_labels_match_only_the_same_game_in_the_verified_window(self):
         from backend.schedule_feed import same_fixture
-        for old,new in [('Appalachian St Mountaineers','App State Mountaineers'),
+        for old,new in [("Gardner-Webb Runnin' Bulldogs","Gardner-Webb Bulldogs"),
+                        ('Appalachian St Mountaineers','App State Mountaineers'),
                         ('Georgia St Panthers','Georgia State Panthers'),
                         ("Florida Int'l Golden Panthers",'Florida International Panthers'),
                         ('Long Beach St 49ers','Long Beach State Beach'),

@@ -17,6 +17,15 @@ describe('private forecast history',()=>{
     }
     expect(html).not.toContain('ROI');
   });
+  it('shows matched scores only for populated groups',()=>{
+    const score={games:3,covers:1,modelBrier:.28,marketBrier:.25};
+    const html=renderToStaticMarkup(<ForecastRecord history={{nba:{counts:{lean:{cover:1,loss:2},pass:{}},
+      total:3,excluded:0,skipped:{},recent:[],comparison:{all:score,underdog:score}}}}/>);
+    expect(html).toContain('1 of 3 covered');
+    expect(html).toContain('Juju 0.2800 · Market 0.2500');
+    expect(html).toContain('Underdogs');
+    expect(html).not.toContain('Favorites');
+  });
   it('does not fabricate selections for an empty report',()=>{
     const html=renderToStaticMarkup(<ForecastRecord history={{nfl:{counts:{lean:{},pass:{}},total:0,
       excluded:0,skipped:{},recent:[]}}}/>);

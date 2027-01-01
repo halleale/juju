@@ -147,6 +147,7 @@ def collect_one(client, league):
 # Exact, full team labels observed across the two college feeds. Never
 # expand every 'St' (Saint and State are both common).
 _COLLEGE_NAMES = {
+    'gardner webb runnin bulldogs': 'gardner webb bulldogs',
     'appalachian st mountaineers': 'app state mountaineers',
     'sam houston st bearkats': 'sam houston bearkats',
     'florida int l golden panthers': 'florida international panthers',

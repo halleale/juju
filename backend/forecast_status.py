@@ -100,6 +100,27 @@ def _review(db, row, at, now):
                 push=replay['modelPush'], breakEven=break_even(offer['odds']), threshold=TEST_MIN_EDGE)
 
 
+def lean_comparison(records):
+    """Compare the exact same side on verified, decisive leans before pagination."""
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for row in records:
+        if row['verdict'] != 'lean' or row['outcome'] not in ('cover', 'loss'):
+            continue
+        line = row['line']
+        side = 'underdog' if line > 0 else 'favorite' if line < 0 else 'even'
+        groups['all'].append(row)
+        groups[side].append(row)
+    result = {}
+    for side, rows in groups.items():
+        size = len(rows)
+        def score(key):
+            return sum((r[key] - int(r['outcome'] == 'cover')) ** 2 for r in rows) / size
+        result[side] = dict(games=size, covers=sum(r['outcome'] == 'cover' for r in rows),
+                            modelBrier=score('cover'), marketBrier=score('market'))
+    return result
+
+
 def history(rows, validated, grade_counts, now):
     """Only replay original predictions. Final scores come from report's audited grades."""
     from collections import Counter
@@ -131,4 +152,5 @@ def history(rows, validated, grade_counts, now):
     records.sort(key=lambda r: timestamp(r['kickoff']), reverse=True)
     counts = {kind:dict(Counter(r['outcome'] for r in records if r['verdict']==kind))
               for kind in ('lean','pass')}
-    return dict(counts=counts, skipped=dict(skips), excluded=unverified, total=len(records), recent=records[:50])
+    return dict(counts=counts, skipped=dict(skips), excluded=unverified, total=len(records),
+                comparison=lean_comparison(records), recent=records[:50])

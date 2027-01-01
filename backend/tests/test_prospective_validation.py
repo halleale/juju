@@ -139,6 +139,20 @@ class ProspectiveTests(TestCase):
                     else:
                         self.assertNotIn('"review"',response.text)
 
+    def test_lean_comparison_excludes_passes_and_unsettled_or_void_results(self):
+        from backend.forecast_status import lean_comparison
+        base = dict(verdict='lean', outcome='cover', line=2, cover=.6, market=.5)
+        ignored = [dict(base, verdict='pass')] + [
+            dict(base, outcome=result) for result in ('push', 'pending', 'unverified')]
+        self.assertEqual(lean_comparison(ignored), {})
+        scores = lean_comparison(ignored + [base, dict(base, line=-1, outcome='loss'), dict(base, line=0)])
+        self.assertAlmostEqual(scores['all']['modelBrier'], (.16 + .36 + .16) / 3)
+        self.assertEqual(scores['all']['marketBrier'], .25)
+        self.assertEqual(scores['all']['games'], 3)
+        self.assertEqual(scores['underdog']['covers'], 1)
+        self.assertEqual(scores['favorite']['covers'], 0)
+        self.assertEqual(scores['even']['covers'], 1)
+
     def test_history_only_for_owner_and_grades_exact_frozen_lean(self):
         from backend import api
         from fastapi.testclient import TestClient
@@ -169,6 +183,7 @@ class ProspectiveTests(TestCase):
                         continue
                     data = response.json()['forecastHistory']['ncaab']
                     self.assertEqual(data['counts'],{'lean':{'cover':1},'pass':{}})
+                    self.assertEqual(data['comparison']['all']['covers'], 1)
                     saved = data['recent'][0]
                     self.assertEqual((saved['homeScore'],saved['awayScore'],saved['odds']),(86,80,100))
                     self.assertNotIn('offers',saved)
