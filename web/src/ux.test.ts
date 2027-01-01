@@ -145,6 +145,14 @@ describe('picks board',()=>{
       expect(rankedPicks([row],true,now+100)).toEqual([]);
     }
   });
+  it('never relabels overflow picks as research on Today',()=>{
+    const slate=Array.from({length:4},(_,i)=>({...game,eventId:String(i)}));
+    expect(rankedPicks(slate,true,now)).toHaveLength(4);
+    const groups=todaySections(slate,['nfl:3'],now,'2026-12-26',true);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].published).toBe(true);
+    expect(groups[0].games).toHaveLength(3);
+  });
   it('orders by tier then probability',()=>{
     const games:Game[]=[game,{...game,eventId:'y',pick:{...pick,tier:'LEAN',coverProbability:.6}},
       {...game,eventId:'z',pick:{...pick,coverProbability:.57}}];
