@@ -766,7 +766,7 @@ const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Ga
     {timing && (!highlight || game.researchGap) && <p className="meta card-timing">{timing}</p>}
     <div className="quote-row">
       <p className="meta saved-label" title={formatKickoff(saved)}>{game.scheduleChanged ? 'Schedule updated' : game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+(updated?' · Latest saved':' · Original quote')} · {relativeAge(saved)}</p>
-      <span className="card-cta">{hasResearch(game)?'Research':'Matchup'} →</span>
+      <span className="card-cta"><span className="sr-only">View </span>{hasResearch(game)?'Research':'Matchup'} →</span>
     </div>
     </MatchupLink></article>;
 });
