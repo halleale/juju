@@ -7,7 +7,7 @@ from .shadow_cycle import WINDOW
 MINUTE = timedelta(minutes=1)
 
 
-def nfl_wait(db, now):
+def forecast_wait(db, now):
     """Shift an otherwise empty slot only if the next cron would be too late."""
     if now.minute not in (25, 26, 27, 55, 56, 57):
         return 0
@@ -15,6 +15,7 @@ def nfl_wait(db, now):
     next_run = slot + 30*MINUTE
     start, end = WINDOW
     targets = []
+    football = []
     for league in ('nfl', 'nba', 'ncaab'):
         item = db.latest('provider-events', league)
         if not item or item['data'].get('sample'):
@@ -30,23 +31,32 @@ def nfl_wait(db, now):
             # Protect existing cutoff and imminent closing scans across leagues.
             if start <= tip-now <= end or 0 < (tip-now).total_seconds() <= 18*60:
                 return 0
-            if league == 'nfl' and tip-now > end and tip-next_run < start+2*MINUTE:
+            if tip-now > end and tip-next_run < start+2*MINUTE:
                 targets.append(tip)
-        if league == 'nfl' and not targets:
-            return 0
+                if league == 'nfl':
+                    football.append(tip)
+    if not targets:
+        return 0
     # Aim one minute inside the opening boundary. Keep at least 15 minutes
-    # until the next cron and never let one target displace another.
+    # until the next cron. Preserve NFL timing if the windows conflict.
     planned = max(targets) - end + MINUTE
+    if football and (planned > slot+15*MINUTE or min(targets)-planned < start+3*MINUTE):
+        targets = football
+        planned = max(targets) - end + MINUTE
     if planned > slot+15*MINUTE or min(targets)-planned < start+3*MINUTE:
         planned = min(targets) - end + MINUTE
     planned = min(planned,slot+15*MINUTE)
     return max(0,(planned-now).total_seconds()) if min(targets)-planned <= end else 0
 
 
-def urgent_nfl(db, now):
-    # A :26 kickoff can leave only one minute after the :25 launch.
-    item = db.latest('provider-events','nfl')
-    if not item or item['data'].get('sample'):
-        return False
-    return any(WINDOW[0] <= tip-now <= WINDOW[0]+3*MINUTE
-               for game in item['data']['events'] if (tip := timestamp(game.get('kickoff'))))
+def urgent_forecast(db, now):
+    """Defer optional network work when any league is near its deadline."""
+    for league in ('nfl', 'nba', 'ncaab'):
+        item = db.latest('provider-events', league)
+        if not item or item['data'].get('sample'):
+            continue
+        for game in item['data'].get('events') or ():
+            tip = timestamp(game.get('kickoff'))
+            if tip and WINDOW[0] <= tip-now <= WINDOW[0]+3*MINUTE:
+                return True
+    return False

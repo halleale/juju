@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import Mock
 
-from backend.forecast_dispatch import nfl_wait
+from backend.forecast_dispatch import forecast_wait
 from backend.providers import timestamp
 
 
@@ -19,18 +19,18 @@ class DispatchTests(TestCase):
             events=[dict(kickoff=(self.now+timedelta(minutes=m)).isoformat()) for m in self.games[league]]))
 
     def test_shifts_one_slot_without_moving_due_or_closing_games(self):
-        self.assertEqual(nfl_wait(self.db,self.now),11*60)
+        self.assertEqual(forecast_wait(self.db,self.now),11*60)
         for league in self.games:
             for minutes in (5,60,65,75):
                 self.games[league].append(minutes)
-                self.assertEqual(nfl_wait(self.db,self.now),0)
+                self.assertEqual(forecast_wait(self.db,self.now),0)
                 self.games[league].pop()
 
     def test_no_rollover_for_late_stale_or_far_schedules(self):
-        self.assertEqual(nfl_wait(self.db,self.now+timedelta(minutes=3)),0)
-        self.assertEqual(nfl_wait(self.db,self.now+timedelta(hours=1)),0)
+        self.assertEqual(forecast_wait(self.db,self.now+timedelta(minutes=3)),0)
+        self.assertEqual(forecast_wait(self.db,self.now+timedelta(hours=1)),0)
         self.games['nfl']=[92,100,120]
-        self.assertEqual(nfl_wait(self.db,self.now),0)
+        self.assertEqual(forecast_wait(self.db,self.now),0)
 
     def test_source_checks_before_freeze_protect_other_leagues(self):
         from backend.worker import _pregame_reports
@@ -66,8 +66,26 @@ class DispatchTests(TestCase):
         self.assertIsNone(probability('nba',values,'home',True,0))
 
     def test_near_deadline_defers_discovery(self):
-        from backend.forecast_dispatch import urgent_nfl
+        from backend.forecast_dispatch import urgent_forecast
         self.games['nfl']=[61]
-        self.assertTrue(urgent_nfl(self.db,self.now))
+        self.assertTrue(urgent_forecast(self.db,self.now))
         self.games['nfl']=[59,70]
-        self.assertFalse(urgent_nfl(self.db,self.now))
+        self.assertFalse(urgent_forecast(self.db,self.now))
+
+    def test_empty_football_slate_can_cover_basketball_between_runs(self):
+        from backend.forecast_dispatch import urgent_forecast
+        for league in ('nba', 'ncaab'):
+            self.games = {'nfl': [], 'nba': [], 'ncaab': []}
+            self.games[league] = [85]
+            self.assertEqual(forecast_wait(self.db, self.now), 660)
+            self.games[league] = [62]
+            self.assertTrue(urgent_forecast(self.db, self.now))
+            self.assertEqual(forecast_wait(self.db, self.now), 0)
+
+    def test_shared_and_conflicting_windows(self):
+        self.games.update(nfl=[80], nba=[85])
+        self.assertEqual(forecast_wait(self.db, self.now), 660)
+        self.games.update(nfl=[89], nba=[76])
+        self.assertEqual(forecast_wait(self.db, self.now), 900)
+        self.games['ncaab'] = [5]
+        self.assertEqual(forecast_wait(self.db, self.now), 0)

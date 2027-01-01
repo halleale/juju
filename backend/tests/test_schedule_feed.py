@@ -162,6 +162,32 @@ class ScheduleFeedTests(TestCase):
         client=Providers(self.db,transport=lambda _:self.fail('duplicate request'),clock=lambda:NOW)
         self.assertEqual(collect_sites(client,'ncaab'),'cached')
 
+    def test_college_discovery_reuses_one_request_without_refreshing_evidence(self):
+        from backend.schedule_feed import collect_sites, court
+        raw = json.loads(fixture())
+        raw['events'][0]['competitions'][0]['neutralSite'] = False
+        client = Providers(self.db, transport=lambda _: (json.dumps(raw).encode(), {}), clock=lambda: NOW)
+        collect_one(client, 'ncaab')
+        client.transport = lambda _: self.fail('duplicate request')
+        client.clock = lambda: NOW + timedelta(minutes=30)
+        self.assertEqual(collect_sites(client, 'ncaab'), 'observed')
+        game = dict(parse(json.dumps(raw), 'ncaab', DAY)[0], league='ncaab')
+        self.assertEqual(court(self.db, game, NOW)['observedAt'], NOW.isoformat())
+        self.assertIsNone(court(self.db, game, NOW-timedelta(seconds=1)))
+        self.assertIsNone(court(self.db, game, NOW+timedelta(hours=12)))
+
+    def test_expired_discovery_cannot_replace_live_request(self):
+        from backend.schedule_feed import collect_sites
+        client = Providers(self.db, transport=lambda _: (fixture(), {}), clock=lambda: NOW)
+        collect_one(client, 'ncaab')
+        client.clock = lambda: NOW+timedelta(hours=3)
+        def offline(_):
+            raise ProviderError('unavailable')
+        client.transport = offline
+        with self.assertRaises(ProviderError):
+            collect_sites(client, 'ncaab')
+        self.assertIsNone(self.db.latest('basketball-sites', 'ncaab:'+DAY))
+
 
 class CollegeVenueIdentityTests(TestCase):
     def test_full_labels_match_only_the_same_game_in_the_verified_window(self):

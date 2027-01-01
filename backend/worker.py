@@ -124,9 +124,9 @@ def _cycle(client, collect, college_official_notes, research, include_context, i
     # Use saved fixtures first and defer optional network reads until after scans.
     defer = execution_mode == 'cron' and interval_seconds == 1800 and started.minute % 30 >= 28
     if not defer and collect and execution_mode == 'cron' and interval_seconds == 1800:
-        from .forecast_dispatch import urgent_nfl
+        from .forecast_dispatch import urgent_forecast
         try:
-            defer = urgent_nfl(client.store, started)
+            defer = urgent_forecast(client.store, started)
         except (KeyError, TypeError, AttributeError, ValueError):
             defer = False
     if not defer:
@@ -540,9 +540,9 @@ def main(argv=None):
             time.sleep(delay)
     store = open_store(args.db)
     if launched:
-        from .forecast_dispatch import nfl_wait
+        from .forecast_dispatch import forecast_wait
         try:
-            extra = nfl_wait(store, utcnow())
+            extra = forecast_wait(store, utcnow())
         except Exception:
             # A bad or unavailable schedule must never block the normal scan.
             extra = 0

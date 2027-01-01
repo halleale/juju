@@ -293,6 +293,19 @@ def collect_sites(client, league):
     if checked and timedelta(0) <= now - checked < timedelta(hours=3):
         return 'cached'
     url = source_url(league, day)
+    # Discovery just fetched this same ESPN response. Reuse its original
+    # observation time so a cache hit cannot extend the evidence lifetime.
+    if league == 'ncaab':
+        schedule = client.store.latest(PROVIDER, key)
+        observed_at = timestamp((schedule or {}).get('ingestedAt'))
+        data = (schedule or {}).get('data') or {}
+        if (observed_at and timedelta(0) <= now-observed_at < timedelta(hours=3)
+                and (not checked or checked < observed_at)
+                and data.get('league') == league and data.get('day') == day
+                and data.get('source') == SOURCE and data.get('sourceUrl') == url
+                and isinstance(data.get('games'), list)):
+            client.store.save('basketball-sites', key, {'games': data['games'], 'sourceUrl': url}, observed_at)
+            return 'observed'
     body, _ = scoreboard_request(client, url)
     rows = parse(body, league, day)
     _save_finals(client, league, day, body)
