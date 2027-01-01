@@ -13,6 +13,7 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
   const group=history[league];
   if (!group) return null;
   const {lean,pass}=group.counts;
+  const trial=group.possessionTrial;
   const passes=Object.values(pass).reduce((a,b)=>a+b,0);
   const skips=Object.entries(group.skipped).sort((a,b)=>b[1]-a[1]);
   return <section className="panel forecast-record" aria-label="Owner forecast history">
@@ -43,6 +44,13 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
       })}
       <p className="meta">Only verified wins and losses count. Small samples can be misleading.</p>
     </details>}
+    {trial && trial.games>0 && trial.currentBrier!=null && trial.trialBrier!=null && trial.marketBrier!=null &&
+      <details key={league+'-trial'}>
+        <summary>Possession-based forecast test</summary>
+        <p>Same {trial.games} graded {trial.games===1?'game':'games'} across all three forecasts, including passes. Lower scores are better.</p>
+        <p>Test {trial.trialBrier.toFixed(4)} · Current {trial.currentBrier.toFixed(4)} · Market {trial.marketBrier.toFixed(4)}</p>
+        <p className="meta">The test uses team efficiency and pace. It does not affect picks.</p>
+      </details>}
     {skips.length>0 && <details key={league}>
       <summary>Skipped games · {skips.reduce((sum,[,n])=>sum+n,0)}</summary>
       {skips.map(([reason,n])=><p key={reason}>{n} · {reason}</p>)}

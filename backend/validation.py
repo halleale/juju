@@ -14,7 +14,7 @@ EVALUATED = {'test_lean', 'test_pass'}
 OFFER_KEYS = ('selection', 'line', 'odds', 'bookKey', 'capturedAt')
 
 
-def register_due(db, now, *, existing_briefs_for=None):
+def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
     """Register the first worker visit in the 75–60m window; never backfill.
 
     Earlier game briefings remain immutable. The validation record captures a
@@ -67,6 +67,13 @@ def register_due(db, now, *, existing_briefs_for=None):
                         record['offers'] = offers
                         if league == 'nfl':
                             result = _nfl(db, view, now)
+                            if private_nfl and result.get('reason') == 'nfl_shadow_forecast_unavailable':
+                                from .nfl_private import register
+                                try:
+                                    view['quoteSnapshotId'] = snapshot['snapshotId']
+                                    result = register(feature_reader, view, now) or result
+                                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, OSError):
+                                    result['reason'] = 'private_nfl_inputs_unverified'
                         else:
                             from .schedule_feed import court
                             site = court(db, row, captured)
@@ -97,6 +104,11 @@ def register_due(db, now, *, existing_briefs_for=None):
                     # A malformed optional source must not erase the primary
                     # prospective registration or create a default feature.
                     record['pregameFeatureError'] = 'source_validation_failed'
+                if league in ('nba','ncaab') and record['status'] in EVALUATED:
+                    from .possession_trial import trial
+                    alternative = trial(record, now)
+                    if alternative:
+                        record['possessionTrial'] = alternative
             db.save(provider, event, record, now)
             created.append(record)
     return created
@@ -331,6 +343,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
     if owner_history is not None:
         from .forecast_status import history
         owner_history[league] = history(rows, experiment_pairs, grade_counts, now)
+        if league in ('nba','ncaab'):
+            from .possession_trial import scores
+            owner_history[league]['possessionTrial'] = scores(experiment_pairs)
     for (version, fingerprint), terms in sorted(rows_by_version.items()):
         metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
     push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),

@@ -63,3 +63,36 @@ NFL key numbers, track cross-book direction, and optionally compare a saved
 exact offer against an observed near-close quote (not realized profit).
 Every channel excludes inputs that first arrived after its evidence cutoff.
 These are research modules, not live signal feeds or validated coefficients.
+
+## Private staging fallback for the 2026 season
+
+A live staging registration may run the same benchmark when the offline artifact
+is absent. An invalid existing artifact still blocks fallback. The benchmark
+uses 867 regular-season training games from 2021–25. No current-season results
+are fitted. The bundle contains aggregate margin counts, fitted coefficients,
+source hashes and a training digest. To reproduce it from a saved NFLverse
+games.csv and five weekly stats_team CSVs in chronological season order, run
+
+```sh
+python -m backend.nfl_private games.csv stats_team_week_{2021..2025}.csv > /tmp/nfl_prior.json
+cmp /tmp/nfl_prior.json backend/nfl_prior.json
+```
+
+Sources are [nflverse schedules](https://github.com/nflverse/nfldata/blob/master/data/games.csv)
+and [weekly team stats](https://github.com/nflverse/nflverse-data/releases/tag/stats_team).
+The schedule is a moving source. Compare the source hashes before interpreting
+a difference. The checked-in digest prevents silent model replacement. The
+season guard stops this fallback after the 2026 season.
+
+The worker requires an earlier private matchup receipt, a unique event with
+matching teams and kickoff, three complete current sportsbook pairs, and a
+60–75 minute capture and freeze. The validation registration stores the original
+offer, predictions, training identifiers and receipt references. A missing
+input stays a skip. This path never writes a public recommendation.
+
+The staging half-hour cron can wait up to 15 minutes from a normal slot when a
+fresh saved NFL schedule predicts a gap. It protects known due validation and
+imminent closing scans in all three leagues. The wait happens outside the worker
+lock. No additional cycle is launched. Check launchedAt, dispatchWaitSeconds,
+startedAt and validationStatus on scheduler receipts. Delayed starts, changed
+kickoffs, credit holds and unavailable data can still prevent a forecast.
