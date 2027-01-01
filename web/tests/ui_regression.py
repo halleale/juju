@@ -519,6 +519,10 @@ def pick_presentation(browser):
 
         page.goto(ORIGIN)
         expect(page.locator(".today-group .pick-play")).to_have_count(1)
+        expect(page.locator(".today-group").first).to_contain_text("Picks and leans")
+        expect(page.locator(".today-index a").last).to_have_attribute("href", "/picks")
+        expect(page.locator(".today-index")).to_contain_text("View all picks (1)")
+        page.screenshot(path=str(OUT / "today-pick.png"))
         expect(page.get_by_text("Synthetic validated pick fixture only.", exact=False)).to_be_visible()
         page.get_by_role("button",name="NBA",exact=True).click()
         expect(page.locator(".today-group .pick-play")).to_have_count(0)
