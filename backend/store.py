@@ -423,6 +423,37 @@ class Store:
                  'data': {'quotes': json.loads(row[2]) if row[2] else []}}
                 for row in rows if include_empty or row[2] is not None]
 
+    def latest_reevaluation(self, league, event_id):
+        """Newest by insertion order, including events outside the last 256 rows."""
+        key = ('reevaluation', league, event_id)
+        return self.cached_read(key, lambda: self._reevaluations(league, [event_id]).get(event_id))
+
+    def prefetch_reevaluations(self, league, events):
+        if self._read_cache is None:
+            return
+        pending = sorted({event for event in events
+                          if ('reevaluation', league, event) not in self._read_cache})
+        for offset in range(0, len(pending), 200):
+            batch = pending[offset:offset + 200]
+            found = self._reevaluations(league, batch)
+            for event in batch:
+                self._read_cache[('reevaluation', league, event)] = found.get(event)
+
+    def _reevaluations(self, league, events):
+        event = ("body::json->>'eventId'" if self.backend == 'postgres'
+                 else "json_extract(body, '$.eventId')")
+        # Limit after matching the event. Group ids before fetching full bodies.
+        source = "FROM snapshots WHERE provider='agent-reeval' AND target=?"
+        if len(events) == 1:
+            sql = f"SELECT body {source} AND {event}=? ORDER BY id DESC LIMIT 1"
+        else:
+            marks = ','.join('?' for _ in events)
+            sql = (f"SELECT body FROM snapshots WHERE id IN (SELECT max(id) {source} "
+                   f"AND {event} IN ({marks}) GROUP BY {event})")
+        with self.connect() as db:
+            rows = db.execute(self._sql(sql), (league, *events)).fetchall()
+        return {data['eventId']: data for data in (json.loads(row[0]) for row in rows)}
+
     def prefetch_latest(self, provider, targets):
         """Prime a request's latest-snapshot cache in bounded, indexed batches.
 

@@ -273,6 +273,7 @@ def slate(db, league=None, now=None):
         raw = saved[name]
         if hide_sample:
             raw = [row for row in raw if not row.get('sample')]
+        db.prefetch_reevaluations(name, (row['eventId'] for row in raw))
         visible = [compose_decision(db, row, now, slate_rows=raw) for row in raw]
         sample_visible = sample_visible or any(row.get('sample') for row in raw)
         provider_rows = reconciled[name][1]
@@ -519,4 +520,3 @@ def _verdict_label(row, shadow):
 def _is_today(row, now):
     tip = timestamp(row.get('kickoff'))
     return bool(tip and tip.astimezone(ET).date() == now.astimezone(ET).date())
-
