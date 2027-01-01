@@ -102,7 +102,11 @@ export type Game = {
   teamHistory?: TeamHistory;
   archiveHistory?: TeamHistory;
   forecastStatus?: {state:'waiting';opensAt:string;closesAt:string} |
-    {state:'recorded';recordedAt:string} | {state:'skipped';reason:string} | null;
+    {state:'recorded';recordedAt:string;review?:{
+      verdict:'lean'|'pass';selection:string;line:number;odds:number;bookKey:string;
+      capturedAt:string;expiresAt:string;changed:boolean;cover:number;market:number;
+      push:number;breakEven:number;threshold:number;
+    }} | {state:'skipped';reason:string} | null;
   archiveForm?: Record<'home'|'away',{wins:number;through:string}>;
   decisionKey: string;
   sample?: boolean;

@@ -504,7 +504,7 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
             auth = getattr(request.state, 'auth', {}) or {}
             if is_operator(auth.get('mode'), auth.get('subject')):
                 from .forecast_status import describe
-                row['forecastStatus'] = describe(db, row, now)
+                row['forecastStatus'] = describe(db, row, now, include_review=auth.get('mode') == 'user')
                 if row.get('scheduleOnly'):
                     from .basketball_signals import schedule_context
                     try:

@@ -1,4 +1,4 @@
-"""Read-only owner diagnostics. Never return a side, price or model score."""
+"""Read-only owner diagnostics. Only an explicit owner detail request may include a saved evaluation."""
 from .providers import timestamp
 from .shadow_cycle import WINDOW
 from .validation import EVALUATED, PROTOCOL
@@ -13,12 +13,13 @@ REASONS = {
     'home_offer_missing': 'The home spread was missing.',
     'no_current_spread_pair': 'No book had a current spread for both teams.',
     'incomplete_three_book_pairs': 'Fewer than three books had qualifying spread pairs.',
+    'nfl_shadow_forecast_unavailable': 'No verified NFL model forecast was saved for this game.',
     'matchup_stats_unavailable': 'Verified matchup statistics were unavailable.',
     'forecast_not_point_in_time': 'The forecast inputs missed the cutoff.',
 }
 
 
-def describe(db, game, now):
+def describe(db, game, now, *, include_review=False):
     league, event = game.get('league'), game.get('eventId')
     tip = timestamp(game.get('kickoff'))
     cutoff = timestamp(game.get('researchCutoff') or game.get('kickoff'))
@@ -39,10 +40,61 @@ def describe(db, game, now):
         if row.get('status') in EVALUATED:
             if not WINDOW[0] <= cutoff-at <= WINDOW[1]:
                 return None
-            return dict(state='recorded', recordedAt=at.isoformat())
+            status = dict(state='recorded', recordedAt=at.isoformat())
+            if include_review and not game.get('recommendationsEnabled'):
+                try:
+                    review = _review(db, row, at, now)
+                except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+                    review = None
+                if review:
+                    status['review'] = dict(review, expiresAt=cutoff.isoformat())
+            return status
         if row.get('status') == 'not_evaluated':
             return dict(state='skipped', reason=REASONS.get(row.get('reason'),
                         'The available evidence did not meet the forecast requirements.'))
         return None
     return dict(state='waiting', opensAt=(cutoff-WINDOW[1]).isoformat(),
                 closesAt=(cutoff-WINDOW[0]).isoformat())
+
+
+def _review(db, row, at, now):
+    """Replay only the frozen pair. Never let a new price change the verdict."""
+    from .briefing import break_even
+    from .model_experiments import verified_comparison
+    from .pregame_features import _pairs
+    from .spread_shadow_mvp import TEST_MIN_EDGE, evaluate
+
+    proof = verified_comparison(row, at)
+    if (not proof or row.get('publishPicks') is not False
+            or row.get('recommendationsEnabled') is not False):
+        return None
+    offer = proof['offer']
+    captured = timestamp(offer['capturedAt'])
+    book = offer['bookKey']
+    pair = _pairs(row['offers'], row, captured).get(book)
+    if not pair or any(q.get('sample') or q.get('league') != row['league'] for q in pair[:2]):
+        return None
+    home, away, _ = pair
+    context = dict(league=row['league'], eventId=row['eventId'], homeLine=home['line'],
+                   cutoff=(timestamp(row['kickoff'])-WINDOW[0]).isoformat(), modelVersion=row['modelVersion'])
+    replay = evaluate(row['league'], dict(eventId=row['eventId'], kickoff=row['kickoff'],
+                      quote=home, oppositeQuote=away, frozenAt=at.isoformat(),
+                      modelContext=context, model=row['forecast']['model']))
+    if (replay['status'] != row['status'] or row['evaluation']['status'] != row['status']
+            or replay['evaluatedOffer'] != row['evaluation']['evaluatedOffer']
+            or replay['modelPush'] != row['evaluation']['modelPush']):
+        return None
+    # Only report a change we actually observed. No current-price claim.
+    changed = False
+    latest = db.latest('odds', row['league']+':spreads')
+    seen = timestamp(latest['ingestedAt']) if latest else None
+    if seen and captured < seen <= now and not latest['data'].get('sample'):
+        newer = _pairs(latest['data'].get('quotes', []), row, seen).get(book)
+        if newer:
+            side = newer[0] if offer['selection'] == row['home'] else newer[1]
+            changed = any(side[k] != offer[k] for k in ('line','odds'))
+    return dict(verdict='lean' if row['status']=='test_lean' else 'pass',
+                selection=offer['selection'], line=offer['line'], odds=offer['odds'],
+                bookKey=book, capturedAt=offer['capturedAt'], changed=changed,
+                cover=proof['primaryProbability'], market=proof['marketProbability'],
+                push=replay['modelPush'], breakEven=break_even(offer['odds']), threshold=TEST_MIN_EDGE)

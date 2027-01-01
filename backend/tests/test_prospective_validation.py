@@ -81,6 +81,64 @@ class ProspectiveTests(TestCase):
         self.assertEqual(_research_reader_view(reader,{'forecastStatus':saved}),{})
         self.assertIsNone(describe(self.db,self.row,self.tip))
 
+    def test_owner_review_replays_frozen_quote_and_marks_changed_price(self):
+        from backend.forecast_status import describe, _review
+        from copy import deepcopy
+        self.setup_game()
+        row = register_due(self.db,self.now)[0]
+        result = describe(self.db,self.row,self.now,include_review=True)['review']
+        self.assertEqual(result['verdict'],'pass')
+        self.assertEqual(result['selection'],'Home')
+        self.assertEqual(result['market'],.5)
+        self.assertAlmostEqual(result['breakEven'],110/210)
+        self.assertFalse(result['changed'])
+        later = self.now+timedelta(minutes=30)
+        quotes = self.quotes(later)
+        quotes[0]['odds'] = -115
+        self.db.save('odds','ncaab:spreads',{'quotes':quotes},later)
+        self.assertEqual(describe(self.db,self.row,later,include_review=True)['review'],dict(result,changed=True))
+        for path,key,value in [('evaluation','modelPush',.1),('forecast','model',{}),
+                               ('modelComparison','digest','corrupt'),('evaluation','status','test_lean')]:
+            bad = deepcopy(row)
+            bad[path][key] = value
+            self.assertIsNone(_review(self.db,bad,self.now,later))
+        for change in (dict(offers=row['offers'][:1]),dict(status='test_lean'),dict(publishPicks=True)):
+            self.assertIsNone(_review(self.db,dict(row,**change),self.now,later))
+        for change in (dict(scheduleChanged=True),dict(sample=True),dict(away='Other'),dict(publishPicks=True)):
+            self.assertIsNone(describe(self.db,dict(self.row,**change),later,include_review=True))
+        self.assertIsNone(describe(self.db,self.row,self.tip,include_review=True))
+
+    def test_only_signed_in_owner_gets_review_on_detail(self):
+        from fastapi.testclient import TestClient
+        from backend import api
+        self.setup_game()
+        quotes = self.quotes(self.now)
+        quotes[0]['odds'] = 100
+        self.db.save('odds','ncaab:spreads',{'quotes':quotes},self.now)
+        register_due(self.db,self.now)
+        client = TestClient(api.app)
+        with patch.dict(os.environ,{'JUJU_OWNER_USER':'tester'}), \
+             patch.object(api,'read_saved_view',side_effect=lambda read:read(self.db)), \
+             patch.object(api,'utcnow',return_value=self.now), \
+             patch.object(api,'research_game',return_value=self.row), \
+             patch.object(api,'team_history',return_value={}), \
+             patch.object(api,'worker_health',return_value={'healthy':False}), \
+             patch.object(api.archive_form,'index',return_value={}), \
+             patch.object(api.archive_form,'project'):
+            for identity in [('user','tester'),('user','reader'),('gateway','tester'),
+                             ('cursor','tester'),('service','tester'),('loopback','local-dev'),(None,'required')]:
+                with patch.object(api,'identify',return_value=identity):
+                    response = client.get('/api/games/ncaab/game')
+                    self.assertEqual(response.status_code,200 if identity[0] else 401)
+                    self.assertEqual(response.headers['cache-control'],'no-store')
+                    if identity == ('user','tester'):
+                        review = response.json()['forecastStatus']['review']
+                        self.assertEqual(review['verdict'],'lean')
+                        self.assertEqual(review['odds'],100)
+                        self.assertNotIn('modelFingerprint',response.text)
+                    else:
+                        self.assertNotIn('"review"',response.text)
+
     def test_forecast_review_counts_skips_and_rejects_duplicate_records(self):
         from backend.forecast_status import describe
         from backend.coverage_board import recent_forecasts
