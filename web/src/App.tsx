@@ -14,7 +14,7 @@ import { MarketPanel } from './MarketPanel';
 import { teamLogo } from './teamLogos';
 import { TOPICS, watchUpdates, type Topic } from './alerts';
 import { usePushAlerts } from './push';
-import { latestBookQuote, quoteLifetime, rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
+import { seasonSummary, latestBookQuote, quoteLifetime, rankedPicks, sourceLink, bookLabel, forecastExplanation, formRecord, researchTiming, todaySections, feedLabel, gameSignal, hasResearch, hasWebReport, matchupComparisons, parseWatchlist, pickSummary, relativeAge, watchId, WATCH_KEY } from './ux';
 import type {
   AskResponse, BankrollResponse, FeedResponse, Game, League, LearningResponse, PerformanceResponse, SlateResponse,
 } from './types';
@@ -231,6 +231,7 @@ function coverageLabel(game: Game) {
   if (game.webResearch?.state==='stale') return 'Earlier report';
   if (game.researchStatus === 'sourced') return 'Sourced context';
   if (game.researchStatus === 'partial') return 'Partial context';
+  if (seasonSummary(game)) return 'Season comparison';
   if (game.archiveForm) return 'Team results';
   return 'Market only';
 }
@@ -520,7 +521,7 @@ function PicksBoard({games,enabled,now,league,filter}: {
         <strong>{g.away} at {g.home}</strong>
         {hasWebReport(g) || g.brief?.move?.detail ?
           <span>{hasWebReport(g)?g.brief?.web?.detail:g.brief?.move?.detail}</span> :
-          <span className="meta">{coverageLabel(g)}</span>}
+          <span className="meta">{seasonSummary(g) || coverageLabel(g)}</span>}
         {researchTiming(g,now)&&<small>{researchTiming(g,now)}</small>}
       </Link>)}
     </section>}
@@ -730,7 +731,8 @@ function MatchupLink({game,children}:{game:Game;children:React.ReactNode}) {
 const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean; today?:boolean }) {
   const timing = researchTiming(game);
   const highlight = game.scheduleOnly || game.scheduleChanged ? null : hasWebReport(game) ? game.brief?.web : game.brief?.move;
-  const showForm = !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
+  const season = seasonSummary(game);
+  const showForm = !season && !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
   const decision = pickSummary(game,enabled);
   useExpiry(decision.captured===undefined ? NaN : Math.min(Date.parse(game.kickoff),decision.captured+quoteLifetime+1));
   const movedBook=game.brief?.move?.observed?.bookKey;
@@ -760,6 +762,9 @@ const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Ga
       <span className="thesis-line">{highlight.detail}</span>
       {move && highlight.kind==='web' && <span className="today-move">{move.detail} · {relativeAge(move.observedAt)}</span>}
       <small>{highlight.kind==='web'?'AI summary':'Market observation'} · {relativeAge(highlight.observedAt)} · No published pick</small>
+    </div> : season ? <div className="card-highlight">
+      <span className="thesis-line">{season}</span>
+      <small>hoopR · Season stats only</small>
     </div> : showForm ? <small className="meta">hoopR · No published pick</small> :
       <div className="game-status"><VerdictBadge game={game}/><span>{game.scheduleOnly ? 'Not evaluated · Awaiting odds' : decision.title}</span></div>}
     {line && !enabled && Number.isFinite(line.firstSavedLine) && Number.isFinite(line.currentLine) && line.firstSavedLine!==line.currentLine &&
@@ -919,6 +924,19 @@ export function MatchupDetails({game,backTo,backLabel}: {game:Game;backTo:string
         setSelectedBook(book);
         focusTab('market');
       } : undefined}/>
+      {game.seasonComparison && seasonSummary(game) && <section className="season-pair">
+        <h3>Season comparison</h3>
+        <p>{seasonSummary(game)}</p>
+        {(['away','home'] as const).map(side=>{
+          const t=game.seasonComparison![side];
+          return <div key={side} className="stat-row">
+            <div><strong>{game[side]}</strong><p className="meta">{t.games} games through {formatKickoff(t.through)}</p></div>
+            <div>{t.adjustedNet>0?'+':''}{t.adjustedNet.toFixed(1)} margin<p className="meta">{t.pace.toFixed(1)} possessions/game</p></div>
+          </div>;
+        })}
+        <p className="meta">Margin adjusts for opponent strength and uses 100 possessions. Pace includes overtime. These stats exclude lineup updates.</p>
+        <Sources urls={[game.seasonComparison.sourceUrl]}/>
+      </section>}
       {timing && <p className="meta">{timing}</p>}
       {!!read.earlier.length && <p className="meta">The previous web report is out of date. See Overview for the earlier sources.</p>}
       {!timing && !read.takeaway && !read.earlier.length && <p className="meta">No web report available for this matchup.</p>}

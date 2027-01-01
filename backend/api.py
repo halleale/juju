@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
 from backend.auth import COOKIE, gateway_enabled, hash_password, identify, is_operator, issue_token, verify_password, local_auth_mode
-from backend import email_auth, archive_form
+from backend import email_auth, archive_form, season_comparison
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -456,7 +456,7 @@ def _research_reader_view(request, payload):
         if not isinstance(value, dict):
             return value
         private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
-                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'forecastHistory', 'scheduleContext'}
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'forecastHistory', 'scheduleContext', 'seasonComparison'}
         result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
         if 'ops' in value and isinstance(value['ops'], dict):
             # Keep the public availability indication without operational
@@ -484,7 +484,10 @@ def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = 
                 if not group['games']:
                     continue
                 form = archive_form.index(db, name, now)
+                ratings = season_comparison.index(db, name, now)
                 for card in group['games']:
+                    if pair := season_comparison.compare(card, ratings, now):
+                        card['seasonComparison'] = pair
                     archive_form.project(card, form, now)
         return data
     payload = read_saved_view(read)
@@ -511,6 +514,10 @@ def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Req
                         row['scheduleContext'] = schedule_context(db,row,now)
                     except (TypeError,ValueError,KeyError,AttributeError):
                         row['scheduleContext'] = None
+                if not row.get('scheduleOnly'):
+                    ratings = season_comparison.index(db, league, now)
+                    if pair := season_comparison.compare(row, ratings, now):
+                        row['seasonComparison'] = pair
                 archive_form.project(row, archive_form.index(db, league, now), now, detail=True)
         return row
     row = read_saved_view(detail)

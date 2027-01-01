@@ -689,6 +689,29 @@ def discovery_and_comparison(browser):
 
 
 
+def season_comparison(browser):
+    ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
+    try:
+        row=f.data["leagues"]["ncaab"]["games"][0]
+        row['researchStatus']='market_only'
+        stats=dict(games=14,through=(NOW-timedelta(days=1)).isoformat(),pace=68.1)
+        row['seasonComparison']=dict(home=dict(stats,adjustedNet=8),away=dict(stats,adjustedNet=-2),
+                                     observedAt=AT,sourceUrl='https://github.com/example')
+        page.goto(ORIGIN+'/discover')
+        card=page.locator('.game-card').filter(has_text='Season stats only')
+        expect(card).to_contain_text('10.0 points per 100 possessions')
+        no_overflow(page)
+        card.locator('.game-card-link').click()
+        panel=page.locator('.season-pair')
+        expect(panel).to_contain_text('14 games')
+        expect(panel).to_contain_text('68.1 possessions/game')
+        expect(panel.locator('a')).to_have_attribute('href','https://github.com/example')
+        no_overflow(page)
+        f.check()
+    finally:
+        ctx.close()
+
+
 def archived_team_form(browser):
     ctx,page,f=make_page(browser,width=320,height=720,mobile=True)
     try:
@@ -911,6 +934,7 @@ def main():
                 watch_preferences(browser)
                 market_interactions(browser)
                 history_charts(browser)
+                season_comparison(browser)
                 archived_team_form(browser)
                 auth_and_accessibility(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)

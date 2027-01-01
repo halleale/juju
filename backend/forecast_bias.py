@@ -22,6 +22,26 @@ def _compare(samples,weight):
     return score_summary(pairs)
 
 
+def _dog_bands(samples):
+    """Always score the underdog, even when the selected side was the favorite."""
+    bands = defaultdict(list)
+    for _, line, model, market, cover in samples:
+        if line < 0:
+            model, market, cover = 1-model, 1-market, 1-cover
+        bands['doubleDigit' if abs(line) >= 10 else 'singleDigit'].append(
+            (line > 0, model, market, cover))
+    result = {}
+    for name, rows in bands.items():
+        n = len(rows)
+        result[name] = dict(
+            games=n, selectedUnderdogs=sum(r[0] for r in rows),
+            underdogCovers=sum(r[3] for r in rows),
+            meanUnderdogProbability=sum(r[1] for r in rows)/n,
+            meanMarketProbability=sum(r[2] for r in rows)/n,
+            modelMinusMarketBrier=sum((p-y)**2-(m-y)**2 for _,p,m,y in rows)/n)
+    return result
+
+
 def summarize(rows,start):
     """Partition by original model, decision and observation period before scoring."""
     groups = defaultdict(list)
@@ -51,6 +71,7 @@ def summarize(rows,start):
                             underdogAboveEven=sum((p-.5)*line>0 for _,line,p,_,_ in samples),
                             underdogAboveMarket=sum((p-market)*line>0 for _,line,p,market,_ in samples),
                             expectedCovers=sum(s[2] for s in samples),
+                            underdogBySpread=_dog_bands(samples),
                             marketBrier=current['marketBrier'],marketLogLoss=current['marketLogLoss'],
                             scores={name:{k:m[k] for k in ('brier','logLoss','brierImprovement95',
                                     'logLossImprovement95','uncertaintyStatus')} for name,m in scores.items()}))
