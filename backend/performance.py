@@ -6,7 +6,7 @@ from math import isfinite
 from .providers import timestamp
 
 
-def league_performance(db, league, now, days=28):
+def league_performance(db, league, now, days=28, *, owner_history=None):
     decisions = {item['data']['decisionKey']: item['data'] for item in db.recent('agent-decision', league, 2048)}
     grades = []
     seen = set()
@@ -44,12 +44,12 @@ def league_performance(db, league, now, days=28):
         'note': 'Cover rate is a graded research diagnostic, not a published edge.',
         'byBetType': _by_side(settled),
         'calibration': _calibration(evaluated, grades),
-        'prospective': report(db, league, now, days),
+        'prospective': report(db, league, now, days, owner_history=owner_history),
     }
 
 
-def all_performance(db, now):
-    return {league: league_performance(db, league, now) for league in ('nfl', 'nba', 'ncaab')}
+def all_performance(db, now, *, owner_history=None):
+    return {league: league_performance(db, league, now, owner_history=owner_history) for league in ('nfl', 'nba', 'ncaab')}
 
 
 def _by_side(offers):

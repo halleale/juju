@@ -199,7 +199,7 @@ def _final_receipts(db, league, ids):
     return results
 
 
-def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=False):
+def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=False, owner_history=None):
     """Coverage and paired scores on prospective games, including abstentions."""
     from .fixture_coverage import conflicting, identity
     registrations = db.recent(f'agent-validation-{league}', limit=10000)
@@ -328,6 +328,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         })
     from .validation_metrics import score_summary
     metrics = []
+    if owner_history is not None:
+        from .forecast_status import history
+        owner_history[league] = history(rows, experiment_pairs, grade_counts, now)
     for (version, fingerprint), terms in sorted(rows_by_version.items()):
         metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
     push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),

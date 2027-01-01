@@ -836,3 +836,17 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .owner-review dl { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; margin: 14px 0; }
 .owner-review dt { font-size: .75rem; color: var(--body); }
 .owner-review dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+.forecast-record { overflow-wrap: anywhere; }
+.forecast-leagues, .record-counts { display: flex; gap: 8px; flex-wrap: wrap; }
+.forecast-leagues button { min-height: 44px; }
+.forecast-leagues button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.forecast-record h4 { margin: 16px 0 8px; }
+.record-counts div { flex: 1; min-width: 50px; }
+.record-counts strong { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.record-counts span, .forecast-record small { color: var(--body); font-size: .8rem; }
+.forecast-record details { border-top: 1px solid var(--line); }
+.forecast-record summary { padding: 14px 0; cursor: pointer; font-weight: 650; }
+.forecast-record small { display: block; font-weight: 400; margin-top: 5px; }
+.forecast-record details[open] { padding-bottom: 12px; }
+.forecast-record details p { margin: 0 0 8px; }

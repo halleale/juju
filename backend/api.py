@@ -456,7 +456,7 @@ def _research_reader_view(request, payload):
         if not isinstance(value, dict):
             return value
         private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
-                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'scheduleContext'}
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'forecastHistory', 'scheduleContext'}
         result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
         if 'ops' in value and isinstance(value['ops'], dict):
             # Keep the public availability indication without operational
@@ -607,6 +607,9 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 @app.get('/api/performance')
 def api_performance(request: Request):
+    auth = getattr(request.state, 'auth', {}) or {}
+    if auth.get('mode') == 'user' and is_operator('user', auth.get('subject')):
+        return read_saved_view(lambda db: performance_payload(db, include_owner_history=True))
     return _research_reader_view(request, read_saved_view(performance_payload))
 
 
