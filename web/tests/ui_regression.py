@@ -272,6 +272,28 @@ def large_slate(browser, engine):
         page.get_by_role("button", name="NBA", exact=True).click()
         expect(page.locator(".game-card")).to_have_count(22)
         elapsed(f"{engine}/sport-filter-ms", start, 2000)
+        # Measure a real touch separately from Playwright's locator and action waits.
+        page.get_by_role("button", name="All sports", exact=True).tap()
+        expect(page.locator(".game-card")).to_have_count(66)
+        page.evaluate("""() => {
+          window.filterPaint = new Promise(resolve => {
+            document.addEventListener('touchend', () => {
+              const start = performance.now();
+              const observer = new MutationObserver(() => {
+                if (document.querySelectorAll('.game-card').length !== 22) return;
+                observer.disconnect();
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now()-start)));
+              });
+              observer.observe(document.body, {childList:true, subtree:true});
+            }, {once:true, capture:true, passive:true});
+          });
+        }""")
+        page.get_by_role("button", name="NBA", exact=True).tap()
+        expect(page.locator(".game-card")).to_have_count(22)
+        touch_ms = page.evaluate("() => Promise.race([window.filterPaint, new Promise(r=>setTimeout(()=>r(null),3000))])")
+        assert touch_ms is not None, "The touch did not update the slate"
+        METRICS[f"{engine}/touch-to-frame-ms"] = round(touch_ms, 1)
+        no_overflow(page)
         assert f.hits["slate"] == 1, f.hits
         page.get_by_role("button", name="Find a team").click()
         page.get_by_role("searchbox", name="Find a team").fill("NBA Fixture Away 07")
