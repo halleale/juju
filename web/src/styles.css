@@ -559,7 +559,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 
 /* Compact saved-slate experience; no client-side provider calls. */
 .sport-tabs,.slate-options {display:flex;gap:6px;align-items:center;margin:10px 0;overflow-x:auto;scrollbar-width:none}
-.sport-tabs .chip {flex:1;padding:8px;white-space:nowrap;text-align:center}
+.sport-tabs .chip {touch-action:manipulation;flex:1;padding:8px;white-space:nowrap;text-align:center}
 .slate-controls {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0}
 .slate-controls input,.slate-controls select {min-width:0;width:100%;margin:0;border:1px solid var(--line-strong);background:var(--bg-elev);color:var(--ink);border-radius:10px;padding:10px;font-size:14px;min-height:44px}
 .slate-options .chip {font-size:12px;padding:7px 9px;min-height:40px;text-decoration:none;white-space:nowrap}

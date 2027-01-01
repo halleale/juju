@@ -1,4 +1,4 @@
-import { createContext, FormEvent, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, createContext, FormEvent, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, loadSlateSummary, login,
@@ -362,29 +362,40 @@ export function SlatePage({watched=false}: {watched?:boolean}) {
     const poll=window.setInterval(()=>{if(!document.hidden)void reload();},60_000);
     return()=>{active.current=false;window.clearTimeout(timer);window.clearInterval(poll);};
   },[reload]);
-  const dates = useMemo(()=>{
+  // Index each saved slate once. Changing filters only scans the selected groups.
+  const {indexed,duplicates}=useMemo(()=>{
+    const seen=new Set<string>();
+    const duplicates=new Set<string>();
+    const indexed=Object.values(data?.leagues||{}).map(group=>{
+      const rows=group.games.map(game=>{
+        const id=watchId(game.league,game.eventId);
+        if(seen.has(id)) duplicates.add(id);
+        seen.add(id);
+        return {game,id,day:dateKey(game.kickoff),time:Date.parse(game.kickoff),
+          teams:(game.away+' '+game.home).toLowerCase()};
+      }).sort((a,b)=>a.time-b.time);
+      return {group,rows};
+    });
+    return {indexed,duplicates};
+  },[data]);
+  const selected=useMemo(()=>indexed.filter(({group})=>!league||group.league===league),[indexed,league]);
+  const dates=useMemo(()=>{
     const values=new Set<string>([today]);
-    for(const group of Object.values(data?.leagues||{})){
-      if(league && group.league!==league)continue;
-      for(const g of group.games)values.add(dateKey(g.kickoff));
-    }
+    for(const {rows} of selected) for(const row of rows) values.add(row.day);
     return [...values].sort();
-  },[data,league,today]);
-  const groups = useMemo(()=>Object.values(data?.leagues||{}).filter(g=>!league||g.league===league).map(group=>{
-    const games=group.games.filter(g=>(!selectedDate||dateKey(g.kickoff)===selectedDate)&&(!watchOnly||ids.includes(watchId(g.league,g.eventId)))&&
-      (!onlyResearch||hasWebReport(g))&&
-      (!search.trim()||(g.away+' '+g.home).toLowerCase().includes(search.trim().toLowerCase()))).sort((a,b)=>Date.parse(a.kickoff)-Date.parse(b.kickoff));
-    return {...group,games};
-  }),[data,league,selectedDate,watchOnly,onlyResearch,ids,search]);
+  },[selected,today]);
+  const query=search.trim().toLowerCase();
+  const groups=useMemo(()=>{
+    const followed=watchOnly ? new Set(ids) : null;
+    return selected.map(({group,rows})=>({
+      ...group,
+      games:rows.filter(({game,id,day,teams})=>(!selectedDate||day===selectedDate) &&
+        (!followed||followed.has(id)) && (!onlyResearch||hasWebReport(game)) &&
+        (!query||teams.includes(query))).map(row=>row.game),
+    }));
+  },[selected,selectedDate,watchOnly,onlyResearch,ids,query]);
   const games=groups.flatMap(g=>g.games);
-  const visibleGroups = groups.filter(group=>group.games.length);
-  const duplicates=new Set<string>();
-  const seen=new Set<string>();
-  for(const group of Object.values(data?.leagues || {})) for(const game of group.games) {
-    const id=watchId(game.league,game.eventId);
-    if(seen.has(id)) duplicates.add(id);
-    seen.add(id);
-  }
+  const visibleGroups=groups.filter(group=>group.games.length);
   const dayChoices = ['', ...[...new Set([...dates, ...(selectedDate ? [selectedDate] : [])])].sort()];
   const activeDayIndex = dayChoices.indexOf(selectedDate);
   const selectedDay = useRef<HTMLButtonElement>(null);
@@ -690,7 +701,7 @@ function TeamHistoryPanel({game}: {game:Game}) {
 }
 
 const resultDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/New_York'});
-function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean; today?:boolean }) {
+function MatchupLink({game,children}:{game:Game;children:React.ReactNode}) {
   const location = useLocation();
   const returnTo = useContext(ReturnContext);
   const link = useRef<HTMLAnchorElement>(null);
@@ -702,6 +713,14 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
     link.current?.focus({preventScroll:true});
     window.scrollTo(0,scroll);
   },[returnTo,path,id]);
+  return <Link className="game-card-link" ref={link} onClick={event=>{
+      if (returnTo && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
+        returnTo.remember({path, id, scroll:window.scrollY});
+    }} to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>{children}</Link>;
+}
+
+// Keep the return URL reactive without rebuilding team rows on every search keystroke.
+const GameCard=memo(function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean; today?:boolean }) {
   const timing = researchTiming(game);
   const highlight = game.scheduleOnly || game.scheduleChanged ? null : hasWebReport(game) ? game.brief?.web : game.brief?.move;
   const showForm = !game.scheduleChanged && !game.scheduleOnly && !highlight && !game.publishPicks && !!formRecord(game,'away') && !!formRecord(game,'home');
@@ -723,10 +742,7 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
   const move = today && !game.scheduleChanged && !game.scheduleOnly ? game.brief?.move : null;
   return <article className="game-card">
     <div className="card-top"><p className="eyebrow">{leagueShort(game.league)} · {formatKickoff(game.kickoff)}</p><WatchButton league={game.league} eventId={game.eventId}/></div>
-    <Link className="game-card-link" ref={link} onClick={event=>{
-      if (returnTo && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
-        returnTo.remember({path, id, scroll:window.scrollY});
-    }} to={`/games/${game.league}/${game.eventId}`} state={{slateSearch:location.search,slatePath:location.pathname}}>
+    <MatchupLink game={game}>
 
     {showForm && <small className="form-label">Last 5 archived games · W–L through date shown</small>}
     {([ 'away', 'home' ] as const).map(side => { const team=game[side]; const offer = offers.find(o => o.selection === team); return <div key={team} className="team-row"><Team name={team} league={game.league}/>{showForm&&<span className="form-record">{formRecord(game,side)}<small>{game.archiveForm&&resultDate.format(new Date(game.archiveForm[side].through))}</small></span>}{!game.scheduleOnly&&!game.scheduleChanged&&<span className="team-price">{formatLine(offer?.line)} <small>{formatOdds(offer?.odds)}</small></span>}</div>; })}
@@ -746,8 +762,8 @@ function GameCard({ game, enabled, today=false }: { game: Game; enabled: boolean
       <p className="meta saved-label" title={formatKickoff(saved)}>{game.scheduleChanged ? 'Schedule updated' : game.scheduleOnly ? game.scheduleSource || 'Schedule saved' : bookLabel(book)+(updated?' · Latest saved':' · Original quote')} · {relativeAge(saved)}</p>
       <span className="card-cta">{hasResearch(game)?'View research':'View matchup'} →</span>
     </div>
-  </Link></article>;
-}
+    </MatchupLink></article>;
+});
 
 function BriefDetail({read, onMarket}: {read:ReturnType<typeof matchupRead>;onMarket?:(book:string)=>void}) {
   const {lead,move,takeaway,risk,next,nextSource}=read;
