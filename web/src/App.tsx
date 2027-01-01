@@ -125,11 +125,8 @@ export default function App() {
   const [emailRequired, setEmailRequired] = useState(false);
   const [email, setEmail] = useState('');
   const [linkSent, setLinkSent] = useState(false);
-  const linkHandled = useRef(false);
-  const [busy, setBusy] = useState(() => {
-    const fragment = new URLSearchParams(window.location.hash.slice(1));
-    return Boolean(fragment.get('access_token') && fragment.get('type') === 'magiclink');
-  });
+  const sessionStarted=useRef(false);
+  const [busy, setBusy] = useState(false);
   const [viewer, setViewer] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -140,29 +137,33 @@ export default function App() {
       ? 'This sign-in link has expired or is invalid. Request a new one.' : '';
   });
   useEffect(() => {
-    if (!linkHandled.current) {
-      linkHandled.current = true;
-      const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const token = fragment.get('access_token');
-      if (token || fragment.has('error')) {
-        // Clear the credential and refresh token before any later navigation.
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-        if (token && fragment.get('type') === 'magiclink') {
-          exchangeEmailLink(token).then(() => window.location.replace('/')).catch(() => {
+    if(sessionStarted.current) return;
+    sessionStarted.current=true;
+    async function startSession() {
+      const fragment=new URLSearchParams(window.location.hash.slice(1));
+      const token=fragment.get('access_token');
+      if(token || fragment.has('error')) {
+        window.history.replaceState(null,'',window.location.pathname + window.location.search);
+        if(token && fragment.get('type')==='magiclink') {
+          try {
+            await exchangeEmailLink(token);
+            // Only the destination page should fetch private data after sign-in.
+            window.location.replace('/');
+            return;
+          } catch {
             setMessage('This sign-in link has expired or is invalid. Request a new one.');
-            setBusy(false);
-          });
+          }
         }
       }
-    }
-    authStatus().then((status) => {
-      setAuth('ready');
+      const status=await authStatus();
       setEnabled(status.loginEnabled);
       setEmailEnabled(Boolean(status.emailLoginEnabled));
       setEmailRequired(Boolean(status.emailLoginRequired));
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
-    }).catch(() => setAuth('failed'));
+      setAuth('ready');
+    }
+    startSession().catch(()=>setAuth('failed'));
   }, []);
   if(auth==='loading') return <main className="welcome"><p role="status">Opening Juju…</p></main>;
   if(auth==='failed') return <main className="welcome"><section className="panel">

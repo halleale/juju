@@ -750,9 +750,13 @@ def auth_and_accessibility(browser):
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
         page.get_by_role("button", name="Email me a sign-in link").click()
         expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()
+        checks_before_link = f.hits["auth/status"]
         page.goto(ORIGIN + "/?auth_fixture=1#access_token=fixture-magic-token&type=magiclink")
+        page.wait_for_url(ORIGIN + "/")
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
         expect(page.get_by_role("heading",name="Today",exact=True)).to_be_visible()
+        assert f.hits["auth/status"] == checks_before_link + 1
+        expect(page.locator(".discover-result").first).to_be_visible()
         page.get_by_role("link",name="Games",exact=True).click()
         expect(page.locator(".game-card")).to_have_count(6)
         assert "access_token" not in page.url and f.hits["auth/email/link"] == 1
