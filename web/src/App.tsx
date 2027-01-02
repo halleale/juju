@@ -2,7 +2,7 @@ import { memo, createContext, FormEvent, useCallback, useContext, useEffect, use
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   askJuju, authStatus, loadBankroll, loadFeed, loadGame, loadLearning, loadPerformance, loadSlate, loadSlateSummary, login,
-  promoteChallenger, rollbackChampion, saveBankroll, loadChat, clearChat, requestEmailCode, exchangeEmailLink, logout,
+  promoteChallenger, rollbackChampion, saveBankroll, loadChat, clearChat, requestEmailCode, exchangeEmailLink, logout, passwordLogin, requestPasswordReset, setAccountPassword,
 } from './api';
 import {
   coverageCaption, formatClv, formatKickoff, formatLine, formatOdds, formatOffer,
@@ -123,6 +123,12 @@ export default function App() {
   const [enabled, setEnabled] = useState(false);
   const [hosted, setHosted] = useState(false);
   const [emailEnabled, setEmailEnabled] = useState(false);
+  const [googleEnabled,setGoogleEnabled]=useState(false);
+  const [passwordEnabled,setPasswordEnabled]=useState(false);
+  const [formMode,setFormMode]=useState<'password'|'magiclink'|'recovery'>('magiclink');
+  const [recoveryPending,setRecoveryPending]=useState(false);
+  const [inviteToken,setInviteToken]=useState('');
+  const [confirmPassword,setConfirmPassword]=useState('');
   const [emailRequired, setEmailRequired] = useState(false);
   const [email, setEmail] = useState('');
   const [linkSent, setLinkSent] = useState(false);
@@ -132,15 +138,35 @@ export default function App() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState(() => {
+    const state=new URLSearchParams(window.location.search).get('signin');
+    if(state==='google_failed') return 'Google sign-in did not complete. Try again or use your email.';
+    if(state==='password_failed') return 'This password reset link has expired or is invalid. Request a new one in this browser.';
+    if(state==='password_changed') return 'Password saved. Sign in with your email and new password.';
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     const token = fragment.get('access_token');
-    return (token || fragment.has('error')) && !(token && fragment.get('type') === 'magiclink')
+    return (token || fragment.has('error')) && !(token && ['magiclink','invite'].includes(fragment.get('type') || ''))
       ? 'This sign-in link has expired or is invalid. Request a new one.' : '';
   });
+  // Email apps can navigate an already-open tab to the same path with only
+  // a new auth fragment. Restart the auth boundary in that case, so the
+  // fragment is scrubbed and processed even without a document navigation.
+  useEffect(()=>{
+    const handleAuthFragment=()=>{
+      const fragment=new URLSearchParams(window.location.hash.slice(1));
+      if(fragment.has('access_token') || fragment.has('error')) window.location.reload();
+    };
+    window.addEventListener('hashchange',handleAuthFragment);
+    return ()=>window.removeEventListener('hashchange',handleAuthFragment);
+  },[]);
   useEffect(() => {
     if(sessionStarted.current) return;
     sessionStarted.current=true;
     async function startSession() {
+      const query=new URLSearchParams(window.location.search);
+      if(['google_failed','password_failed','password_changed','password_reset'].includes(query.get('signin') || '')) {
+        query.delete('signin');
+        window.history.replaceState(null,'',window.location.pathname+(query.size?'?'+query.toString():'')+window.location.hash);
+      }
       const fragment=new URLSearchParams(window.location.hash.slice(1));
       const token=fragment.get('access_token');
       if(token || fragment.has('error')) {
@@ -154,11 +180,19 @@ export default function App() {
           } catch {
             setMessage('This sign-in link has expired or is invalid. Request a new one.');
           }
+        } else if(token && fragment.get('type')==='invite') {
+          // An invitation is not a Juju session. Hold the provider token only
+          // in this component until the server verifies the owner and updates the password.
+          setInviteToken(token);
         }
       }
       const status=await authStatus();
       setEnabled(status.loginEnabled);
       setEmailEnabled(Boolean(status.emailLoginEnabled));
+      setGoogleEnabled(Boolean(status.googleLoginEnabled));
+      setPasswordEnabled(Boolean(status.passwordLoginEnabled));
+      setRecoveryPending(Boolean(status.passwordRecoveryPending));
+      setFormMode(status.passwordLoginEnabled?'password':'magiclink');
       setEmailRequired(Boolean(status.emailLoginRequired));
       setHosted(Boolean(status.hostedSignIn));
       setViewer(status.viewerName || '');
@@ -171,37 +205,72 @@ export default function App() {
     <h1>Couldn’t check your session</h1><button className="chip" onClick={()=>window.location.reload()}>Retry</button>
   </section></main>;
   if (hosted) return <AppShell session={<p className="session">{viewer ? `Signed in as ${viewer}` : 'Private session'}</p>}/>;
-  if (viewer) return <AppShell session={<div className="session"><span>Signed in</span> <button type="button" onClick={async () => {
+  if (viewer && !(passwordEnabled && (recoveryPending || inviteToken))) return <AppShell session={<div className="session"><span>Signed in</span> <button type="button" onClick={async () => {
     try { await logout(); window.location.reload(); } catch { setMessage('Could not sign out. Try again.'); }
   }}>Sign out</button>{message && <p role="alert">{message}</p>}</div>}/>;
   if(!enabled && !emailRequired && !emailEnabled) return <AppShell session={<p className="session">Local research session</p>}/>;
   return <main className="welcome"><section className="panel">
     <div className="brand">juju<span>.</span></div>
-    <h1>{linkSent?'Check your inbox':'Sign in to Juju'}</h1>
-    {!linkSent && <p>Follow games, compare lines and read pregame research for the NFL, NBA and college basketball.</p>}
+    <h1>{passwordEnabled && (recoveryPending || inviteToken)?'Set your password':linkSent?'Check your inbox':formMode==='recovery'?'Reset your password':'Sign in to Juju'}</h1>
+    {!linkSent && !(passwordEnabled && (recoveryPending || inviteToken)) && formMode!=='recovery' && <p>Follow games, compare lines and read pregame research for the NFL, NBA and college basketball.</p>}
     {signInForm()}
   </section></main>;
 
   function signInForm() {
     if (emailRequired && !emailEnabled) return <p role="alert" className="session">Email sign-in is temporarily unavailable.</p>;
-    if (emailEnabled) return <form className="login" onSubmit={async (event) => {
-      event.preventDefault();
-      setBusy(true);
-      setMessage('');
-      try {
-        await requestEmailCode(email);
-        setLinkSent(true);
-        setMessage('Check your email for a one-time sign-in link.');
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : 'Sign-in failed. Try again.');
-      } finally { setBusy(false); }
-    }}>
-      <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
-        readOnly={linkSent} onChange={(e) => setEmail(e.target.value)} />
-      {!linkSent && <button type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Email me a sign-in link'}</button>}
-      {linkSent && <button type="button" disabled={busy} onClick={() => { setLinkSent(false); setMessage(''); }}>Change email or resend</button>}
-      {message && <p className="muted" role="status">{message}</p>}
-    </form>;
+    if (emailEnabled) {
+      const setup=passwordEnabled && Boolean(recoveryPending || inviteToken);
+      const switchMode=(mode:'password'|'magiclink'|'recovery')=>{
+        setFormMode(mode);setPassword('');setMessage('');setLinkSent(false);
+      };
+      const passwordField=<input aria-label="Password" placeholder="Password" type="password" autoComplete={setup?'new-password':'current-password'} required
+        minLength={setup?12:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)} />;
+      return <form className="login" onSubmit={async event=>{
+        event.preventDefault(); setBusy(true); setMessage('');
+        try {
+          if(setup) {
+            if(password!==confirmPassword) {setMessage('Passwords do not match.');return;}
+            await setAccountPassword(password,inviteToken || undefined);
+            setPassword('');setConfirmPassword('');setInviteToken('');
+            window.location.replace('/?signin=password_changed');
+          } else if(passwordEnabled && formMode==='password') {
+            await passwordLogin(email,password);
+            setPassword('');window.location.replace('/');
+          } else if(passwordEnabled && formMode==='recovery') {
+            await requestPasswordReset(email);
+            setLinkSent(true);setMessage('If this email is registered, a reset link will arrive. Open it in this same browser.');
+          } else {
+            await requestEmailCode(email);
+            setLinkSent(true);setMessage('Check your email for a one-time sign-in link.');
+          }
+        } catch(error) {
+          setMessage(error instanceof Error?error.message:'Sign-in failed. Try again.');
+        } finally {setBusy(false);}
+      }}>
+        {googleEnabled && !setup && !linkSent && formMode!=='recovery' && <>
+          <button type="button" className="google-signin" disabled={busy} onClick={()=>window.location.assign('/api/auth/google/start')}>Sign in with Google</button>
+          <span className="signin-divider">or continue with email</span>
+        </>}
+        {!setup && <input aria-label="Email" placeholder="Email address" type="email" autoComplete="email" required value={email}
+          readOnly={linkSent} onChange={e=>setEmail(e.target.value)} />}
+        {setup && <><p>Choose at least 12 characters. You’ll sign in again after saving your password.</p>{passwordField}
+          <input aria-label="Confirm password" placeholder="Confirm password" type="password" autoComplete="new-password" required minLength={12}
+            maxLength={128} value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} /></>}
+        {!setup && passwordEnabled && formMode==='password' && passwordField}
+        {!linkSent && <button type="submit" disabled={busy}>{busy?'Please wait…':setup?'Set password':formMode==='password'?'Sign in':formMode==='recovery'?'Send reset link':'Email me a sign-in link'}</button>}
+        {linkSent && <button type="button" disabled={busy} onClick={()=>{setLinkSent(false);setMessage('');}}>Change email or resend</button>}
+        {passwordEnabled && !setup && !linkSent && <div className="signin-options">
+          {formMode!=='password' && <button type="button" className="chip" disabled={busy} onClick={()=>switchMode('password')}>Use password</button>}
+          {formMode!=='magiclink' && <button type="button" className="chip" disabled={busy} onClick={()=>switchMode('magiclink')}>Use email link</button>}
+          {formMode!=='recovery' && <button type="button" className="chip" disabled={busy} onClick={()=>switchMode('recovery')}>Forgot or need a password?</button>}
+        </div>}
+        {setup && <button type="button" className="chip" disabled={busy} onClick={async()=>{
+          // Clear pending recovery cookies and any previous session.
+          try {await logout();window.location.replace('/');} catch {setMessage('Could not cancel. Try again.');}
+        }}>Cancel</button>}
+        {message && <p className="muted" role="status">{message}</p>}
+      </form>;
+    }
 
     async function onSubmit(event: FormEvent) {
       event.preventDefault();

@@ -75,6 +75,8 @@ class Fixture:
         self.data = slate(large)
         self.private = private
         self.signed_in = not private
+        self.password_enabled = False
+        self.recovery_pending = False
         self.hits = Counter()
         self.failures = {}
         self.held = {}
@@ -99,7 +101,7 @@ class Fixture:
         self.hits[path] += 1
         query = parse_qs(url.query)
         method = req.method
-        if method != "GET" and path not in {"ask", "ask/clear", "auth/email/request", "auth/email/link", "auth/logout"}:
+        if method != "GET" and path not in {"ask", "ask/clear", "auth/email/request", "auth/email/link", "auth/logout", "auth/password/login", "auth/password/request", "auth/password/complete"}:
             self.unexpected.append(f"{method} {path}")
             route.fulfill(status=405, body="Unexpected mutation")
             return
@@ -119,7 +121,14 @@ class Fixture:
         if path == "auth/status":
             self.reply(route, {"loginEnabled": self.private, "loopbackDev": not self.private,
                                "emailLoginEnabled": self.private, "emailLoginRequired": self.private,
+                               "googleLoginEnabled": self.private,
+                               "passwordLoginEnabled": self.password_enabled, "passwordRecoveryPending": self.recovery_pending,
                                "viewerName": "Fixture owner" if self.private and self.signed_in else ""})
+            return
+        if path == "auth/google/start":
+            # A local page simulates the provider returning after cancellation.
+            route.fulfill(status=200, content_type="text/html",
+                          body="<script>window.location.replace('/?signin=google_failed')</script>")
             return
         if path == "auth/email/request":
             assert req.post_data_json["email"] == "fixture@example.invalid"
@@ -130,8 +139,28 @@ class Fixture:
             self.signed_in = True
             self.reply(route, {"username": "Fixture owner"})
             return
+        if path == "auth/password/login":
+            assert req.post_data_json["email"] == "fixture@example.invalid"
+            if req.post_data_json["password"] != "fixture-long-password":
+                self.reply(route, {"detail": "Email or password is incorrect."}, 401)
+                return
+            self.signed_in = True
+            self.reply(route, {"username": "Fixture owner"})
+            return
+        if path == "auth/password/request":
+            assert req.post_data_json == {"email": "fixture@example.invalid"}
+            self.reply(route, {"ok": True})
+            return
+        if path == "auth/password/complete":
+            assert req.post_data_json["password"] == "fixture-long-password"
+            assert self.recovery_pending or req.post_data_json.get("inviteAccessToken") == "fixture-invite-token"
+            self.recovery_pending = False
+            self.signed_in = False
+            self.reply(route, {"ok": True})
+            return
         if path == "auth/logout":
             self.signed_in = False
+            self.recovery_pending = False
             self.reply(route, {"ok": True})
             return
         if self.private and not self.signed_in and path != "push/config":
@@ -196,7 +225,15 @@ def make_page(browser, *, width=390, height=844, mobile=False, large=False, priv
 
 
 def no_overflow(page):
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Horizontal overflow"
+    dimensions = page.evaluate("""() => ({
+        scroll: document.documentElement.scrollWidth, viewport: window.innerWidth,
+        offenders: [...document.querySelectorAll('body *')].filter(el => {
+            const r=el.getBoundingClientRect();
+            return r.right > window.innerWidth + 1 || r.left < -1;
+        }).slice(0,12).map(el => ({tag:el.tagName,className:String(el.className),
+            left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right}))
+    })""")
+    assert dimensions["scroll"] <= dimensions["viewport"], f"Horizontal overflow: {dimensions}"
 
 
 def snapshot(page, name, reset_scroll=True):
@@ -844,7 +881,14 @@ def auth_and_accessibility(browser):
         expect(page.get_by_role("navigation")).to_have_count(0)
         assert not f.hits["slate"] and not f.hits["push/config"]
         page.screenshot(path=str(OUT / "welcome-320.png"))
+
+        google = page.get_by_role("button", name="Sign in with Google")
+        expect(google).to_be_visible()
+        assert google.bounding_box()["height"] >= 44
         no_overflow(page)
+        google.click()
+        expect(page.get_by_text("Google sign-in did not complete. Try again or use your email.")).to_be_visible()
+        assert f.hits["auth/google/start"] == 1 and "google_failed" not in page.url
         page.get_by_role("textbox", name="Email").fill("fixture@example.invalid")
         page.get_by_role("button", name="Email me a sign-in link").click()
         expect(page.get_by_text("Check your email for a one-time sign-in link.")).to_be_visible()
@@ -915,6 +959,73 @@ def auth_and_accessibility(browser):
         ctx.close()
 
 
+
+def password_auth(browser):
+    ctx, page, f = make_page(browser, width=320, height=720, mobile=True, private=True)
+    f.password_enabled = True
+    try:
+        page.goto(ORIGIN + "/games")
+        expect(page.get_by_role("heading", name="Sign in to Juju")).to_be_visible()
+        expect(page.get_by_label("Password", exact=True)).to_be_visible()
+        expect(page.get_by_role("button",name="Sign in with Google")).to_be_visible()
+        assert not f.hits["slate"] and not f.hits["push/config"]
+        no_overflow(page)
+        page.get_by_label("Email",exact=True).fill("fixture@example.invalid")
+        page.get_by_label("Password",exact=True).fill("wrong")
+        page.get_by_role("button",name="Sign in",exact=True).click()
+        expect(page.get_by_text("Email or password is incorrect.")).to_be_visible()
+        assert not f.hits["slate"]
+        page.get_by_role("button",name="Use email link").click()
+        expect(page.get_by_role("button",name="Email me a sign-in link")).to_be_visible()
+        page.get_by_role("button",name="Forgot or need a password?").click()
+        expect(page.get_by_role("heading",name="Reset your password")).to_be_visible()
+        page.get_by_role("button",name="Send reset link").click()
+        expect(page.get_by_text("If this email is registered",exact=False)).to_be_visible()
+        assert f.hits["auth/password/request"] == 1
+        # Browser callback is verified by backend tests; simulate its clean
+        # redirect plus HTTP-only pending-recovery cookie state here.
+        f.recovery_pending = True
+        page.goto(ORIGIN + "/?signin=password_reset")
+        expect(page.get_by_role("heading",name="Set your password")).to_be_visible()
+        assert "signin=" not in page.url
+        assert not f.hits["slate"]
+        page.get_by_label("Password",exact=True).fill("fixture-long-password")
+        page.get_by_label("Confirm password",exact=True).fill("fixture-other-password")
+        page.get_by_role("button",name="Set password").click()
+        expect(page.get_by_text("Passwords do not match.")).to_be_visible()
+        assert not f.hits["auth/password/complete"]
+        page.get_by_label("Confirm password",exact=True).fill("fixture-long-password")
+        page.get_by_role("button",name="Set password").click()
+        expect(page.get_by_text("Password saved. Sign in with your email and new password.")).to_be_visible()
+        assert f.hits["auth/password/complete"] == 1 and not f.hits["slate"]
+        # Admin invite is a transient setup credential, not a signed-in app
+        # session. The fragment disappears before rendering the form.
+        page.goto(ORIGIN + "/#access_token=fixture-invite-token&refresh_token=private-fixture&type=invite")
+        expect(page.get_by_role("heading",name="Set your password")).to_be_visible()
+        assert "access_token" not in page.url and "refresh_token" not in page.url
+        assert not f.hits["slate"]
+        assert page.evaluate("!Object.values(localStorage).some(v=>v.includes('fixture-invite-token'))")
+        page.get_by_label("Password",exact=True).fill("fixture-long-password")
+        page.get_by_label("Confirm password",exact=True).fill("fixture-long-password")
+        page.get_by_role("button",name="Set password").click()
+        expect(page.get_by_text("Password saved. Sign in with your email and new password.")).to_be_visible()
+        page.get_by_label("Email",exact=True).fill("fixture@example.invalid")
+        page.get_by_label("Password",exact=True).fill("fixture-long-password")
+        page.get_by_role("button",name="Sign in",exact=True).click()
+        expect(page.get_by_role("button",name="Sign out")).to_be_visible()
+        expect(page.get_by_role("heading",name="Today",exact=True)).to_be_visible()
+        assert f.hits["auth/password/login"] == 2
+        page.get_by_role("button",name="Sign out").click()
+        expect(page.get_by_role("heading",name="Sign in to Juju")).to_be_visible()
+        no_overflow(page)
+        f.check()
+    except Exception:
+        page.screenshot(path=str(OUT / "password-auth-failure.png"), animations="disabled")
+        raise
+    finally:
+        ctx.close()
+
+
 def main():
     with sync_playwright() as p:
         for name in ("chromium", "webkit"):
@@ -937,6 +1048,7 @@ def main():
                 season_comparison(browser)
                 archived_team_form(browser)
                 auth_and_accessibility(browser)
+                password_auth(browser)
                 print(f"PASS {name}: 66-game slate, lazy detail, cache, failures, timeout, coverage, watchlist, scoped chat, email auth, keyboard and touch targets", flush=True)
             finally:
                 browser.close()

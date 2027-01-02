@@ -93,6 +93,18 @@ export function exchangeEmailLink(accessToken: string): Promise<{ username: stri
   return request('/api/auth/email/link', { method: 'POST', body: JSON.stringify({ accessToken }) });
 }
 
+export function passwordLogin(email: string, password: string): Promise<{username:string}> {
+  return request('/api/auth/password/login',{method:'POST',body:JSON.stringify({email,password})});
+}
+
+export function requestPasswordReset(email: string): Promise<{ok:boolean}> {
+  return request('/api/auth/password/request',{method:'POST',body:JSON.stringify({email})});
+}
+
+export function setAccountPassword(password:string, inviteAccessToken?:string):Promise<{ok:boolean}> {
+  return request('/api/auth/password/complete',{method:'POST',body:JSON.stringify({password,inviteAccessToken})});
+}
+
 export function logout(): Promise<{ ok: boolean }> {
   return request('/api/auth/logout', { method: 'POST' });
 }
@@ -100,6 +112,9 @@ export function logout(): Promise<{ ok: boolean }> {
 export function authStatus(): Promise<{
   loginEnabled: boolean;
   emailLoginEnabled?: boolean;
+  googleLoginEnabled?: boolean;
+  passwordLoginEnabled?: boolean;
+  passwordRecoveryPending?: boolean;
   emailLoginRequired?: boolean;
   loopbackDev: boolean;
   hostedSignIn?: boolean;

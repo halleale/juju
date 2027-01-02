@@ -25,4 +25,6 @@ fi
 if [[ "${JUJU_RUNTIME_ROLE:-}" == "web" ]]; then
   "$PYTHON" -m backend.runtime_preflight
 fi
-exec "$PYTHON" -m uvicorn backend.api:app --host 0.0.0.0 --port "$PORT"
+# Authentication callbacks carry single-use PKCE codes in the URL. Avoid
+# writing them to Uvicorn access logs; application diagnostics remain enabled.
+exec "$PYTHON" -m uvicorn backend.api:app --host 0.0.0.0 --port "$PORT" --no-access-log
