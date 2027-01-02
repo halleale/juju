@@ -108,6 +108,13 @@ class Reader:
         snapshots = self.asof('agent-decision','nfl',cutoff,1024)
         item = next((i for i in snapshots if i['data'].get('decisionKey') == row.get('decisionKey')
                      and same_game(i['data'],row)),None)
+        # The original saved brief can predate kickoff by days. Prefer an
+        # exact pre-scan recheck, retaining the original flag for comparison.
+        checks = self.asof('nfl-pregame-flags', row['eventId'], cutoff, 8)
+        latest = next((i for i in checks if same_game(i['data'],row)), None)
+        if latest and (not item or timestamp(latest['ingestedAt']) >= timestamp(item['ingestedAt'])):
+            item = latest
+        snapshots = snapshots + checks
         if not item:
             return missing('nfl_player_status_receipt_missing')
         stored = timestamp(item['ingestedAt'])
@@ -119,7 +126,35 @@ class Reader:
                     and e.get('status') in {'Out','Doubtful','Questionable'} and e.get('team') in (row['home'],row['away'])
                     and isinstance(e.get('player'),str) and e['player']):
                 entries.append({k:e.get(k) for k in ('team','player','status','position','checkedAt')})
-        return self._listed(row,entries,'flagged_rows_only',SOURCE,[ref(item)]) if entries else missing('nfl_status_missing_or_stale')
+        if not entries:
+            return missing('nfl_status_missing_or_stale')
+        result = self._listed(row,entries,'flagged_rows_only',SOURCE,[ref(item)])
+        for player in result.get('players', []):
+            if player.get('position') != 'QB':
+                continue
+            current = timestamp(player['checkedAt'])
+            # Same player, team, fixture and publisher. An omitted name proves nothing.
+            history = []
+            for old in snapshots:
+                received = timestamp(old['ingestedAt'])
+                if received >= current or not same_game(old['data'], row):
+                    continue
+                for e in old['data'].get('evidence') or []:
+                    seen = timestamp(e.get('checkedAt')) if isinstance(e,dict) else None
+                    if (seen and cutoff-timedelta(days=7) <= seen <= received
+                            and e.get('sourceUrl') == SOURCE and e.get('kind') == 'availability'
+                            and e.get('position') == 'QB' and e.get('player') == player['player']
+                            and e.get('team') == player['team']
+                            and e.get('status') in ('Out','Doubtful','Questionable')):
+                        history.append((seen, e['status'], old))
+            if history:
+                latest = max(h[0] for h in history)
+                statuses = {h[1] for h in history if h[0] == latest}
+                if len(statuses) == 1:
+                    player['priorFlag'] = statuses.pop()
+                    prior = next(h[2] for h in history if h[0] == latest)
+                    result['receipts'].append(ref(prior, latest.isoformat()))
+        return result
 
     def _nba_availability(self,row,cutoff):
         from .nba_injuries import PDF, ET, TEAMS, STATE, matched_report
@@ -216,18 +251,31 @@ class Reader:
                     and isinstance(p.get('player'),str) and numeric(p.get('minutes'),0,48)):
                 grouped[(p['team'],p['player'])].append(p)
         # Exact source name only. No inferred replacement or impact coefficient.
+        def source_name(name):
+            if rotation and name.count(',') == 1:
+                last, first = name.split(',')
+                return first.strip()+' '+last.strip()
+            return name
+        flagged = defaultdict(set)
+        for p in out['players']:
+            if p['status'] != 'Available':
+                flagged[p['team']].add(source_name(p['player']))
         count = 0
         for player in out['players']:
-            name = player['player']
-            if rotation and name.count(',')==1:
-                last,first = name.split(',')
-                name = first.strip()+' '+last.strip()
+            name = source_name(player['player'])
             vals = grouped[(player['team'],name)]
             if len(vals) == 1:
                 player['observedAverageMinutes'] = vals[0]['minutes']
                 starts = vals[0].get('startsLastFive')
                 if rotation and type(starts) is int and 0 <= starts <= 5:
                     player['startsLastFive'] = starts
+                if rotation and player['status'] == 'Out':
+                    from .rotation_signals import minutes_gain
+                    teammates = [v[0] for (team,_),v in grouped.items()
+                                 if team == player['team'] and len(v) == 1]
+                    gain = minutes_gain(vals[0], teammates, flagged[player['team']])
+                    if gain is not None:
+                        player['teammateMinutesGain'] = gain
                 count += 1
         out['minutesStatus'] = 'partial' if count else 'unmatched'
         out['minutesMatchedPlayers'] = count

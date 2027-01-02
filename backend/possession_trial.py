@@ -47,12 +47,25 @@ def trial(row, now):
         return None
 
 
-def scores(pairs):
-    """Use audited final grades and only alternatives saved at registration."""
+def scores(pairs, *, retrospective=False):
+    """Keep reconstructed alternatives strictly separate from pregame trials."""
     rows = []
     for row, frozen, grade in pairs:
         saved = row.get('possessionTrial')
-        if not saved or grade['settlement'] not in ('cover','loss') or saved != trial(row,frozen):
+        if grade['settlement'] not in ('cover','loss'):
+            continue
+        if retrospective:
+            if 'possessionTrial' in row:
+                continue  # Never reconstruct a missing or corrupted saved value.
+            from .providers import timestamp
+            site = row.get('neutralSite') or {}
+            at = timestamp(site.get('observedAt')) if isinstance(site, dict) else None
+            if not at or at > frozen:
+                continue
+            saved = trial(row, frozen)
+            if not saved or at > timestamp(row['pregameFeatures']['asOf']):
+                continue
+        elif not saved or saved != trial(row, frozen):
             continue
         comparison = row['modelComparison']
         if any(grade.get(k)!=v for k,v in comparison['offer'].items()):
@@ -61,6 +74,8 @@ def scores(pairs):
         rows.append([(p-y)**2 for p in (saved['cover'],comparison['primaryProbability'],
                                        comparison['marketProbability'])])
     result = dict(version=VERSION, games=len(rows), promotionEligible=False)
+    if retrospective:
+        result['retrospective'] = True
     if rows:
         result.update({k:sum(v)/len(rows) for k,v in zip(
             ('trialBrier','currentBrier','marketBrier'),zip(*rows))})

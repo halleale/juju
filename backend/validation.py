@@ -250,6 +250,7 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
     push_by_version = {}
     forecasted = pending = pushes = invalid_grades = 0
     experiment_pairs = []
+    packet_counts = Counter()
     experiment_frozen = 0
     from .model_experiments import verified_comparison
     from .pregame_features import verified_packet, market_label_offer, FACTORS
@@ -259,6 +260,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         row = item['data']
         packet = verified_packet(row,timestamp(item['ingestedAt']))
         feature_audit.observe(row,packet)
+        if owner_history is not None and packet:
+            from .signal_coverage import observe
+            observe(packet_counts, league, packet['factors'])
         forecast = row.get('status') in EVALUATED
         if not forecast:
             abstentions[row.get('reason') or 'unknown'] += 1
@@ -343,8 +347,10 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
     if owner_history is not None:
         from .forecast_status import history
         owner_history[league] = history(rows, experiment_pairs, grade_counts, now)
+        owner_history[league]['signalCoverage'] = dict(packet_counts)
         if league in ('nba','ncaab'):
             from .possession_trial import scores
+            owner_history[league]['possessionReplay'] = scores(experiment_pairs, retrospective=True)
             owner_history[league]['possessionTrial'] = scores(experiment_pairs)
     for (version, fingerprint), terms in sorted(rows_by_version.items()):
         metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))

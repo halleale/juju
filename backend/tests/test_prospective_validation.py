@@ -63,7 +63,23 @@ class ProspectiveTests(TestCase):
         pairs = [(row,self.now,grade)]
         self.assertEqual(scores(pairs)['games'],1)
         self.assertAlmostEqual(scores(pairs)['trialBrier'],row['possessionTrial']['cover']**2)
+        self.assertEqual(scores(pairs, retrospective=True)['games'],0)
+        earlier = dict(row)
+        earlier.pop('possessionTrial')
+        replay = [(earlier, self.now, grade)]
+        self.assertEqual(scores(replay)['games'],0)
+        result = scores(replay, retrospective=True)
+        self.assertTrue(result['retrospective'])
+        self.assertFalse(result['promotionEligible'])
+        self.assertEqual(result['trialBrier'],scores(pairs)['trialBrier'])
+        self.assertNotIn('possessionTrial',earlier)
+        for key, change in [('neutralSite',dict(earlier['neutralSite'],observedAt=self.tip.isoformat())),
+                            ('possessionTrial',None),('pregameFeatures',{}),('modelComparison',{})]:
+            altered = dict(earlier, **{key:change})
+            self.assertEqual(scores([(altered,self.now,grade)], retrospective=True)['games'],0)
+        self.assertEqual(scores([(earlier,self.now,dict(grade,line=42.5))],retrospective=True)['games'],0)
         grade['settlement']='push'
+        self.assertEqual(scores(replay,retrospective=True)['games'],0)
         self.assertEqual(scores(pairs)['games'],0)
         grade['settlement']='cover'
         row['possessionTrial']['cover']=0

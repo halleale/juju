@@ -151,3 +151,47 @@ class NFLSignals(TestCase):
         self.assertTrue(all(c['baseline']=='market_only' for c in comparisons))
         self.assertTrue({'spreadVsMedian','sameLineNoVigGap','rushMatchup','interceptionMatchup',
                          'opponent_adjusted_passing','recent_sack_rate_matchup'} <= {c['signal'] for c in comparisons})
+
+    def test_qb_change_requires_two_prior_same_player_receipts(self):
+        from backend.injuries import SOURCE
+        game = dict(self.game, decisionKey='current')
+        def save(key, minutes, status, player='Test QB', source=SOURCE):
+            checked = self.now-timedelta(minutes=minutes)
+            entry = dict(kind='availability', team=game['home'], player=player, position='QB',
+                         status=status, checkedAt=checked.isoformat(), sourceUrl=source)
+            self.db.save('agent-decision','nfl',dict(game, decisionKey=key, evidence=[entry]), checked)
+        def measure():
+            receipt = Reader(self.db,'nfl').availability(game,self.now)
+            f = dict(availability=receipt,market={},efficiency={},turnaround={})
+            row = dict(game,features=dict(factors=f),exactOffer=dict(selection=game['away']))
+            return dict(signals(row)).get('trackedQbOutChange')
+        save('current',2,'Out')
+        save('other',5,'Questionable',player='Other QB')
+        save('late',-5,'Doubtful')
+        save('bad',8,'Out',source='https://invalid.example')
+        self.assertIsNone(measure())
+        save('before',30,'Questionable')
+        self.assertEqual(measure(),-1)
+        save('conflict',30,'Out')
+        self.assertIsNone(measure())
+
+    def test_rescan_replaces_older_flag_only_after_receipt(self):
+        from backend.injuries import capture_flags, SOURCE
+        game = dict(self.game, decisionKey='original')
+        old = self.now-timedelta(hours=3)
+        entry = dict(kind='availability',team=game['home'],player='A QB',status='Questionable',
+                     position='QB',checkedAt=old.isoformat(),sourceUrl=SOURCE)
+        self.db.save('agent-decision','nfl',dict(game,evidence=[entry]),old)
+        report = dict(checkedAt=self.now.isoformat(),entries=[dict(teamName=game['home'],player='A QB',
+                                                                   status='Out',position='QB')])
+        with patch('backend.injuries.InjuryReader.check',return_value=report) as check:
+            self.assertEqual(capture_flags(self.client,[game],lambda:False),0)
+            check.assert_not_called()
+            self.assertEqual(capture_flags(self.client,[game],lambda:True),1)
+        def flags(row,delta):
+            return Reader(self.db,'nfl').availability(row,self.now+timedelta(seconds=delta))
+        self.assertEqual(flags(game,-1)['status'],'unavailable')
+        self.assertEqual(flags(game,901)['status'],'unavailable')
+        self.assertEqual(flags(dict(game,away='Other'),0)['status'],'unavailable')
+        player = flags(game,0)['players'][0]
+        self.assertEqual((player['status'],player['priorFlag']),('Out','Questionable'))

@@ -322,6 +322,10 @@ export type ForecastHistory = Record<string,{
   counts:Record<'lean'|'pass',ReviewCounts>;
   total:number;
   excluded:number;
+  signalCoverage?:{packets?:number; absences?:number; matchedAbsences?:number; rotationComparisons?:number;
+    paceAndEfficiency?:number; quarterbackFlags?:number; quarterbackChanges?:number; quarterbacksOut?:number; windMatchups?:number};
+  possessionReplay?:{games:number;retrospective:true;promotionEligible:false;
+    trialBrier?:number;currentBrier?:number;marketBrier?:number};
   possessionTrial?:{games:number;version:string;promotionEligible:false;
     trialBrier?:number;currentBrier?:number;marketBrier?:number};
   comparison?:Partial<Record<'all'|'favorite'|'underdog'|'even',{

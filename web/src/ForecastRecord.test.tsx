@@ -40,3 +40,19 @@ describe('private forecast history',()=>{
     expect(html).not.toContain('Model cover');
   });
 });
+
+it('keeps historical scores and pregame data coverage separate from saved trials',()=>{
+  const group={counts:{lean:{},pass:{}},total:0,excluded:0,skipped:{},recent:[]};
+  const replay={games:22,retrospective:true as const,promotionEligible:false as const,
+    trialBrier:.267,currentBrier:.2658,marketBrier:.2497};
+  const html=renderToStaticMarkup(<ForecastRecord history={{ncaab:{...group,possessionReplay:replay,
+    signalCoverage:{packets:27,paceAndEfficiency:22}}}}/>);
+  expect(html).toContain('Historical replay');
+  expect(html).toContain('Replay 0.2670');
+  expect(html).toContain('Pregame data coverage');
+  expect(html).not.toContain('Possession-based forecast test');
+  const nfl=renderToStaticMarkup(<ForecastRecord history={{nfl:{...group,signalCoverage:{
+    packets:1,quarterbackFlags:1,quarterbacksOut:0,windMatchups:0}}}}/>);
+  expect(nfl).toContain('Quarterback flags');
+  expect(nfl).not.toContain('undefined');
+});
