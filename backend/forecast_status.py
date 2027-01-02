@@ -5,6 +5,11 @@ from .validation import EVALUATED, PROTOCOL
 from .web_research import matches_game
 
 REASONS = {
+    'schedule_market_conflict': 'The schedule and market records could not be matched uniquely.',
+    'no_recent_spread_scan': 'No spread scan was available from the past 30 minutes.',
+    'no_matching_spread_in_scan': 'The latest saved spread scan had no matching matchup.',
+    'spread_scan_outside_window': 'The spread scan fell outside the 60–75 minute forecast window.',
+    'spread_without_saved_brief': 'The scan listed a spread but no matching brief was saved.',
     'no_saved_brief': 'No matchup brief was saved in time.',
     'cutoff_window_missed': 'The pregame check missed its window.',
     'neutral_site_unverified': 'The home or neutral venue could not be confirmed.',

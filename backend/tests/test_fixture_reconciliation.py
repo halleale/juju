@@ -77,6 +77,51 @@ class ReconciliationTests(TestCase):
         self.assertEqual(report(self.db,'nba',self.tip)['ambiguousIdentity'],1)
         self.assertEqual(cadence_replay(self.db,self.tip)['games'],0)
 
+    def test_exact_tip_alias_listing_is_omitted_from_reports_only(self):
+        from backend.validation import report as validation_report
+        from backend.fixture_coverage import redundant_listings
+        market = dict(self.row, home='Georgia St Panthers', away='Southern Miss Golden Eagles',
+                      league='ncaab', fixtureSource='saved_brief', originalDecisionKey='saved',
+                      registeredAt=self.now.isoformat(), protocol=PROTOCOL,
+                      status='not_evaluated', reason='neutral_site_unverified')
+        public = dict(market, home='Georgia State Panthers', fixtureSource='public_scoreboard',
+                      eventId='espn:ncaab:123', originalDecisionKey=None, reason='no_saved_brief')
+        observe(self.db, [market,public], self.now)
+        for row in (market,public):
+            self.db.save('agent-validation-ncaab', row['eventId'], row, self.now)
+        result = validation_report(self.db,'ncaab',self.tip)
+        self.assertEqual(result['registeredGames'], 1)
+        self.assertEqual(result['duplicateScheduleListings'], 1)
+        self.assertEqual(result['abstentionReasons'], {'neutral_site_unverified':1})
+        self.assertEqual(result['fixtureCoverage']['observedGames'], 1)
+        self.assertEqual(len(self.db.recent('agent-validation-ncaab')), 2)
+        for change in (dict(offers=[{}]), dict(eventId='other'), dict(status='test_pass'),
+                       dict(home=market['away'],away=market['home']),
+                       dict(kickoff=(self.tip+timedelta(minutes=1)).isoformat())):
+            self.assertFalse(redundant_listings([dict(data=market),dict(data=dict(public, **change))], 'ncaab'))
+        self.assertFalse(redundant_listings([dict(data=r) for r in (market,public,market)], 'ncaab'))
+
+    def test_schedule_gap_uses_only_recent_matching_scans(self):
+        from backend.validation import _schedule_gap
+        tip = self.now+timedelta(minutes=65)
+        public = dict(self.public,kickoff=tip.isoformat())
+        quote = dict(self.row,market='Spread',kickoff=(tip+timedelta(minutes=11)).isoformat())
+        def gap(quotes, minutes=0, sample=False, rows=()):
+            snap = dict(ingestedAt=(self.now-timedelta(minutes=minutes)).isoformat(),
+                        data=dict(quotes=quotes, sample=sample))
+            return _schedule_gap(public, rows, snap, self.now)
+        brief = dict(quote,fixtureSource='saved_brief',kickoff=(tip+timedelta(minutes=10)).isoformat())
+        self.assertEqual(gap([quote],rows=[brief]), 'spread_scan_outside_window')
+        current = dict(quote,kickoff=tip.isoformat())
+        self.assertEqual(gap([current]), 'spread_without_saved_brief')
+        self.assertEqual(gap([current],rows=[brief]), 'schedule_market_conflict')
+        self.assertEqual(gap([current,dict(current,eventId='other')]), 'schedule_market_conflict')
+        self.assertEqual(gap([dict(current,away='Other')]), 'no_matching_spread_in_scan')
+        self.assertEqual(gap([dict(current,market='Total')]), 'no_matching_spread_in_scan')
+        for minutes in (-1,31):
+            self.assertEqual(gap([current],minutes), 'no_recent_spread_scan')
+        self.assertEqual(gap([current],sample=True), 'no_recent_spread_scan')
+
     def test_double_registration_and_unknown_alias_fail_closed(self):
         observe(self.db,[self.public,self.row],self.now)
         at = self.now+timedelta(minutes=20)
