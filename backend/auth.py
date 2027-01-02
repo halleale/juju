@@ -32,17 +32,18 @@ def auth_secret():
     return os.getenv('JUJU_AUTH_SECRET', '').strip()
 
 
-def issue_token(username, hours=12, method=None):
+def issue_token(username, hours=12, method=None, *, epoch=None):
     secret = auth_secret()
     if len(secret) < 32:
         raise ValueError('JUJU_AUTH_SECRET must be at least 32 characters.')
     now = datetime.now(timezone.utc)
     return jwt.encode({'sub': username, 'iat': int(now.timestamp()),
                        'exp': int((now + timedelta(hours=hours)).timestamp()),
-                       **({'auth_method': method} if method else {})}, secret, algorithm=JWT_ALG)
+                       **({'auth_method': method} if method else {}),
+                       **({'auth_epoch': epoch} if epoch is not None else {})}, secret, algorithm=JWT_ALG)
 
 
-def read_token(token, method=None):
+def read_token(token, method=None, *, epoch=None):
     secret = auth_secret()
     if not token or len(secret) < 32:
         return None
@@ -50,7 +51,7 @@ def read_token(token, method=None):
         payload = jwt.decode(token, secret, algorithms=[JWT_ALG])
     except jwt.PyJWTError:
         return None
-    if payload.get('auth_method') != method:
+    if payload.get('auth_method') != method or (epoch is not None and payload.get('auth_epoch') != epoch):
         return None
     username = payload.get('sub')
     return username if isinstance(username, str) and username else None
@@ -125,12 +126,20 @@ def is_operator(mode, subject):
 
 def identify(request):
     """Return (mode, subject) or (None, reason)."""
-    from .email_auth import configuration, mode as email_mode
+    from .email_auth import configuration, mode as email_mode, password_redirect, session_epoch
     if email_mode():
         config = configuration()
         if not config:
             return None, 'unconfigured'
-        subject = read_token(request.cookies.get(COOKIE, ''), method='supabase_otp')
+        token = request.cookies.get(COOKIE, '')
+        subject = read_token(token, method='supabase_otp')
+        if subject == config[3] and password_redirect():
+            # Once password auth is activated, verify the durable session
+            # generation on each protected request, not a mutable process cache.
+            try:
+                subject = read_token(token, method='supabase_otp', epoch=session_epoch(config))
+            except Exception:
+                return None, 'unconfigured'
         if subject == config[3]:
             return 'user', os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'
         return None, 'required'

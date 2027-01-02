@@ -532,3 +532,87 @@ Use only source observations available by capture. This join carries venue
 metadata only. Market and final matching continue to require exact identity.
 A model needs at least 20 verified games and three per team. Forecasts stay
 private. Do not rewrite previous registrations or infer venue from home labels.
+
+### Optional Google sign-in (owner-only staging)
+
+Use the existing Supabase project, confirmed owner UUID/email, and private
+signup settings. Create a dedicated Google Cloud OAuth **Web application**
+with an external testing audience limited to the owner. Request only the
+basic OpenID, email and profile scopes. Set the authorized JavaScript origin
+to the exact app HTTPS origin and the authorized redirect URI to the project's
+`https://<project-ref>.supabase.co/auth/v1/callback`. Configure its client ID
+and secret in Supabase Auth's Google provider settings, never in this repo
+or the web runtime. Keep public signups and anonymous access disabled.
+
+In Supabase Auth URL configuration, add the exact application callback
+`https://<app-host>/api/auth/google/callback` (no wildcard). Keep the existing
+site URL and email login fallback. Set `JUJU_GOOGLE_OAUTH_ENABLED=1` and
+`JUJU_GOOGLE_REDIRECT_URL` to that exact URL on the **web** service only, after
+provider setup is verified. No Google credentials are required in Railway.
+
+The browser redirects through Supabase and Google using PKCE. The verifier
+is kept in a short-lived secure HttpOnly cookie. The server exchanges the
+one-time code against the configured project's Auth endpoint, checks the
+existing owner UUID, confirmed email and Google identity, and issues the same
+secure Juju session cookie used by email sign-in. No OAuth tokens are stored
+in browser storage. Wrong accounts and canceled/expired flows fail closed.
+
+Before enabling, verify callback configuration, then test from a real iPhone
+with the owner's Google account, account chooser cancellation, logout,
+another account denied, and the existing email path. Disable the flag if
+Google configuration or hosted verification is not complete.
+
+### Optional email/password sign-in and owner invitation/recovery
+
+Password authentication is independently **off by default**. Keep the existing
+Supabase owner UUID/email and magic-link mode, enable the email Auth provider,
+ensure email confirmation is required, and keep public signups and anonymous
+sign-in disabled. There is no public registration API or additional user
+admission in this release.
+
+1. In Supabase Auth URL configuration, allowlist the exact
+   `https://<app-host>/api/auth/password/callback` (no wildcard).
+   Keep the existing Site URL and the default magic-link and recovery
+   templates. The default recovery template uses the provider's confirmation
+   link; no custom template is required for owner password reset.
+2. On the **web** service only, set `JUJU_PASSWORD_AUTH_ENABLED=1` and
+   `JUJU_PASSWORD_RECOVERY_REDIRECT_URL` to that exact HTTPS callback.
+   The frontend then shows email/password, email-link sign-in and a reset or
+   initial-password setup option. There is no app-side password store.
+3. For an already provisioned owner, choose the reset/setup option, open the
+   link **in the same browser** used to request it (PKCE verifier cookie lasts
+   one hour; returned authorization code is short-lived), and choose a
+   password of at least 12 characters. The server exchanges the one-use code,
+   verifies the pinned confirmed Supabase identity and updates the password.
+   No provider tokens are sent to or persisted by the web UI during recovery.
+   An admin-issued invite for the pre-provisioned owner also supports the
+   default implicit invite link. Its access token is held only in component
+   memory after the fragment is removed; the backend verifies the same pinned
+   UUID and confirmed email before accepting the password.
+4. Password changes rotate the durable Juju session generation stored as a
+   small private snapshot before mutating the provider password; existing Juju
+   cookies no longer authorize requests. The current cookie is also cleared.
+   Enabling password authentication intentionally requires a fresh sign-in
+   once, since old staging cookies lack a generation. If you roll back by
+   disabling the password flag, simultaneously rotate `JUJU_AUTH_SECRET`
+   to prevent a pre-activation cookie from becoming valid again.
+   Generation checks add one narrow DB read per authenticated request; watch
+   database latency and bandwidth before beta expansion.
+5. Use an owner iPhone to verify successful login, a wrong password, reset
+   mail and callback, expired/reused link, email-link fallback, logout, and
+   old-cookie rejection. Google requires the separate provider configuration
+   above. No successful mock test proves hosted email delivery or OAuth.
+
+The Supabase built-in SMTP service is restricted to organization members and
+has a low sending limit; configure approved custom SMTP before inviting
+external testers. Verify provider rate limits, CAPTCHA/bot protection,
+password strength/leaked-password policy, account lifecycle, per-user
+authorization, independent settings and session revocation before widening
+admission. For admin-invited external testers, implement and test an explicit
+allowlist of immutable account IDs and account-scoped access instead of
+replacing the pinned owner with an arbitrary email match. Do not invite
+additional users or enable public signups merely by setting these flags.
+
+References: Supabase password flow
+https://supabase.com/docs/guides/auth/passwords and PKCE
+https://supabase.com/docs/guides/auth/sessions/pkce-flow .
