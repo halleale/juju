@@ -810,6 +810,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .welcome {
   min-height: 100svh;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 24px 16px;
   background: radial-gradient(ellipse at top, #173449, transparent 65%);
@@ -818,7 +819,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .welcome .brand { font-size: 32px; margin-bottom: 32px; }
 .welcome h1 { font-size: 24px; letter-spacing: -.03em; margin: 0 0 10px; }
 .welcome p { color: var(--body); line-height: 1.5; overflow-wrap: anywhere; }
-.welcome .login { display: grid; gap: 12px; margin-top: 24px; }
+.welcome .login { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; margin-top: 24px; }
 .welcome .login input { width: 100%; min-width: 0; font-size: 16px; }
 .welcome .login [role=status] { color: var(--accent); margin: 0; }
 
@@ -887,7 +888,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 
 .login button.google-signin { background:#fff; color:#1f1f1f; border:1px solid #747775; font-weight:600; }
 .login button.google-signin:focus-visible { outline:2px solid #4285f4; outline-offset:2px; }
-.signin-divider { color:var(--muted); font-size:12px; }
+.signin-divider { color:var(--dim); font-size:12px; }
 
-.signin-options {display:flex; gap:8px; flex-wrap:wrap;}
-.welcome .login button {min-height:44px;}
+.signin-options {display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:8px;}
+.welcome .login button {min-height:44px; min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere;}

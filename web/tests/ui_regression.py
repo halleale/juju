@@ -225,7 +225,15 @@ def make_page(browser, *, width=390, height=844, mobile=False, large=False, priv
 
 
 def no_overflow(page):
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Horizontal overflow"
+    dimensions = page.evaluate("""() => ({
+        scroll: document.documentElement.scrollWidth, viewport: window.innerWidth,
+        offenders: [...document.querySelectorAll('body *')].filter(el => {
+            const r=el.getBoundingClientRect();
+            return r.right > window.innerWidth + 1 || r.left < -1;
+        }).slice(0,12).map(el => ({tag:el.tagName,className:String(el.className),
+            left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right}))
+    })""")
+    assert dimensions["scroll"] <= dimensions["viewport"], f"Horizontal overflow: {dimensions}"
 
 
 def snapshot(page, name, reset_scroll=True):
@@ -1011,6 +1019,9 @@ def password_auth(browser):
         expect(page.get_by_role("heading",name="Sign in to Juju")).to_be_visible()
         no_overflow(page)
         f.check()
+    except Exception:
+        page.screenshot(path=str(OUT / "password-auth-failure.png"), animations="disabled")
+        raise
     finally:
         ctx.close()
 
