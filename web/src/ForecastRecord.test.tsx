@@ -26,6 +26,15 @@ describe('private forecast history',()=>{
     expect(html).toContain('Underdogs');
     expect(html).not.toContain('Favorites');
   });
+  it('compares the pregame consensus against matched controls',()=>{
+    const group={counts:{lean:{},pass:{}},total:3,excluded:0,skipped:{},recent:[]};
+    const trial={version:'test',games:3,slateDays:2,moved:2,reduced:1,promotionEligible:false as const,
+      brier:{trial:.24,market:.25,current:.26,quarter:.255}};
+    const html=renderToStaticMarkup(<ForecastRecord history={{nba:{...group,consensusTrial:trial}}}/>);
+    expect(html).toContain('Test 0.2400 · Market 0.2500 · Current 0.2600 · 25% blend 0.2550');
+    expect(html).toContain('2 of 3 games');
+    expect(renderToStaticMarkup(<ForecastRecord history={{nba:group}}/>)).not.toContain('Market consensus test');
+  });
   it('shows the private trial only for comparable grades',()=>{
     const group={counts:{lean:{},pass:{}},total:0,excluded:0,skipped:{},recent:[]};
     const trial={games:1,version:'test',promotionEligible:false as const,trialBrier:.24,currentBrier:.25,marketBrier:.26};
