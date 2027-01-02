@@ -89,3 +89,25 @@ class DispatchTests(TestCase):
         self.assertEqual(forecast_wait(self.db, self.now), 900)
         self.games['ncaab'] = [5]
         self.assertEqual(forecast_wait(self.db, self.now), 0)
+
+    def test_nfl_refresh_shares_one_public_request_and_protects_deadlines(self):
+        from backend.worker import _pregame_reports
+        from backend.injuries import SOURCE
+        client = Mock(store=self.db, clock=lambda:self.now)
+        client.transport.return_value = (b'', {})
+        def schedule(provider,league):
+            item = self.schedule(provider,league)
+            for i,event in enumerate(item['data']['events']):
+                event.update(eventId=str(i),home='Home',away='Away')
+            return item
+        self.db.latest.side_effect = schedule
+        self.games['nfl'] = [65,70]
+        self.games['nba'] = [61]
+        _pregame_reports(client,{})
+        client.transport.assert_not_called()
+        self.games['nba'] = []
+        receipt = {}
+        _pregame_reports(client,receipt)
+        client.transport.assert_called_once_with(SOURCE)
+        self.assertEqual(receipt['nflPregameReports'],0)
+        self.db.save.assert_not_called()

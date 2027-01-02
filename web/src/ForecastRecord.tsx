@@ -14,6 +14,8 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
   if (!group) return null;
   const {lean,pass}=group.counts;
   const trial=group.possessionTrial;
+  const replay=group.possessionReplay;
+  const coverage=group.signalCoverage;
   const passes=Object.values(pass).reduce((a,b)=>a+b,0);
   const skips=Object.entries(group.skipped).sort((a,b)=>b[1]-a[1]);
   return <section className="panel forecast-record" aria-label="Owner forecast history">
@@ -50,6 +52,29 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
         <p>Same {trial.games} graded {trial.games===1?'game':'games'} across all three forecasts, including passes. Lower scores are better.</p>
         <p>Test {trial.trialBrier.toFixed(4)} · Current {trial.currentBrier.toFixed(4)} · Market {trial.marketBrier.toFixed(4)}</p>
         <p className="meta">The test uses team efficiency and pace. It does not affect picks.</p>
+      </details>}
+    {replay?.retrospective && replay.games>0 && replay.currentBrier!=null && replay.trialBrier!=null && replay.marketBrier!=null &&
+      <details key={league+'-replay'}>
+        <summary>Historical replay · {replay.games} {replay.games===1?'game':'games'}</summary>
+        <p>We applied the pace and efficiency formula after the games using only information saved before tipoff. Games with a saved trial are excluded.</p>
+        <p>Replay {replay.trialBrier.toFixed(4)} · Original {replay.currentBrier.toFixed(4)} · Market {replay.marketBrier.toFixed(4)}</p>
+        <p className="meta">Lower Brier scores are better. This includes passes and excludes pushes. Replay results stay separate from pregame forecasts.</p>
+      </details>}
+    {coverage?.packets != null && coverage.packets>0 &&
+      <details key={league+'-coverage'}>
+        <summary>Pregame data coverage · {coverage.packets} {coverage.packets===1?'game':'games'}</summary>
+        <p className="meta">Games with verified pregame records, including ungraded games. Missing reports leave player status unknown.</p>
+        {league==='nfl' ? <>
+          <p>Quarterback flags · {coverage.quarterbackFlags} games, including {coverage.quarterbacksOut} with a QB listed out.</p>
+          <p>Same quarterback with a changed injury designation · {coverage.quarterbackChanges ?? 0} games</p>
+          <p>Outdoor wind and passing data · {coverage.windMatchups} games</p>
+          <p className="meta">A flagged quarterback may be a backup.</p>
+        </> : <p>Both teams have pace and adjusted efficiency · {coverage.paceAndEfficiency} games</p>}
+        {league==='nba' && <>
+          <p>Of {coverage.absences} games with players listed out, {coverage.matchedAbsences} had both teams listed and recent minutes for every absence.</p>
+          <p>Single-absence rotation comparisons · {coverage.rotationComparisons} games</p>
+          <p className="meta">Compares teammate minutes in games a player played and missed over the last five. This does not predict the replacement lineup.</p>
+        </>}
       </details>}
     {skips.length>0 && <details key={league}>
       <summary>Skipped games · {skips.reduce((sum,[,n])=>sum+n,0)}</summary>

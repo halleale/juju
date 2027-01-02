@@ -91,7 +91,45 @@ class CoverageSignalsTest(TestCase):
         info = summarize('nba',schedule,players,self.now)['One']
         self.assertEqual(info['starterContinuity'],1)
         self.assertEqual(info['players'][0]['minutes'],30)
+        self.assertEqual(info['players'][0]['regulationMinutes'], [30]*5)
         self.assertEqual(info['players'][0]['startsLastFive'],5)
         self.assertEqual(info['players'][-1]['startsLastFive'],0)
         self.assertFalse(summarize('nba',schedule,players[1:],self.now))
         self.assertFalse(summarize('nba',schedule,players+players[:1],self.now))
+
+    def test_observed_minutes_gain_and_flagged_players(self):
+        from backend.rotation_signals import minutes_gain
+        team = self.ratings['teams']['One']['players']
+        player = team[0]
+        player.update(minutes=18, startsLastFive=3, regulationMinutes=[30,30,30,0,0])
+        other = dict(player='Other Player',minutes=17,regulationMinutes=[10,10,10,25,30])
+        team.append(other)
+        self.ratings['observedAt'] = self.now.isoformat()
+        self.assertEqual(minutes_gain(player,team,set()),17.5)
+        self.assertIsNone(minutes_gain(player,team,{'Other Player'}))
+        for invalid in ([30,30,30,30,0], [0]*5, [30]*2, [30,30,None,0,0]):
+            self.assertIsNone(minutes_gain(dict(player,regulationMinutes=invalid),team,set()))
+        self.db.save('nba-ratings','nba',self.ratings,self.now)
+        out = dict(bothTeamsListed=True,counts=dict(home={'Out':1},away={'Available':1}),receipts=[],
+                   players=[dict(team='One',player='Player, Test',status='Out')])
+        Reader(self.db,'nba')._attach_minutes(out,self.game,self.now)
+        self.assertEqual(out['players'][0]['teammateMinutesGain'],17.5)
+        factors = dict(availability=out,efficiency={},turnaround={},market={})
+        row = dict(self.game,features=dict(factors=factors),exactOffer=dict(selection='Two'))
+        self.assertEqual(dict(signals(row))['singleAbsenceTeammateGain'],-17.5)
+        out['players'].append(dict(team='Two',player='Another',status='Out'))
+        self.assertNotIn('singleAbsenceTeammateGain',dict(signals(row)))
+
+    def test_signal_coverage_distinguishes_unknown_from_listed_statuses(self):
+        from collections import Counter
+        from backend.signal_coverage import observe
+        counts = Counter()
+        observe(counts,'nfl',dict(availability={},efficiency={}))
+        observe(counts,'nfl',dict(availability=dict(players=[dict(position='QB',status='Questionable')]),
+                                  efficiency=dict(values=dict(passingWindInteraction=0))))
+        self.assertEqual(dict(counts),dict(packets=2,quarterbackFlags=1,quarterbackChanges=0,quarterbacksOut=0,windMatchups=1))
+        counts = Counter()
+        observe(counts,'nba',dict(availability=dict(players=[dict(status='Out')]),efficiency={}))
+        self.assertEqual(counts['absences'],1)
+        self.assertEqual(counts['matchedAbsences'],0)
+        self.assertEqual(counts['rotationComparisons'],0)

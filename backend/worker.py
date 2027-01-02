@@ -306,6 +306,7 @@ def _pregame_reports(client, receipt):
     from .shadow_cycle import WINDOW
     now = client.clock()
     due = {}
+    football = []
     for league in LEAGUES:
         snap = client.store.latest('provider-events',league)
         if not snap or snap['data'].get('sample'):
@@ -321,10 +322,18 @@ def _pregame_reports(client, receipt):
                 return
             if WINDOW[0] <= tip-now <= WINDOW[1]:
                 due[league] = min(due.get(league,tip),tip)
+                if league == 'nfl':
+                    football.append(event)
     if not due:
         return
     def room():
         return min(due.values())-client.clock() >= WINDOW[0]+timedelta(minutes=3)
+    if football and room():
+        try:
+            from .injuries import capture_flags
+            receipt['nflPregameReports'] = capture_flags(client,football,room)
+        except Exception:
+            receipt['nflPregameReports'] = 'unavailable'
     if 'nba' in due and room():
         try:
             day = due['nba'].astimezone(ET).date().isoformat()

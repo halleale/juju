@@ -27,6 +27,7 @@ def summarize(league,fixtures,players,now):
         if len(recent)!=5 or len({g[2] for g in recent})!=1:
             continue
         totals,names,lineups = defaultdict(float),defaultdict(set),[]
+        by_game = []
         for tip,event,team_id,score in recent:
             rows = boxes[event,team_id]
             starters = {r['athlete_id'] for r in rows if r['starter'] is True}
@@ -38,6 +39,8 @@ def summarize(league,fixtures,players,now):
             minutes = sum(r['minutes'] for r in rows)
             if not (230 if league=='nba' else 190)<=minutes<=330:
                 break
+            if league == 'nba':
+                by_game.append({r['athlete_id']: round(240*r['minutes']/minutes, 4) for r in rows})
             lineups.append(starters)
             for r in rows:
                 totals[r['athlete_id']]+=r['minutes']
@@ -48,6 +51,37 @@ def summarize(league,fixtures,players,now):
                             starterContinuity=sum(len(a&b) for a,b in zip(lineups,lineups[1:]))/20)
         if league=='nba':
             result[team]['players'] = [dict(team=team,player=next(iter(names[k])),minutes=v/5,
+                                           regulationMinutes=[box.get(k, 0) for box in by_game],
                                            startsLastFive=sum(k in lineup for lineup in lineups))
                                       for k,v in totals.items() if len(names[k])==1 and v<=240]
     return result
+
+
+def minutes_gain(player, teammates, unavailable):
+    """Largest observed teammate gain per 48 team minutes when this player didn't play.
+
+    Five matched boxes, at least two appearances and two non-appearances.
+    Observational only. A non-appearance says nothing about injury or roster status.
+    """
+    from .pregame_features import numeric
+    def valid(p):
+        games = p.get('regulationMinutes')
+        return (isinstance(games, list) and len(games) == 5
+                and all(numeric(x, 0, 50) for x in games))
+    if not valid(player):
+        return None
+    played = [i for i, m in enumerate(player['regulationMinutes']) if m > 0]
+    if len(played) not in (2, 3):
+        return None
+    gains = []
+    for other in teammates:
+        if (other['player'] == player['player'] or other['player'] in unavailable
+                or not valid(other)):
+            continue
+        games = other['regulationMinutes']
+        with_player = sum(games[i] for i in played)/len(played)
+        without = sum(m for i,m in enumerate(games) if i not in played)/(5-len(played))
+        gains.append(without-with_player)
+    if gains:
+        return round(max(0, max(gains)), 2)
+    return None

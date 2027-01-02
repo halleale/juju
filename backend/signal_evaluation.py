@@ -36,6 +36,12 @@ def signals(row):
     if prior.get('homeLineMovement') is not None:
         yield 'spreadChange', sign*prior['homeLineMovement']
     status = f['availability']
+    if row['league'] == 'nfl':
+        tracked = [p for p in status.get('players', []) if p.get('position') == 'QB' and p.get('priorFlag')]
+        if len(tracked) == 1:
+            qb = tracked[0]
+            direction = 1 if qb['team'] == row['home'] else -1
+            yield 'trackedQbOutChange', sign * direction * (int(qb['status']=='Out')-int(qb['priorFlag']=='Out'))
     if status.get('bothTeamsListed'):
         counts = status['counts']
         label = 'reportedOut' if row['league']=='ncaab' else 'listedOut'
@@ -46,6 +52,11 @@ def signals(row):
                 yield title, sign*sum(1 if p['team']==row['home'] else -1 for p in players)
         if row['league']=='nba' and status.get('minutesScope')=='last_five_team_games':
             absent = [p for p in status['players'] if p['status']=='Out']
+            # A single listed absence isolates the historical comparison.
+            # Multiple outs could attribute the same teammate's gain twice.
+            if len(absent) == 1 and 'teammateMinutesGain' in absent[0]:
+                direction = 1 if absent[0]['team'] == row['home'] else -1
+                yield 'singleAbsenceTeammateGain', sign * direction * absent[0]['teammateMinutesGain']
             if all('observedAverageMinutes' in p for p in absent):
                 yield 'listedOutMinutes', sign*sum(p['observedAverageMinutes']*(1 if p['team']==row['home'] else -1)
                                                    for p in absent)

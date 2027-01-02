@@ -89,3 +89,24 @@ class InjuryReader:
                 self.html = ''
             self.checked_at = self.clock()
         return parse_report(self.html, q, self.checked_at)
+
+
+def capture_flags(client, games, room):
+    """One public weekly report per slot, shared across imminent NFL games."""
+    reader = InjuryReader(client.clock, client.transport)
+    matched = 0
+    for game in games:
+        if not room():
+            break
+        if not all(isinstance(game.get(key), str) and game[key] for key in ('eventId','home','away','kickoff')):
+            continue
+        report = reader.check(game)
+        if not report:
+            continue
+        evidence = [dict(kind='availability', sourceUrl=SOURCE, checkedAt=report['checkedAt'],
+                         team=r['teamName'], position=r['position'], player=r['player'], status=r['status'])
+                    for r in report['entries']]
+        data = {key:game[key] for key in ('eventId','home','away','kickoff')}
+        client.store.save('nfl-pregame-flags',game['eventId'],dict(data,league='nfl',evidence=evidence),client.clock())
+        matched += 1
+    return matched
