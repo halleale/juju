@@ -235,6 +235,11 @@ def decisions(client, league, snap, prior, nba=None, injury_reader=None, venues=
             row['basketballResearch']=nba_rotation(row, db.latest('nba-minutes', event) or db.latest('nba-minutes', league))
         if league=='ncaab':
             row['basketballResearch']=college_context(row, db.latest('ncaab-ratings', event) or db.latest('ncaab-ratings', league))
+        if league in ('nba','ncaab'):
+            from .schedule_feed import court
+            site = court(db, row, timestamp(row['savedAt']))
+            if site and (row['basketballResearch'].get('neutralSite') or {}).get('status') != 'verified':
+                row['basketballResearch']['neutralSite'] = site
         row['nextCheck']=next_check(row)
         row['writeup']=narrative(row)
         row['reasoning']=grounded_brief(row)
@@ -325,41 +330,73 @@ def enrich_saved_college(client, visible, reader):
 
 
 
-def _refresh_league_odds(client, league, current):
+def _league_events(client, league, current, checks):
+    try:
+        return client.events(league)
+    except (ProviderError, ValueError, OSError, AttributeError):
+        events = ((current or {}).get('data') or {}).get('quotes') or []
+        checks[league] = 'schedule_unavailable'
+        return events
+
+
+def _refresh_league_odds(client, league, current, checks, prepared=None):
     from .poll_plan import league_poll_plan
     now = client.clock()
-    kickoffs = []
-    try:
-        kickoffs = [row['kickoff'] for row in client.events(league)]
-    except (ProviderError, ValueError, OSError, AttributeError):
-        kickoffs = [q.get('kickoff') for q in ((current or {}).get('data') or {}).get('quotes') or []]
+    if prepared is None:
+        events = _league_events(client, league, current, checks)
+        plan = league_poll_plan(now, [q.get('kickoff') for q in events], (current or {}).get('ingestedAt'))
+    else:
+        events, plan = prepared
     last_close = client.store.latest('odds', f'{league}:close')
-    plan = league_poll_plan(now, kickoffs, (current or {}).get('ingestedAt'))
-    if plan['kind'] == 'closing':
-        captured = timestamp((last_close or {}).get('ingestedAt'))
-        if captured and (now - captured).total_seconds() < plan['ttl']:
-            return current
-        pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=True)
-        return client.store.latest('odds', f'{league}:spreads') or pulled
-    if plan['skip']:
+    closing = plan['kind'] == 'closing'
+    captured = timestamp((last_close or {}).get('ingestedAt'))
+    if plan['skip'] or (closing and captured and (now - captured).total_seconds() < plan['ttl']):
+        checks.setdefault(league, plan['reason'] if plan['skip'] else 'fresh_snapshot')
         return current
-    pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=False)
-    return client.store.latest('odds', f'{league}:spreads') or pulled
+    pulled = client.odds(league, plan['markets'], ttl=plan['ttl'], closing=closing)
+    result = client.store.latest('odds', f'{league}:spreads') or pulled
+    checks.setdefault(league, _scan_check(events, result, now, client.clock()))
+    return result
 
 
-def coverage_receipt(snapshot, rows, now, refresh_failed=False):
+def _scan_check(events, snapshot, requested, finished):
+    from .poll_plan import PREGAME_WINDOW
+    at = timestamp((snapshot or {}).get('ingestedAt'))
+    if not at or not requested <= at <= finished or snapshot['data'].get('sample'):
+        return 'no_new_scan'
+    # A successful response can contain only stale prices or unrelated games.
+    # Only require spreads when the schedule contains an identifiable near start.
+    due = {key for row in events if (key := event_identity(row))
+           and at < key[-1] <= requested + PREGAME_WINDOW}
+    if due and not any(event_identity(q) in due for offers in eligible_spreads(snapshot, at).values()
+                       for q in offers):
+        return 'no_current_pregame_spread'
+    return 'refreshed'
+
+
+def coverage_receipt(snapshot, rows, now, refresh_failed=False, *, web_events=()):
     """A feed receipt, not evidence scoring; collection and freshness are independent."""
     captured=timestamp((snapshot or {}).get('ingestedAt'))
     has_snapshot=bool(captured and captured<=now)
     matches=len(rows)
-    with_context=sum(bool(r.get('collegeNote') or any(
-        e.get('kind') in ('availability','rest','venue','weather') for e in r.get('evidence',[]))) for r in rows)
+    verified = linked = market_only = 0
+    for row in rows:
+        context = bool(row.get('collegeNote') or any(
+            e.get('kind') in ('availability','rest','venue','weather') for e in row.get('evidence', [])))
+        web = row.get('eventId') in web_events or bool((row.get('brief') or {}).get('web'))
+        verified += context
+        linked += web
+        market_only += not (context or web)
     return {'marketSnapshotStatus': 'refresh_failed' if refresh_failed else 'saved' if has_snapshot else 'not_collected',
             'marketSnapshotAt':captured.isoformat() if has_snapshot else None,
-            'upcomingBriefs':matches,'withVerifiedContext':with_context,'marketOnly':matches-with_context}
+            'upcomingBriefs':matches,'withVerifiedContext':verified,'withLinkedResearch':linked,'marketOnly':market_only}
 
 
-def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False):
+class CycleBudgetExceeded(BudgetExceeded):
+    """Local odds limits cannot cover the next cycle before any paid call."""
+
+
+def run(client, collect=False, venues=None, college_official_notes=False, include_context=True, *, locked=False, after_scans=None):
     db, at = client.store, client.clock()
     report={'startedAt':at.isoformat(),'mode':'live' if collect else 'saved_replay',
             'recommendationsEnabled':False,'leagues':{}}
@@ -368,27 +405,67 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
     with (nullcontext() if locked else db.exclusive('agent')):
         pending={league:open_decisions(db,league,at) for league in LEAGUES}
         from .odds_config import daily_credit_limit, monthly_credit_limit, odds_credit_cost
-        budget=odds_credit_cost('all')*len(LEAGUES)+2*sum(bool(v) for v in pending.values())
+        from .settlement_review import plan_settlements
+        plans = {name: plan_settlements(db, name, rows, at) for name, rows in pending.items()}
+        score_due = set()
+        for name, rows in pending.items():
+            # Do not poll a two-day result feed every half hour while games
+            # are still playing, or repeatedly for a missing historical result.
+            last = timestamp((db.latest('odds-finals', name) or {}).get('ingestedAt'))
+            if last and at - last < timedelta(hours=2):
+                continue
+            wait = timedelta(hours=3 if name == 'nfl' else 2)
+            if any(plans[name][row['decisionKey']]['reason'] == 'missing_final'
+                   and at - timestamp(row['kickoff']) >= wait for row in rows):
+                score_due.add(name)
+        prefetched, checks, prepared = {}, {}, {}
         if collect:
-            if available_credits(client)<budget:
-                raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
-            caps=db.usage('odds',at)
-            if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
-                before+budget>monthly_credit_limit()):
-                raise BudgetExceeded('Juju budget cannot accommodate this daily cycle.')
-        prefetched={}
-        if collect:
+            remaining = available_credits(client)
+            caps = db.usage('odds', at)
+            if os.getenv('JUJU_STAGING_ODDS_PILOT') == '1':
+                from .poll_plan import allocate_scans
+                latest = {name: db.latest('odds', f'{name}:spreads') for name in LEAGUES}
+                events = {name: _league_events(client, name, latest[name], checks) for name in LEAGUES}
+                room = min(daily_credit_limit() - caps['dailyReservedCredits'], monthly_credit_limit() - before)
+                if remaining < 2:
+                    raise BudgetExceeded('Provider credits insufficient for a spread scan.')
+                allocation, score_due = allocate_scans(client.clock(), events, latest, score_due,
+                                                       min(room,remaining),daily_credit_limit(),caps['dailyReservedCredits'])
+                if not score_due and all(p['skip'] for p in allocation.values()) and (
+                        room < 2 or any(p.get('reason') == 'budget_deferred' for p in allocation.values())):
+                    raise CycleBudgetExceeded('Odds budget reserved for upcoming pregame windows.')
+                prepared = {name:(events[name], allocation[name]) for name in allocation}
+            else:
+                budget=odds_credit_cost('all')*len(LEAGUES)+2*len(score_due)
+                if remaining < budget:
+                    raise BudgetExceeded('Provider credits insufficient for the bounded daily cycle.')
+                if (caps['dailyReservedCredits']+budget>daily_credit_limit() or
+                    before+budget>monthly_credit_limit()):
+                    raise CycleBudgetExceeded('Juju budget cannot accommodate this daily cycle.')
             def pull(league):
                 older=db.recent('odds',f'{league}:spreads',1)
                 current=older[0] if older else None
                 try:
-                    return league, _refresh_league_odds(client, league, current), None
+                    return league, _refresh_league_odds(client, league, current, checks, prepared.get(league)), None
                 except ProviderError as exc:
                     return league, None, exc
             # Shared quota reconciliation serializes paid provider traffic.
-            for league in LEAGUES:
+            def urgent(name):
+                return name in prepared and prepared[name][1]['kind'] == 'validation'
+            order = sorted(prepared or LEAGUES, key=lambda name: not urgent(name))
+            due = []
+            for league in order:
+                # Capture all due leagues before grading any of them. Do not
+                # wait for unrelated full-board or closing calls to finish.
+                if due and not urgent(league):
+                    after_scans(tuple(due))
+                    due.clear()
                 league, snap, error = pull(league)
                 prefetched[league]=(snap, error)
+                if after_scans and urgent(league) and snap and not error:
+                    due.append(league)
+            if due:
+                after_scans(tuple(due))
         for league in LEAGUES:
             warnings=[]
             odds_refresh_failed=False
@@ -437,20 +514,22 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             college_updates={}
             if league=='ncaab':
                 visible,college_updates=enrich_saved_college(client,visible,notes)
-            score=db.latest('odds-finals',league)
-            if collect and pending[league]:
+            plan = plans[league]
+            if collect and league in score_due:
                 try:
-                    score=collect_finals(client,league)
+                    collect_finals(client, league)
+                    plan = plan_settlements(db, league, pending[league], client.clock())
                 except ProviderError:
                     warnings.append('Could not refresh scores. Unverified results remain pending.')
-            scored={r['eventId']:r for r in score['data']['results']} if score else {}
             closed=[]
             for row in pending[league]:
-                match=scored.get(row['eventId'])
-                results=settle(row['offers'],match) if match else []
-                if results:
-                    settled=attach_settlement_clv(db, league, row,
-                        {'decisionKey':row['decisionKey'],'eventId':row['eventId'],'offers':results}, client.clock())
+                entry = plan[row['decisionKey']]
+                if entry.get('grades'):
+                    settled = {'decisionKey':row['decisionKey'], 'eventId':row['eventId'],
+                               'finalSnapshotId':entry['finalSnapshotId'], 'offers':entry['grades']}
+                    # Shifted starts cannot establish a reliable closing quote.
+                    if not entry.get('reconciliation'):
+                        settled = attach_settlement_clv(db, league, row, settled, client.clock())
                     db.save('agent-settlement',league,settled,client.clock())
                     closed.append(settled)
             grades=recent_grades(db,league,client.clock())
@@ -462,7 +541,8 @@ def run(client, collect=False, venues=None, college_official_notes=False, includ
             report_at=client.clock()
             last_scan=snap or (older[0] if older else None)
             report['leagues'][league]={'decisions':visible,'settlements':closed,
-                'coverage':coverage_receipt(last_scan,visible,report_at,odds_refresh_failed),
+                'coverage':{**coverage_receipt(last_scan,visible,report_at,odds_refresh_failed),
+                            'refreshCheck': 'refresh_failed' if odds_refresh_failed else checks.get(league, 'unchecked')},
                 'upcoming':upcoming(last_scan,report_at),
                 'warnings':warnings,'recentGrades':grades,'stillPending':len(pending[league])-len(closed)}
     report['collegeOfficialNotesStatus']=notes.status if notes else 'disabled'

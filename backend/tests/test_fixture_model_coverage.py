@@ -76,6 +76,24 @@ class CoverageModelTests(TestCase):
         self.assertEqual(result['validationRegistrations'], 1)
         self.assertEqual(self.db.usage('odds', self.now)['dailyReservedCredits'], 0)
 
+    def test_live_budget_block_persists_validation_and_dedup_incident(self):
+        from backend.worker import _cycle
+        from backend.store import BudgetExceeded
+        self.listing([self.fixture])
+        diagnostic = {'claimId':'test-claim','status':'mismatch','observedDebit':0}
+        with patch.dict('os.environ', {'JUJU_PUBLIC_SCHEDULE':'0','JUJU_ALERT_WEBHOOK':''}), \
+                patch('backend.worker.run',side_effect=BudgetExceeded('usage differs')), \
+                patch('backend.collection_control.diagnose_held_quota',return_value=diagnostic):
+            result = _cycle(Providers(self.db,clock=lambda:self.now), True, False,
+                            False, False, 1800, 'cron')
+        self.assertEqual(result['status'],'budget_blocked')
+        self.assertEqual(result['validationStatus'],'ok')
+        self.assertEqual(result['validationRegistrations'],1)
+        self.assertEqual(result['alerts'][0]['kind'],'odds_quota_mismatch')
+        self.assertEqual(len(result['alerts'][0]['incidentId']),64)
+        self.assertEqual(self.db.latest('scheduler-receipt','worker')['data'],result)
+        self.assertEqual(self.db.usage('odds',self.now)['dailyReservedCredits'],0)
+
     def test_asof_history_joins_multiple_receipts_and_excludes_conflicts(self):
         def final(i, **changes):
             start = self.now-timedelta(days=i+1)
@@ -112,6 +130,12 @@ class CoverageModelTests(TestCase):
         self.assertEqual(claim_batch(self.db,[alert,scheduled,change],self.now),[alert,change])
         self.assertEqual(claim_batch(self.db,[alert,change],self.now+timedelta(minutes=5)),[])
         self.assertEqual(claim_batch(self.db,[alert,change],self.now+timedelta(hours=2)),[alert])
+
+    def test_quota_mismatch_alert_only_once_per_incident(self):
+        alert = {'kind':'odds_quota_mismatch','incidentId':'a','detail':'Held'}
+        other = {**alert,'incidentId':'b'}
+        self.assertEqual(claim_batch(self.db,[alert],self.now),[alert])
+        self.assertEqual(claim_batch(self.db,[alert,other],self.now+timedelta(hours=4)),[other])
 
     def test_nfl_dated_artifact_requires_frozen_training_and_source_capture(self):
         row = dict(self.fixture, league='nfl', decisionKey='d1', savedAt=self.now.isoformat())
@@ -152,3 +176,16 @@ class CoverageModelTests(TestCase):
         self.assertEqual(set(frozen['modelComparison']['alternativeProbabilities']),{'without_passing','without_pressure'})
         self.db.save('nfl-margin-forecast',day,{**artifact,'trainingLastSeason':2026},self.now)
         self.assertEqual(_nfl(self.db,row,self.now)['reason'],'forecast_training_provenance_unverified')
+
+    def test_history_uses_only_sites_frozen_before_tip(self):
+        tip=self.now-timedelta(days=1)
+        final=dict(self.fixture,kickoff=tip.isoformat(),homeScore=90,awayScore=86,
+                   providerUpdatedAt=(tip+timedelta(hours=3)).isoformat())
+        self.db.save('odds-finals','nba',{'results':[final]},self.now)
+        for minutes, expected in [(1,0),(-65,1)]:
+            frozen=tip+timedelta(minutes=minutes)
+            record=dict(self.fixture,league='nba',kickoff=tip.isoformat(),registeredAt=frozen.isoformat(),
+                        neutralSite=dict(site='home',status='verified',sourceUrl='https://example.com/venue',
+                                         observedAt=frozen.isoformat()))
+            self.db.save('agent-validation-nba','g1',record,frozen)
+            self.assertEqual(len(as_of_finals(self.db,'nba',self.now,90)[0]),expected)

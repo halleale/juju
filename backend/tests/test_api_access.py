@@ -59,3 +59,70 @@ class ApiAccessTests(TestCase):
             remote=TestClient(app,client=('192.0.2.10',1300))
             self.assertEqual(remote.get('/v1/slate',headers={'Host':'localhost'}).status_code,503)
             self.assertEqual(local.get('/v1/slate').status_code,200)
+
+
+class OperatorAccessTests(TestCase):
+    def setUp(self):
+        d=TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path=str(Path(d.name)/'test.sqlite')
+    def test_nonoperator_identities_cannot_access_shared_control_plane(self):
+        from backend.auth import issue_token
+        env = {'RESEARCH_DB_PATH':self.path, 'JUJU_AUTH_SECRET':'s'*32,
+               'JUJU_OWNER_USER':'owner', 'JUJU_RESEARCH_SERVICE_TOKEN':'t'*43,
+               'JUJU_TRUSTED_GATEWAY':'1', 'JUJU_GATEWAY_SECRET':'g'*32}
+        with patch.dict('os.environ', env, clear=True):
+            client = TestClient(app)
+            routes = [('GET','/api/ops/coverage',None), ('GET','/api/ops',None), ('GET','/api/bankroll',None),
+                      ('POST','/api/bankroll',{'bankroll':500}),
+                      ('POST','/api/learning/promote',{'challengerVersion':'anything','confirm':True}),
+                      ('POST','/api/learning/rollback',{'confirm':True})]
+            identities = [
+                {'Authorization':'Bearer '+issue_token('viewer')},
+                {'Authorization':'Bearer '+'t'*43},
+                {'X-Juju-User':'owner','X-Juju-Gateway-Secret':'g'*32},
+            ]
+            for headers in identities:
+                for method, path, body in routes:
+                    response = client.request(method,path,headers=headers,json=body)
+                    self.assertEqual(response.status_code,403,(method,path))
+                    self.assertEqual(response.headers['cache-control'],'no-store')
+            self.assertFalse(Path(self.path).exists())
+            for headers in identities:
+                self.assertEqual(client.get('/api/slate',headers=headers).status_code,200)
+            owner = {'Authorization':'Bearer '+issue_token('owner')}
+            board = client.get('/api/ops/coverage',headers=owner)
+            self.assertEqual(board.status_code,200)
+            self.assertIn('Game coverage', board.text)
+            self.assertEqual(board.headers['cache-control'],'no-store')
+            self.assertEqual(client.get('/api/ops',headers=owner).status_code,200)
+            self.assertEqual(client.get('/api/bankroll',headers=owner).status_code,200)
+            self.assertEqual(client.post('/api/bankroll',headers=owner,json={'bankroll':500}).status_code,200)
+            self.assertEqual(client.post('/api/learning/rollback',headers=owner,json={'confirm':False}).status_code,409)
+
+
+    def test_research_views_omit_nested_operator_data_for_nonowner(self):
+        from backend.auth import issue_token
+        env = {'RESEARCH_DB_PATH': self.path, 'JUJU_AUTH_SECRET': 's'*32,
+               'JUJU_OWNER_USER': 'owner'}
+        payload = {'games': [{'eventId': 'game', 'bankroll': {'bankroll': 999},
+                              'pick': {'sizing': {'settings': {'bankroll': 999}}}}],
+                   'exposure': {'settings': {'bankroll': 999}},
+                   'oddsQuota': {'remaining': 123},
+                   'ops': {'healthy': False, 'worker': {'releaseSha': 'private-commit'},
+                           'alerts': [{'detail': 'private-provider-error'}],
+                           'budgetHealth': {'odds': {'reconciledUsed': 123}}}}
+        with patch.dict('os.environ', env, clear=True), patch('backend.api.read_saved_view', return_value=payload):
+            client = TestClient(app)
+            viewer = {'Authorization': 'Bearer '+issue_token('viewer')}
+            owner = {'Authorization': 'Bearer '+issue_token('owner')}
+            for path in ('/api/slate', '/api/games/nfl/game', '/api/performance', '/api/feed', '/api/learning'):
+                response = client.get(path, headers=viewer)
+                self.assertEqual(response.status_code, 200)
+                row = response.json()
+                self.assertEqual(row['games'][0]['eventId'], 'game')
+                self.assertFalse(row['ops']['healthy'])
+                for secret in ('999', '123', 'private-commit', 'private-provider-error'):
+                    self.assertNotIn(secret, response.text)
+                self.assertEqual(client.get(path, headers=owner).json(), payload)
+            self.assertEqual(payload['games'][0]['bankroll']['bankroll'], 999)

@@ -93,6 +93,18 @@ export function exchangeEmailLink(accessToken: string): Promise<{ username: stri
   return request('/api/auth/email/link', { method: 'POST', body: JSON.stringify({ accessToken }) });
 }
 
+export function passwordLogin(email: string, password: string): Promise<{username:string}> {
+  return request('/api/auth/password/login',{method:'POST',body:JSON.stringify({email,password})});
+}
+
+export function requestPasswordReset(email: string): Promise<{ok:boolean}> {
+  return request('/api/auth/password/request',{method:'POST',body:JSON.stringify({email})});
+}
+
+export function setAccountPassword(password:string, inviteAccessToken?:string):Promise<{ok:boolean}> {
+  return request('/api/auth/password/complete',{method:'POST',body:JSON.stringify({password,inviteAccessToken})});
+}
+
 export function logout(): Promise<{ ok: boolean }> {
   return request('/api/auth/logout', { method: 'POST' });
 }
@@ -100,6 +112,9 @@ export function logout(): Promise<{ ok: boolean }> {
 export function authStatus(): Promise<{
   loginEnabled: boolean;
   emailLoginEnabled?: boolean;
+  googleLoginEnabled?: boolean;
+  passwordLoginEnabled?: boolean;
+  passwordRecoveryPending?: boolean;
   emailLoginRequired?: boolean;
   loopbackDev: boolean;
   hostedSignIn?: boolean;
@@ -125,7 +140,7 @@ export function readableError(detail: string, status: number): string {
   return detail || `Request failed (${status})`;
 }
 
-export type ChatHistory = { memoryEnabled: boolean; turns: Array<{question:string; reply:AskResponse}> };
+export type ChatHistory = { memoryEnabled: boolean; turns: {question:string; reply:AskResponse}[] };
 export function loadChat(league?: League, eventId?: string): Promise<ChatHistory> {
   const params = new URLSearchParams();
   if (league) params.set('league',league);
@@ -138,11 +153,11 @@ export function clearChat(league?: League,eventId?: string): Promise<ChatHistory
 export function loadPushConfig(): Promise<{enabled:boolean;publicKey:string|null}> {
   return request('/api/push/config');
 }
-export function subscribePush(subscription: PushSubscriptionJSON, watched: string[]): Promise<{ok:boolean}> {
-  return request('/api/push/subscribe',{method:'POST',body:JSON.stringify({subscription,watched})});
+export function subscribePush(subscription: PushSubscriptionJSON, watched: string[], topics:string[]): Promise<{ok:boolean}> {
+  return request('/api/push/subscribe',{method:'POST',body:JSON.stringify({subscription,watched,topics})});
 }
-export function syncPush(endpoint:string, watched:string[]): Promise<{ok:boolean}> {
-  return request('/api/push/watches',{method:'POST',body:JSON.stringify({endpoint,watched})});
+export function syncPush(endpoint:string, watched:string[], topics:string[]): Promise<{ok:boolean}> {
+  return request('/api/push/watches',{method:'POST',body:JSON.stringify({endpoint,watched,topics})});
 }
 export function unsubscribePush(endpoint:string): Promise<{ok:boolean}> {
   return request('/api/push/unsubscribe',{method:'POST',body:JSON.stringify({endpoint})});

@@ -81,10 +81,27 @@ class PregameFeaturesTest(TestCase):
         self.assertEqual(packet['factors']['efficiency']['values']['netRating']['homeMinusAway'],3)
         self.assertTrue(packet['factors']['turnaround']['values']['home']['shortObservedTurnaround'])
         self.assertNotIn('away',packet['factors']['turnaround']['values'])
+        for delta in (10,-10,16):
+            quote = dict(self.row,kickoff=(self.tip+timedelta(minutes=delta)).isoformat())
+            result = Reader(self.db,'nba').availability(quote,self.now)
+            self.assertEqual(result['status'],'partial' if abs(delta)<=15 else 'unavailable')
         # A stale report cannot become current when no new source is present.
         self.assertEqual(Reader(self.db,'nba').availability(self.row,self.now-timedelta(minutes=20))['status'],'unavailable')
         packet['factors']['availability']['players'][0]['status']='Available'
         self.assertIsNone(verified_packet({**self.row,'pregameFeatures':packet},self.now))
+
+    def test_college_break_is_distinct_from_feed_staleness(self):
+        row = dict(self.row,league='ncaab')
+        at = self.now-timedelta(minutes=5)
+        last = (at-timedelta(days=12)).isoformat()
+        data = dict(observedAt=at.isoformat(),sourceUrl='https://example.com/box',
+                    through=(at-timedelta(days=1)).isoformat(),method='raw',
+                    teams={row[k]:dict(netRating=2,pace=72,lastStart=last) for k in ('home','away')})
+        self.db.save('ncaab-ratings','ncaab',data,at)
+        reader = Reader(self.db,'ncaab')
+        self.assertEqual(reader.efficiency(row,self.now)['status'],'available')
+        self.assertEqual(reader.efficiency(row,self.now+timedelta(days=6))['status'],'unavailable')
+        self.assertEqual(reader.efficiency(row,at-timedelta(seconds=1))['status'],'unavailable')
 
     def test_model_abstention_keeps_exact_market_label_separate(self):
         self.market()
@@ -111,3 +128,62 @@ class PregameFeaturesTest(TestCase):
         self.assertIsNone(dataset['rows'][0]['modelCoverGivenNoPush'])
         self.assertEqual(dataset['priorSameLineBenchmark']['games'],1)
         self.assertNotIn('rows',report(self.db,'nba',later)['featureDataset'])
+
+    def test_other_books_require_exact_capture_and_unique_brand(self):
+        from backend.signal_evaluation import signals
+        reader = Reader(self.db,'nba')
+        ref = self.quotes(self.now)
+        other = self.quotes(self.now,book='fanduel')+self.quotes(self.now,book='betmgm')
+        self.db.save('odds','nba:spreads',dict(quotes=ref+other),self.now)
+        snapshot = self.db.latest('odds','nba:spreads')
+
+        def freeze(extra):
+            return reader.market(self.row,self.now,snapshot,ref+other+extra,ref[0])
+
+        third = self.quotes(self.now,book='caesars')
+        for extra in ([],third[:1],third+third,third+self.quotes(self.now,book='williamhill_us'),
+                      self.quotes(self.now-timedelta(seconds=1),book='caesars'),
+                      [dict(q,providerUpdatedAt=(self.now-timedelta(hours=1)).isoformat()) for q in third]):
+            self.assertEqual(freeze(extra)['consensus'],{})
+        self.assertEqual(freeze(third)['consensus'],
+                         dict(otherBooks=3,homeLineVsMedian=0,sameLineBooks=3,homeNoVigGap=0))
+        quotes = ref+sum((self.quotes(self.now,-4,book=b) for b in ('betmgm','fanduel','caesars')),[])
+        market = reader.market(self.row,self.now,snapshot,quotes,ref[0])
+        factors = dict(market=market,availability={},turnaround={},efficiency={})
+        for offer,expected in zip(ref,(.5,-.5)):
+            row = dict(self.row,exactOffer=offer,features=dict(factors=factors))
+            data = dict(signals(row))
+            self.assertEqual(data['spreadVsMedian'],expected)
+            self.assertNotIn('sameLineNoVigGap',data)
+            row['exactOffer'] = dict(offer,odds=-120)
+            self.assertNotIn('spreadVsMedian',dict(signals(row)))
+
+    def test_exact_spread_price_gap_excludes_different_lines(self):
+        from backend.signal_evaluation import signals
+        quotes = self.quotes(self.now)
+        for book in ('fanduel','betmgm','betrivers'):
+            quotes += self.quotes(self.now,-3.5,-120,100,book)
+        quotes += self.quotes(self.now,-4,100,-120,'fanatics')
+        self.db.save('odds','nba:spreads',dict(quotes=quotes),self.now)
+        packet = Reader(self.db,'nba').freeze(self.row,self.now,self.now,
+            snapshot=self.db.latest('odds','nba:spreads'),offers=quotes,evaluated=quotes[1])
+        data = dict(signals(dict(self.row,exactOffer=quotes[1],features=packet)))
+        self.assertAlmostEqual(data['sameLineNoVigGap'],.5-12/23)
+
+    def test_matchup_uses_only_prior_receipts_and_is_selection_relative(self):
+        from backend.signal_evaluation import signals
+        last = (self.now-timedelta(days=1)).isoformat()
+        def save(seen, shooting):
+            teams = {team:dict(lastStart=last,games=7,netRating=1,pace=95,
+                     fourFactors=dict(effectiveFg=rate,effectiveFgAllowed=.5))
+                     for team,rate in [(self.row['home'],shooting),(self.row['away'],.5)]}
+            self.db.save('nba-ratings','nba',dict(teams=teams,contextVersion=3,rolling=True,
+                observedAt=seen.isoformat(),through=last,sourceUrl='https://example.org/box'),seen)
+        save(self.now,.605)
+        save(self.now+timedelta(minutes=1),.32)
+        packet = Reader(self.db,'nba').freeze(self.row,self.now,self.now)
+        for offer,expected in zip(self.quotes(self.now),(.05,-.05)):
+            data = dict(signals(dict(self.row,exactOffer=offer,features=packet)))
+            self.assertAlmostEqual(data['effectiveFg'],expected)
+            self.assertNotIn('offensiveReboundRate',data)
+        self.assertFalse(packet['recommendationsEnabled'])

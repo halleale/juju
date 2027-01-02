@@ -7,9 +7,10 @@ import sys
 import time
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
+from urllib.parse import parse_qs, urlsplit
 import urllib.request
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from backend.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,14 +66,14 @@ def main():
                         route.continue_()
                 page.route('**/*',guard)
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(origin)
+                page.goto(origin+'/games')
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Sign-in layout overflow'
                 page.get_by_label('Username').fill('fixture')
                 page.get_by_label('Password').fill('test-only-password')
                 page.get_by_role('button',name='Sign in').click()
                 page.get_by_text('Sample data',exact=False).wait_for()
                 page.get_by_role('button',name='NBA',exact=True).click()
-                page.get_by_label('Game date (ET)').select_option('')
+                page.get_by_role('button', name='All upcoming', exact=True).click()
                 page.get_by_text('Sample Lakes',exact=True).wait_for()
                 page.locator('a.game-card-link').first.click()
                 page.get_by_role('tab',name='Market',exact=True).click()
@@ -80,12 +81,43 @@ def main():
                 page.get_by_role('tab',name='Evidence',exact=True).click()
                 page.get_by_role('heading',name='Research coverage').wait_for()
                 page.locator('.bottom-nav').get_by_role('link',name='Games',exact=True).click()
-                page.get_by_role('button',name='NBA',exact=True).click()
-                page.get_by_label('Game date (ET)').select_option((now+timedelta(days=2)).astimezone(ZoneInfo('America/New_York')).date().isoformat())
-                page.get_by_text('Fixture Away',exact=True).wait_for()
-                page.locator('a.game-card-link').first.click()
-                page.get_by_text('No verified matchup briefing or current quote is shown yet.',exact=False).wait_for()
-                page.get_by_role('link',name='Upcoming games',exact=False).click()
+                date = (now + timedelta(days=2)).astimezone(ZoneInfo('America/New_York')).date().isoformat()
+                nba = page.get_by_role('button', name='NBA', exact=True)
+                page.get_by_role('button', name='Find a team').click()
+                search = page.get_by_role('searchbox', name='Find a team')
+                card = page.locator('a.game-card-link')
+
+                def check_slate():
+                    expect(nba).to_have_attribute('aria-pressed', 'true')
+                    expect(search).to_have_value('Fixture')
+                    expect(card).to_have_count(1)
+                    expect(card).to_have_attribute('href', '/games/nba/fixture-nba')
+                    assert parse_qs(urlsplit(page.url).query) == {
+                        'league': ['nba'], 'date': [date], 'q': ['Fixture']}, page.url
+
+                for attempt in range(20):
+                    page.get_by_role('button', name='All sports', exact=True).click()
+                    page.get_by_role('button', name='All upcoming', exact=True).click()
+                    search.fill('')
+                    # No wait for a render between inputs. Previously the date erased the league.
+                    nba.click()
+                    page.locator(f'button[data-date="{date}"]').click()
+                    search.fill('Fixture')
+                    check_slate()
+                    if attempt % 2:
+                        page.reload()
+                        check_slate()
+                    card.evaluate("a => a.scrollIntoView({block:'center'})")
+                    position = page.evaluate('window.scrollY')
+                    card.click()
+                    page.get_by_text('No verified matchup briefing or current quote is shown yet.', exact=False).wait_for()
+                    if attempt % 2:
+                        page.go_back()
+                    else:
+                        page.get_by_role('link', name='← Games', exact=True).click()
+                    check_slate()
+                    expect(card).to_be_focused()
+                    assert abs(page.evaluate('window.scrollY') - position) <= 2, (attempt, position, page.evaluate('window.scrollY'))
                 page.get_by_role('button',name='Refresh',exact=False).click()
                 page.get_by_role('button',name='Refresh',exact=False).wait_for()
                 page.locator('.bottom-nav').get_by_role('link',name='Results',exact=True).click()

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 
 from backend.analysis import analysis, holdouts
 from backend.ask import answer as ask_juju
-from backend.auth import COOKIE, gateway_enabled, hash_password, identify, issue_token, verify_password, local_auth_mode
-from backend import email_auth
+from backend.auth import COOKIE, gateway_enabled, hash_password, identify, is_operator, issue_token, verify_password, local_auth_mode
+from backend import email_auth, archive_form, season_comparison
 from backend.bankroll import load_settings, save_settings
 from backend.briefing import public_findings
 from backend.learning import learning_payload, promote, rollback
@@ -24,13 +24,19 @@ from backend.nba_injuries import for_game as nba_injuries_for_game
 from backend.providers import quote_status, timestamp
 from backend.hosted import boot_store, start_hosted_worker, stop_hosted_worker
 from backend.research_view import feed_payload, game as research_game
+from backend.team_history import team_history
 from backend.research_view import ops_health, performance_payload, slate as research_slate, slate_summary
+from backend.operational_status import market_update_status, worker_health, research_window
 from backend.odds_config import daily_credit_limit, monthly_credit_limit
 from backend.store import utcnow
 from backend import personalization as personal
 
 API_PREFIXES = ('/api/', '/v1/', '/docs', '/redoc', '/openapi.json')
 _SAVED_VIEW_LOG = logging.getLogger('uvicorn.error')
+# These routes expose operational data or mutate shared state. Until settings
+# are account-scoped, even reading them is restricted to the operator.
+OPERATOR_PATHS = frozenset({'/api/ops', '/api/ops/coverage', '/api/learning/promote',
+                            '/api/learning/rollback', '/api/bankroll'})
 
 
 @asynccontextmanager
@@ -50,7 +56,10 @@ async def lifespan(_app):
 app = FastAPI(title='juju research', version='0.3.0', lifespan=lifespan)
 PUBLIC_PATHS = {('/health', 'GET'), ('/ready', 'GET'), ('/health/worker', 'GET'), ('/api/auth/login', 'POST'), ('/api/auth/status', 'GET'),
                 ('/api/cron/cycle', 'GET'), ('/api/auth/email/request', 'POST'),
-                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST')}
+                ('/api/auth/email/verify', 'POST'), ('/api/auth/email/link', 'POST'), ('/api/auth/logout', 'POST'),
+                ('/api/auth/google/start', 'GET'), ('/api/auth/google/callback', 'GET'),
+                ('/api/auth/password/login', 'POST'), ('/api/auth/password/request', 'POST'),
+                ('/api/auth/password/callback', 'GET'), ('/api/auth/password/complete', 'POST')}
 
 
 class LoginBody(BaseModel):
@@ -60,6 +69,15 @@ class LoginBody(BaseModel):
 
 class EmailBody(BaseModel):
     email: str = Field(min_length=3, max_length=254)
+
+
+class PasswordLoginBody(EmailBody):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordCompleteBody(BaseModel):
+    password: str = Field(min_length=12, max_length=128)
+    inviteAccessToken: str | None = Field(default=None, min_length=10, max_length=8192)
 
 
 class EmailCodeBody(EmailBody):
@@ -85,11 +103,13 @@ class ContextBody(BaseModel):
 class PushBody(BaseModel):
     subscription: dict
     watched: list[str] = Field(default_factory=list, max_length=100)
+    topics: list[Literal['line_move','injury_flip','research','pick']] | None = Field(default=None, max_length=4)
 
 
 class PushWatchBody(BaseModel):
     endpoint: str = Field(max_length=2048)
     watched: list[str] = Field(default_factory=list, max_length=100)
+    topics: list[Literal['line_move','injury_flip','research','pick']] | None = Field(default=None, max_length=4)
 
 
 class PushRemoveBody(BaseModel):
@@ -138,9 +158,15 @@ def is_public_ui(path, method):
 @app.middleware('http')
 async def protect_research(request: Request, call_next):
     path, method = request.url.path, request.method
+    if path.startswith('/api/auth/password/') and method == 'POST':
+        origin = request.headers.get('origin')
+        if (origin and origin != email_auth.password_origin()) or request.headers.get('sec-fetch-site') == 'cross-site':
+            return JSONResponse({'detail': 'Invalid sign-in request.'}, 403, headers={'Cache-Control': 'no-store'})
     if (path, method) in PUBLIC_PATHS or method == 'OPTIONS' or is_public_ui(path, method):
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
+        if path.startswith('/api/auth/') or is_public_ui(path, method):
+            response.headers['Referrer-Policy'] = 'no-referrer'
         return response
     mode, subject = identify(request)
     if mode is None:
@@ -149,6 +175,9 @@ async def protect_research(request: Request, call_next):
                                 headers={'Cache-Control': 'no-store'})
         return JSONResponse({'detail': 'Authentication required.'}, 401,
                             headers={'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store'})
+    if path.rstrip('/') in OPERATOR_PATHS and not is_operator(mode, subject):
+        return JSONResponse({'detail': 'Operator access required.'}, 403,
+                            headers={'Cache-Control': 'no-store'})
     request.state.auth = {'mode': mode, 'subject': subject}
     started = perf_counter()
     response = await call_next(request)
@@ -244,6 +273,10 @@ def auth_status(request: Request):
     password_login = bool(os.getenv('JUJU_OWNER_PASSWORD') and len(os.getenv('JUJU_AUTH_SECRET', '')) >= 32)
     return {'loginEnabled': password_login and not hosted and not email_auth.mode(),
             'emailLoginEnabled': bool(email_auth.mode() and email_auth.configuration()),
+            'googleLoginEnabled': bool(email_auth.google_redirect()),
+            'passwordLoginEnabled': bool(email_auth.password_redirect()),
+            'passwordRecoveryPending': bool(email_auth.password_redirect() and email_auth.valid_pkce(
+                request.cookies.get(email_auth.RECOVERY_CODE_COOKIE), request.cookies.get(email_auth.RECOVERY_VERIFIER_COOKIE))),
             'emailLoginRequired': email_auth.mode(),
             'loopbackDev': not local_auth_mode() and os.getenv('RESEARCH_ALLOW_LOOPBACK_DEV') == '1',
             'gatewayEnabled': gateway_enabled(),
@@ -309,10 +342,151 @@ def email_link(body: EmailLinkBody):
     return _email_session(config)
 
 
-def _email_session(config):
-    token = issue_token(config[3], hours=12, method='supabase_otp')
-    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex')})
+@app.get('/api/auth/google/start')
+def google_start():
+    redirect = email_auth.google_redirect()
+    config = _email_auth_config()
+    if not redirect or not config:
+        return RedirectResponse('/?signin=google_failed', status_code=303)
+    location, verifier = email_auth.google_authorize(config, redirect)
+    response = RedirectResponse(location, status_code=303, headers={'Referrer-Policy':'no-referrer'})
+    response.set_cookie(email_auth.GOOGLE_COOKIE, verifier, httponly=True, secure=True,
+                        samesite='lax', path='/', max_age=email_auth.GOOGLE_TTL)
+    return response
+
+
+@app.get('/api/auth/google/callback')
+def google_callback(request: Request):
+    config = _email_auth_config()
+    verifier = request.cookies.get(email_auth.GOOGLE_COOKIE, '')
+    code = request.query_params.get('code', '')
+    accepted = bool(email_auth.google_redirect() and config and not request.query_params.get('error')
+                    and email_auth.verify_google(code, verifier, config))
+    response = RedirectResponse('/' if accepted else '/?signin=google_failed',
+                                status_code=303, headers={'Referrer-Policy':'no-referrer'})
+    response.delete_cookie(email_auth.GOOGLE_COOKIE, httponly=True, secure=True,
+                           samesite='lax', path='/')
+    if accepted:
+        _set_owner_cookie(response, config)
+    return response
+
+
+def _password_config():
+    return _email_auth_config() if email_auth.password_redirect() else None
+
+
+def _set_recovery_cookie(response, name, value, ttl):
+    response.set_cookie(name, value, httponly=True, secure=True, samesite='lax',
+                        path='/', max_age=ttl)
+
+
+def _clear_recovery_cookies(response):
+    for name in (email_auth.RECOVERY_VERIFIER_COOKIE, email_auth.RECOVERY_CODE_COOKIE):
+        response.delete_cookie(name, httponly=True, secure=True, samesite='lax', path='/')
+
+
+@app.post('/api/auth/password/login')
+def password_login(body: PasswordLoginBody):
+    config = _password_config()
+    if not config or body.email.strip().lower() != config[2]:
+        return JSONResponse({'detail': 'Email or password is incorrect.'}, 401)
+    # Serialize password login and reset for this pre-provisioned account.
+    # A password verified immediately before a reset cannot issue a fresh
+    # Juju session in the newly revoked generation.
+    from .store import ResearchBusy
+    try:
+        db = email_auth.session_store()
+        with db.exclusive('owner-password-auth'):
+            if not email_auth.verify_password_login(body.email, body.password, config):
+                return JSONResponse({'detail': 'Email or password is incorrect.'}, 401)
+            response = _email_session(config, epoch=email_auth.session_epoch(config, db))
+    except ResearchBusy:
+        return JSONResponse({'detail': 'Try signing in again in a moment.'}, 429)
+    except Exception:
+        return JSONResponse({'detail': 'Sign-in is temporarily unavailable.'}, 503)
+    _clear_recovery_cookies(response)
+    return response
+
+
+@app.post('/api/auth/password/request')
+def password_request(body: EmailBody):
+    config = _password_config()
+    if not config:
+        return JSONResponse({'detail': 'Password recovery is unavailable.'}, 503)
+    verifier = email_auth.send_recovery(body.email, config, email_auth.password_redirect())
+    response = JSONResponse({'ok': True})
+    _clear_recovery_cookies(response)
+    _set_recovery_cookie(response, email_auth.RECOVERY_VERIFIER_COOKIE, verifier,
+                         email_auth.RECOVERY_VERIFIER_TTL)
+    return response
+
+
+@app.get('/api/auth/password/callback')
+def password_callback(request: Request):
+    # Do not exchange a one-use code on GET (mail link scanners and prefetchers
+    # must not consume it). Strip the URL before rendering any application UI.
+    code = request.query_params.get('code', '')
+    verifier = request.cookies.get(email_auth.RECOVERY_VERIFIER_COOKIE, '')
+    accepted = bool(_password_config() and not request.query_params.get('error')
+                    and email_auth.valid_pkce(code, verifier))
+    response = RedirectResponse('/?signin=password_reset' if accepted else '/?signin=password_failed',
+                                status_code=303)
+    if accepted:
+        _set_recovery_cookie(response, email_auth.RECOVERY_CODE_COOKIE, code,
+                             email_auth.RECOVERY_CODE_TTL)
+    else:
+        _clear_recovery_cookies(response)
+    return response
+
+
+@app.post('/api/auth/password/complete')
+def password_complete(request: Request, body: PasswordCompleteBody):
+    config = _password_config()
+    if not config:
+        return JSONResponse({'detail': 'Password setup is unavailable.'}, 503)
+    from .store import ResearchBusy
+    try:
+        db = email_auth.session_store()
+        with db.exclusive('owner-password-auth'):
+            if body.inviteAccessToken:
+                token = email_auth.invitation_access_token(body.inviteAccessToken, config)
+            else:
+                token = email_auth.recovery_access_token(
+                    request.cookies.get(email_auth.RECOVERY_CODE_COOKIE, ''),
+                    request.cookies.get(email_auth.RECOVERY_VERIFIER_COOKIE, ''), config)
+            accepted = False
+            if token:
+                # Revoke before mutating the provider account. A failed
+                # password change can require sign-in again, but a completed
+                # change cannot leave old Juju cookies usable.
+                email_auth.revoke_juju_sessions(config, db)
+                accepted = email_auth.update_password(token, body.password, config)
+    except ResearchBusy:
+        return JSONResponse({'detail': 'Try again in a moment.'}, 429)
+    except Exception:
+        accepted = False
+    if not accepted:
+        response = JSONResponse({'detail': 'Could not set password. Request a new reset link and choose a strong password.'}, 400)
+    else:
+        response = JSONResponse({'ok': True})
+        response.delete_cookie(COOKIE, httponly=True, secure=True, samesite='lax', path='/')
+    _clear_recovery_cookies(response)
+    return response
+
+
+def _set_owner_cookie(response, config, *, epoch=None):
+    if email_auth.password_redirect() and epoch is None:
+        try:
+            epoch = email_auth.session_epoch(config)
+        except Exception as exc:
+            raise RuntimeError('Research store is unavailable.') from exc
+    token = issue_token(config[3], hours=12, method='supabase_otp', epoch=epoch)
     response.set_cookie(COOKIE, token, httponly=True, secure=True, samesite='lax', max_age=12*3600)
+
+
+def _email_session(config, *, epoch=None):
+    response = JSONResponse({'username': os.getenv('JUJU_OWNER_USER', 'alex').strip() or 'alex'})
+    _set_owner_cookie(response, config, epoch=epoch)
     return response
 
 
@@ -321,6 +495,8 @@ def logout():
     response = JSONResponse({'ok': True})
     response.delete_cookie(COOKIE, secure=email_auth.mode() or os.getenv('JUJU_COOKIE_SECURE') == '1',
                            httponly=True, samesite='lax')
+    response.delete_cookie(email_auth.GOOGLE_COOKIE, httponly=True, secure=True, samesite='lax', path='/')
+    _clear_recovery_cookies(response)
     return response
 
 
@@ -429,17 +605,90 @@ def read_saved_view(callback):
         raise RuntimeError('Research store is unavailable.') from exc
 
 
+def _research_reader_view(request, payload):
+    """Remove owner-specific settings and control-plane data from research DTOs.
+
+    Owner access is unchanged. This is a transitional restriction, not a
+    substitute for a dedicated public response contract before public release.
+    """
+    auth = getattr(request.state, 'auth', {}) or {}
+    if is_operator(auth.get('mode'), auth.get('subject')):
+        return payload
+
+    def clean(value):
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        private = {'bankroll', 'sizing', 'settings', 'exposure', 'oddsQuota',
+                   'oddsConfigured', 'budgetHealth', 'providerClaims', 'archiveHistory', 'archiveForm', 'forecastStatus', 'forecastHistory', 'scheduleContext', 'seasonComparison'}
+        result = {key: clean(item) for key, item in value.items() if key not in private and key != 'ops'}
+        if 'ops' in value and isinstance(value['ops'], dict):
+            # Keep the public availability indication without operational
+            # receipts, budget data, or provider error details.
+            result['ops'] = {
+                'healthy': value['ops'].get('healthy') is True,
+                'alerts': [] if value['ops'].get('healthy') is True else
+                          [{'kind': 'coverage', 'detail': 'Research coverage gaps remain.'}],
+                'worker': {'status': 'not disclosed'},
+            }
+        return result
+    return clean(payload)
+
+
 @app.get('/api/slate')
-def api_slate(league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
-    return read_saved_view(lambda db: slate_summary(db, league) if summary else research_slate(db, league))
+def api_slate(request: Request, league: Literal['nfl', 'nba', 'ncaab'] | None = None, summary: bool = False):
+    def read(db):
+        if not summary:
+            return research_slate(db, league)
+        now = utcnow()
+        data = slate_summary(db, league, now)
+        auth = getattr(request.state, 'auth', {}) or {}
+        if is_operator(auth.get('mode'), auth.get('subject')):
+            for name, group in data['leagues'].items():
+                if not group['games']:
+                    continue
+                form = archive_form.index(db, name, now)
+                ratings = season_comparison.index(db, name, now)
+                for card in group['games']:
+                    if pair := season_comparison.compare(card, ratings, now):
+                        card['seasonComparison'] = pair
+                    archive_form.project(card, form, now)
+        return data
+    payload = read_saved_view(read)
+    return _research_reader_view(request, payload)
 
 
 @app.get('/api/games/{league}/{event_id}')
-def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str):
-    row = read_saved_view(lambda db: research_game(db, league, event_id))
+def api_game(league: Literal['nfl', 'nba', 'ncaab'], event_id: str, request: Request):
+    def detail(db):
+        row = research_game(db, league, event_id)
+        if row:
+            now = utcnow()
+            health = worker_health(db, now)
+            row = {**row, 'teamHistory': team_history(db, row, now),
+                   'marketUpdates': market_update_status(health),
+                   'researchWindowMinutes': research_window(health)}
+            auth = getattr(request.state, 'auth', {}) or {}
+            if is_operator(auth.get('mode'), auth.get('subject')):
+                from .forecast_status import describe
+                row['forecastStatus'] = describe(db, row, now, include_review=auth.get('mode') == 'user')
+                if row.get('scheduleOnly'):
+                    from .basketball_signals import schedule_context
+                    try:
+                        row['scheduleContext'] = schedule_context(db,row,now)
+                    except (TypeError,ValueError,KeyError,AttributeError):
+                        row['scheduleContext'] = None
+                if not row.get('scheduleOnly'):
+                    ratings = season_comparison.index(db, league, now)
+                    if pair := season_comparison.compare(row, ratings, now):
+                        row['seasonComparison'] = pair
+                archive_form.project(row, archive_form.index(db, league, now), now, detail=True)
+        return row
+    row = read_saved_view(detail)
     if not row:
         return JSONResponse({'detail': 'No frozen research is saved for that game.', 'recommendationsEnabled': False}, 404)
-    return row
+    return _research_reader_view(request, row)
 
 
 def _personal_owner(request):
@@ -501,7 +750,7 @@ def api_push_subscribe(body: PushBody, request: Request):
     if not personal.push_config()['enabled']:
         return JSONResponse({'detail': 'Push is not configured on the server.'}, 503)
     try:
-        personal.save_subscription(store(), owner, body.subscription, body.watched)
+        personal.save_subscription(store(), owner, body.subscription, body.watched, body.topics)
     except ValueError as exc:
         return JSONResponse({'detail': str(exc)}, 400)
     return {'ok': True}
@@ -513,7 +762,7 @@ def api_push_watches(body: PushWatchBody, request: Request):
     if not owner:
         return JSONResponse({'detail': 'Personal sign-in required.'}, 403)
     try:
-        updated = personal.update_watches(store(), owner, body.endpoint, body.watched)
+        updated = personal.update_watches(store(), owner, body.endpoint, body.watched, body.topics)
     except ValueError as exc:
         return JSONResponse({'detail': str(exc)}, 400)
     return {'ok': updated}
@@ -529,8 +778,11 @@ def api_push_unsubscribe(body: PushRemoveBody, request: Request):
 
 
 @app.get('/api/performance')
-def api_performance():
-    return read_saved_view(performance_payload)
+def api_performance(request: Request):
+    auth = getattr(request.state, 'auth', {}) or {}
+    if auth.get('mode') == 'user' and is_operator('user', auth.get('subject')):
+        return read_saved_view(lambda db: performance_payload(db, include_owner_history=True))
+    return _research_reader_view(request, read_saved_view(performance_payload))
 
 
 @app.get('/api/ops')
@@ -538,14 +790,21 @@ def api_ops():
     return read_saved_view(ops_health)
 
 
+@app.get('/api/ops/coverage')
+def api_coverage(history: bool = False):
+    from .coverage_board import render
+    return HTMLResponse(read_saved_view(lambda db: render(db, utcnow(), history=history)),
+                        headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"})
+
+
 @app.get('/api/feed')
-def api_feed():
-    return read_saved_view(feed_payload)
+def api_feed(request: Request):
+    return _research_reader_view(request, read_saved_view(feed_payload))
 
 
 @app.get('/api/learning')
-def api_learning():
-    return read_saved_view(lambda db: learning_payload(db, utcnow()))
+def api_learning(request: Request):
+    return _research_reader_view(request, read_saved_view(lambda db: learning_payload(db, utcnow())))
 
 
 @app.post('/api/learning/promote')

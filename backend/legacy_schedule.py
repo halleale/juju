@@ -16,11 +16,23 @@ def _digest(v):
     # Exact legacy digest contract; do not substitute migration serialization.
     return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
-def _records(db):
-    return db.cached_read(("legacy-schedule-records",), lambda: _read_records(db))
+def _records(db, now):
+    # Request-local only: an archive can change between requests, and freshness
+    # depends on the assessment time.
+    return db.cached_read(("legacy-schedule-records", now), lambda: _read_records(db, now))
 
-def _read_records(db):
+def _read_records(db, now):
     with db.connect() as conn:
+        # The immutable import names rows source:table:digest. A legacy
+        # fixture cannot be visible unless a slate observation is fresh.
+        # Fetch just that small subset before downloading the much larger
+        # schedule observations, identities and revisions. Parse the source
+        # timestamp using exactly the same UTC rules as _schedule_rows;
+        # don't substitute the snapshot's ingestion time or compare strings.
+        slates=conn.execute(db._sql("SELECT body FROM snapshots WHERE provider=? AND target LIKE ? ESCAPE '!'"),
+                            (ARCHIVE,'readmodel:slate!_observations:%')).fetchall()
+        if not _possibly_fresh_slate(slates, now):
+            return defaultdict(list)
         rows=conn.execute(db._sql('SELECT body FROM snapshots WHERE provider=? AND target LIKE ?'),
                           (ARCHIVE,'readmodel:%')).fetchall()
         maps=conn.execute(db._sql('SELECT body FROM snapshots WHERE provider=? AND (target LIKE ? OR target LIKE ?)'),
@@ -30,6 +42,24 @@ def _read_records(db):
         data=json.loads(body)
         results[(data['source'],data['table'])].append(data['record'])
     return results
+
+def _possibly_fresh_slate(rows, now):
+    for (body,) in rows:
+        try:
+            payload=json.loads(body)
+            if (payload['source'], payload['table']) != ('readmodel', 'slate_observations'):
+                # Unexpected archive structure: preserve the original path.
+                return True
+            record=payload['record']
+            if record['league'] not in LEAGUES:
+                continue
+            at=timestamp(record['observed_at'])
+            if at and timedelta(0) <= now-at < FRESH:
+                return True
+        except (ValueError, TypeError, KeyError):
+            # Do not treat malformed source data as proof the slate is expired.
+            return True
+    return False
 
 def _schedule_rows(records, league, now, native_rows):
     if league not in LEAGUES:
@@ -115,14 +145,14 @@ def upcoming_schedule(db, league, now, native_rows=()):
     since actual fixture proof. Missing or partial latest slate does not
     imply an empty schedule; the caller should display an unavailable status.
     """
-    return _schedule_rows(_records(db),league,now,native_rows)
+    return _schedule_rows(_records(db,now),league,now,native_rows)
 
 def schedule_game(db, league, event_id, now):
     return next((row for row in upcoming_schedule(db,league,now)
                  if row['eventId']==event_id),None)
 
 
-def provider_schedule(db, league, now, native_rows=()):
+def provider_schedule(db, league, now, native_rows=(), *, include_started=False):
     """Read actual worker-captured event metadata, not guaranteed official slate coverage."""
     if league not in LEAGUES:
         return []
@@ -142,7 +172,7 @@ def provider_schedule(db, league, now, native_rows=()):
                 or event['home'] == event['away']):
             continue
         tip=timestamp(event['kickoff'])
-        if not tip or tip <= now or tip.astimezone(ET).date() > end:
+        if not tip or (not include_started and tip <= now) or tip.astimezone(ET).date() > end:
             continue
         if any(row.get('eventId') == event['eventId'] and row.get('league') == league and
                row.get('home') == event['home'] and row.get('away') == event['away'] and

@@ -171,15 +171,17 @@ class Providers:
             raw = json.loads(body)
         except (ValueError, TypeError):
             raise ProviderError('Provider returned invalid JSON.') from None
-        quotes = normalize_odds(raw, league, self.clock().isoformat())
+        now = self.clock()
+        quotes = normalize_odds(raw, league, now.isoformat())
         wanted = {MARKETS[part] for part in markets.split(',')}
         quotes = [q for q in quotes if q['market'] in wanted]
         quota = {k: headers.get(k) for k in ['x-requests-remaining', 'x-requests-used', 'x-requests-last']}
         data = {'quotes': quotes, 'marketScope': market, 'regions': list(REGIONS),
                 'closingCapture': bool(closing), 'providerQuota': quota}
-        now = self.clock()
         self.store.save('odds', target, data, now)
         for part in markets.split(','):
+            if target == f'{league}:{part}':
+                continue  # A single-market pull was already saved above.
             sliced = [q for q in quotes if q['market'] == MARKETS[part]]
             self.store.save('odds', f'{league}:{part}', {**data, 'quotes': sliced, 'marketScope': part}, now)
         if closing:

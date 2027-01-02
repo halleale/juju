@@ -41,3 +41,15 @@ class RuntimePolicyTests(TestCase):
             self.assertFalse(validate_acquisition_policy('worker','juju_staging_test'))
         with patch.dict(os.environ,PILOT,clear=True), self.assertRaises(ValueError):
             validate_acquisition_policy('worker','juju_prod_test')
+
+    def test_research_requires_both_worker_flags_and_all_odds_bounds(self):
+        cfg = {**PILOT, 'JUJU_STAGING_RESEARCH_PILOT':'1', 'JUJU_LIVE_AI_RESEARCH':'1'}
+        with patch.dict(os.environ, cfg, clear=True):
+            self.assertTrue(live_worker())
+            with self.assertRaises(ValueError):
+                validate_acquisition_policy('web', 'juju_staging_test')
+        for key, value in [('JUJU_STAGING_ODDS_PILOT','0'), ('JUJU_LIVE_AI_RESEARCH','0'),
+                           ('JUJU_WORKER_INTERVAL','300'), ('ODDS_DAILY_CREDIT_LIMIT','241'),
+                           ('JUJU_DB_SCHEMA','juju_prod_test'), ('JUJU_STAGING_RESEARCH_PILOT','yes')]:
+            with patch.dict(os.environ, {**cfg, key:value}, clear=True):
+                self.assertFalse(live_worker())

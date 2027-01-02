@@ -137,9 +137,8 @@ The hosted web service should route only its HTTPS frontend to the container's
 `PORT` (default 8000), use `/ready` for a database-aware health check, and set
 `RESEARCH_CORS_ORIGINS` to its actual HTTPS origin. The worker has no public
 domain or inbound port. Use the same code revision on both services. A
-staging schema defaults to held collection and never enables paid AI research.
-The explicitly authorized existing odds-only cron pilot described below is the only
-exception; it retains its existing cadence and credit ceilings. Production uses a separately provisioned
+staging schema defaults to held collection with separate opt-ins for the bounded odds cron
+and a time-limited worker research trial described below. Production uses a separately provisioned
 `juju_prod_*` schema and all the cutover gates above; no automatic table
 move, copy, or credential rotation is performed.
 
@@ -306,6 +305,21 @@ redacted failure receipt while holding the worker lock; a busy worker never
 overwrites another worker's heartbeat. Keep `--inventory` for fuller
 diagnostics rather than frequent polling.
 
+For the odds pilot, run `python -m backend.check_operations --collection`
+from an independent monitor with read access. It exits 2 for an unhealthy
+worker, held collection, replay mode, an overdue cron receipt (two intervals
+plus five minutes), or two consecutive failed checks for one league. It looks
+back up to 12 receipts, skipping fresh cache hits and resetting on an empty
+schedule. Checks distinguish provider errors, unavailable schedules, a due
+pull without a new scan, and near starts with no matching current spread.
+Last scan and last confirmed successful refresh are separate. Older receipts
+may lack detailed checks. A successful check cannot establish coverage of
+individual games. Route nonzero results to the on-call owner, deduplicate
+by environment and affected league, and resolve after a successful check.
+Keep the existing heartbeat probe separate so a provider pause does not
+restart the web service. The check reads stored records and sends no alerts
+on its own.
+
 This gate is for a held staging rollout only, not live collection.
 It cannot prove replica count, invoice totals, actual hosted backup/restore,
 email delivery or phone UX. The operator must still confirm one worker,
@@ -336,7 +350,7 @@ ODDS_DAILY_CREDIT_LIMIT=240
 ODDS_MONTHLY_CREDIT_LIMIT=19000
 ```
 
-Keep the existing Railway cron schedule `*/30 * * * *` and one replica.
+Keep the staging Railway cron schedule `25,55 * * * *` and one replica.
 The image's guarded entry point runs one cycle; the older Railway custom
 start command may still run `backend.worker --collect --once` because the
 worker validates the explicit role/mode and private schema before opening it.
@@ -355,5 +369,250 @@ An already-pending AI claim remains held and visible; this does not certify AI
 research, release its reservation, or authorize more spending. The provider
 quota reconciliation and worker locks still apply to every real request.
 The operator must separately verify the Railway schedule and actual external
-provider usage. Do not enable a second worker, change the billing ceilings or
-enable paid AI on this staging schema.
+provider usage. Keep the odds-only deployment separate from the research trial.
+
+### Optional one-time research trial
+
+Only after operator approval, verify current prepaid funds, prior usage and
+both model and search pricing. Keep one existing cron worker and its odds
+limits. Set both `JUJU_STAGING_RESEARCH_PILOT=1` and `JUJU_LIVE_AI_RESEARCH=1`
+on that worker only. Supply the reconciled opening floor in
+`JUJU_AI_OPENING_FLOOR_MICROS`, the UTC deadline in `JUJU_AI_AUTHORIZED_UNTIL`,
+and private `JUJU_AI_TRIAL_APPROVAL` as six comma-separated values in order.
+
+1. UTC evidence time, at most 24 hours before the deadline
+2. Remaining prepaid microdollars
+3. Authorized incremental microdollars, at most two full reservations
+4. SHA-256 of dated billing evidence
+5. SHA-256 of dated pricing evidence
+6. Exact request digest of the one past, receipt-less reservation approved for full accounting
+
+The first eligible reservation atomically replaces the expired approval and
+records the old request as charged_unverified at its full cost. No receipt is
+fabricated. Any new ambiguous charge blocks further spending. One eligible game
+per league may run each cycle. An unsuccessful result ends that cycle's research.
+Expiry or exhaustion holds research independently of odds. Revert both opt-ins
+to zero after the trial. The odds-only release verifier cannot certify this trial.
+
+### Operator access boundary
+
+The authenticated configured owner (or explicit direct loopback development) is required for `/api/ops`, shared `/api/bankroll` reads and writes, and model promotion/rollback. Other authenticated research identities, including trusted gateway users and service tokens, cannot access these controls even if their display name equals the owner's. Keep this boundary in place until multi-user settings and administrative roles have been independently tested. This does not enable public signups.
+
+Non-owner research views also omit nested shared sizing/settings, provider quota and internal operational receipts. The public-facing operations summary retains only a coverage indicator. Before public rollout replace this transitional filter with an explicitly allowlisted response contract and cross-account tests; it is not a public-launch approval.
+
+### Review missing and corrected finals
+
+Run `python -m backend.check_operations --settlements` against the operator's
+database or pass `--db PATH` for an offline copy. The check reads the past 28
+days of started decisions, including games outside the two-day score collection
+window. It never calls a provider, spends credits, changes offers or writes grades.
+Exit code 2 means no records, an unresolved record or incomplete history.
+Exit code 1 means the check itself failed.
+
+The worker checks saved finals before reserving score credits. Only a league
+with missing finals inside the two-day window can trigger a score lookup.
+Exact archived receipts can settle all original offers together, even when a
+later response is empty. Changed starts, contradictory scores and partial
+offer sets stay in review. The report separates late missing finals from
+active collection and counts original offers by reason. Existing grades
+remain immutable. The forecast validation ledger is separate.
+
+- For `missing_final`, check the source receipt. A game may still be in progress.
+  Review older rows separately when `outsideCollectionWindow` is true.
+- For `start_mismatch`, compare the original and reported starts and verify
+  the event and both teams. Retain both times. Do not edit the frozen offer.
+- For `correction_review`, preserve both the previous grade and newer evidence.
+  Resolve conflicts before reporting results.
+- `ready_for_review` previews the original offers against an exact archived
+  final. Preview counts are per offer. They do not enter the performance record.
+
+### Replay pregame collection timing
+
+Run `python -m backend.check_operations --cadence` on the operator database.
+This read-only study compares starts from the last seven days with saved
+registrations. It excludes ambiguous identities, counts fixtures first seen
+too late, and checks both sides of a saved spread at capture and registration.
+The age metric uses the older leg of the freshest qualifying pair per game.
+A missing age means there was no qualifying pair. Exit 2 means a league has
+no usable games, history spans less than a week or the read limit was reached.
+Exit 0 describes sample availability only. Check the evidence counts separately.
+An early observation cannot establish uninterrupted coverage or official completeness.
+
+The historical simulation compares UTC :00 and :30 slots with league pulls 67 and 70 minutes
+before tip. A game must already be known at dispatch. Delay is elapsed time
+through saving the result. Retry scenarios assume every first request fails
+and one retry completes three minutes later if still inside the window.
+Credits assume one spreads-only request per distinct league and dispatch time,
+including late responses. Half-hour costs cover only slots serving the window.
+These are timing opportunities, excluding other worker traffic, availability
+of prices and context, and cache policy. Do not use them as a billing forecast.
+The command changes no schedule, credits, grades or validation records.
+
+The default operator check and `--collection` also report `researchCapacity`.
+Compare the remaining authorization and the per-request reservation in
+millionths of a dollar. A positive balance can still be too small for one
+request. This diagnostic never authorizes a call, changes a cap or fails
+the odds check when the separate research budget runs out.
+
+The cadence report's `nextDay` section previews fresh provider listings over
+the next 24 hours. It groups starts by league and UTC instant. A missing
+half-hour slot (:25 or :55 UTC) means no remaining scheduled dispatch fits with a five-minute
+delay. Closed windows, registered IDs and conflicting listings are separate.
+The 70-minute estimate covers only future first requests for spreads.
+A stale or unavailable listing cannot establish that there are no games.
+
+Fixture reports count one public scoreboard ID and one market ID together
+only for identical league, ordered teams and UTC start. Reused IDs at other
+times remain ambiguous. This reporting rule never assigns a price or result
+to a different ID. When a newer provider listing changes a frozen matchup,
+the reader hides earlier offers and the worker omits it from paid research.
+
+An operator may increase an initialized trial's total allocation on the
+worker only with `JUJU_AI_TRIAL_CAP_MICROS`. Use an explicitly approved total
+in integer millionths of a dollar, including the opening floor and every prior
+charge. The first successful reservation updates the cap atomically. The
+amount cannot exceed the prepaid evidence or the trial ceiling. The original
+approval, expiration and pending-claim protections remain mandatory. Removing
+the setting after expansion holds further research. It never renews the trial.
+
+With an expanded locally budgeted trial, eligible games are processed sequentially in league
+rounds, up to six per cycle, prioritizing games approaching the end of their
+research window. Unusable duplicate searches are skipped. Other failures stop the batch. A local odds
+cycle budget limit alone allows research for saved games with matching fresh
+provider listings. Other odds holds still stop the cycle.
+
+### OpenAI-managed research spending
+
+Set `JUJU_AI_SPEND_CONTROL=openai` only on the opted-in staging research
+worker. This is an ongoing opt-in. OpenAI controls
+spending in this mode. Local trial amounts and expiration apply only to local mode.
+Check the project's enforced limits and auto-recharge settings first.
+An alert alone cannot stop spending. The default mode is `local`.
+
+Provider-managed attempts use zero local reservation and retain the unique
+game key before network I/O. Zero in these ledger fields means externally
+billed, never free. Consult OpenAI for costs. A timeout consumes that game's
+attempt. A completed response with one completed search and a second search
+still in progress is unusable. Skip it and continue the queue. For matching
+legacy pending receipts, verify the stored digest and bounded usage before
+marking the full original reservation charged but unverified. Other ambiguous
+legacy claims still require reconciliation. Disable live research to stop.
+Switching back to local accounting requires reconciling external history.
+
+The OpenAI-managed worker checks the enabled control row, pinned model,
+unresolved legacy claims and exact game identity before research. It can
+start up to 18 requests in eight minutes, one at a time, every half hour.
+Urgent games go first, then leagues take turns. A missing citation skips
+that report. Provider errors stop the batch. No missed request is retried
+for the same event. To pause research, set the worker spend control to
+`local` and both AI acquisition and research pilot flags to zero together.
+The odds schedule stays independent.
+
+Source-linked observations do not enable picks. Prefer current facts over
+past meetings. Filter series records, blanket injury assurances and tip
+times when parsing and reading cached evidence. Retain the original receipt.
+
+### Staging market pacing and court verification
+
+After free quota and event checks the staging worker prices each planned
+request separately against the remaining daily, monthly and provider limits.
+Reserve two credits for each league dispatch that can capture spreads at
+60–75 minutes before start, including dispatches before UTC midnight for
+games after midnight. If funds are tight, larger groups go first, with ties
+going to the earlier slot. Pace discretionary spending by UTC hour with
+two hours of headroom. A scheduled price is never a substitute for an
+observed, current pair. Score polls for missing results wait two hours after
+basketball starts or three after football starts and reuse receipts for two
+hours per league. Quota reconciliation and atomic reservations still apply.
+
+The worker checks the public scoreboard for an explicit boolean neutral-site
+designation for today's basketball games, cached for three hours. Require
+one ordered team match within the existing 15-minute schedule tolerance.
+Use only source observations available by capture. This join carries venue
+metadata only. Market and final matching continue to require exact identity.
+A model needs at least 20 verified games and three per team. Forecasts stay
+private. Do not rewrite previous registrations or infer venue from home labels.
+
+### Optional Google sign-in (owner-only staging)
+
+Use the existing Supabase project, confirmed owner UUID/email, and private
+signup settings. Create a dedicated Google Cloud OAuth **Web application**
+with an external testing audience limited to the owner. Request only the
+basic OpenID, email and profile scopes. Set the authorized JavaScript origin
+to the exact app HTTPS origin and the authorized redirect URI to the project's
+`https://<project-ref>.supabase.co/auth/v1/callback`. Configure its client ID
+and secret in Supabase Auth's Google provider settings, never in this repo
+or the web runtime. Keep public signups and anonymous access disabled.
+
+In Supabase Auth URL configuration, add the exact application callback
+`https://<app-host>/api/auth/google/callback` (no wildcard). Keep the existing
+site URL and email login fallback. Set `JUJU_GOOGLE_OAUTH_ENABLED=1` and
+`JUJU_GOOGLE_REDIRECT_URL` to that exact URL on the **web** service only, after
+provider setup is verified. No Google credentials are required in Railway.
+
+The browser redirects through Supabase and Google using PKCE. The verifier
+is kept in a short-lived secure HttpOnly cookie. The server exchanges the
+one-time code against the configured project's Auth endpoint, checks the
+existing owner UUID, confirmed email and Google identity, and issues the same
+secure Juju session cookie used by email sign-in. No OAuth tokens are stored
+in browser storage. Wrong accounts and canceled/expired flows fail closed.
+
+Before enabling, verify callback configuration, then test from a real iPhone
+with the owner's Google account, account chooser cancellation, logout,
+another account denied, and the existing email path. Disable the flag if
+Google configuration or hosted verification is not complete.
+
+### Optional email/password sign-in and owner invitation/recovery
+
+Password authentication is independently **off by default**. Keep the existing
+Supabase owner UUID/email and magic-link mode, enable the email Auth provider,
+ensure email confirmation is required, and keep public signups and anonymous
+sign-in disabled. There is no public registration API or additional user
+admission in this release.
+
+1. In Supabase Auth URL configuration, allowlist the exact
+   `https://<app-host>/api/auth/password/callback` (no wildcard).
+   Keep the existing Site URL and the default magic-link and recovery
+   templates. The default recovery template uses the provider's confirmation
+   link; no custom template is required for owner password reset.
+2. On the **web** service only, set `JUJU_PASSWORD_AUTH_ENABLED=1` and
+   `JUJU_PASSWORD_RECOVERY_REDIRECT_URL` to that exact HTTPS callback.
+   The frontend then shows email/password, email-link sign-in and a reset or
+   initial-password setup option. There is no app-side password store.
+3. For an already provisioned owner, choose the reset/setup option, open the
+   link **in the same browser** used to request it (PKCE verifier cookie lasts
+   one hour; returned authorization code is short-lived), and choose a
+   password of at least 12 characters. The server exchanges the one-use code,
+   verifies the pinned confirmed Supabase identity and updates the password.
+   No provider tokens are sent to or persisted by the web UI during recovery.
+   An admin-issued invite for the pre-provisioned owner also supports the
+   default implicit invite link. Its access token is held only in component
+   memory after the fragment is removed; the backend verifies the same pinned
+   UUID and confirmed email before accepting the password.
+4. Password changes rotate the durable Juju session generation stored as a
+   small private snapshot before mutating the provider password; existing Juju
+   cookies no longer authorize requests. The current cookie is also cleared.
+   Enabling password authentication intentionally requires a fresh sign-in
+   once, since old staging cookies lack a generation. If you roll back by
+   disabling the password flag, simultaneously rotate `JUJU_AUTH_SECRET`
+   to prevent a pre-activation cookie from becoming valid again.
+   Generation checks add one narrow DB read per authenticated request; watch
+   database latency and bandwidth before beta expansion.
+5. Use an owner iPhone to verify successful login, a wrong password, reset
+   mail and callback, expired/reused link, email-link fallback, logout, and
+   old-cookie rejection. Google requires the separate provider configuration
+   above. No successful mock test proves hosted email delivery or OAuth.
+
+The Supabase built-in SMTP service is restricted to organization members and
+has a low sending limit; configure approved custom SMTP before inviting
+external testers. Verify provider rate limits, CAPTCHA/bot protection,
+password strength/leaked-password policy, account lifecycle, per-user
+authorization, independent settings and session revocation before widening
+admission. For admin-invited external testers, implement and test an explicit
+allowlist of immutable account IDs and account-scoped access instead of
+replacing the pinned owner with an arbitrary email match. Do not invite
+additional users or enable public signups merely by setting these flags.
+
+References: Supabase password flow
+https://supabase.com/docs/guides/auth/passwords and PKCE
+https://supabase.com/docs/guides/auth/sessions/pkce-flow .

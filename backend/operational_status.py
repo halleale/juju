@@ -17,6 +17,12 @@ def worker_health(db, now):
     interval = data.get('intervalHintSeconds')
     execution = data.get('executionMode')
     limit = max(900, interval*3) if recurring_interval(interval) else 900
+    # Flag a missed half-hour cron after a 10-minute completion allowance.
+    # Anchor to start, so a slow prior job cannot hide a missing dispatch.
+    started = timestamp(data.get('startedAt'))
+    # Legacy receipts lack start times. Keep their original heartbeat policy.
+    if execution == 'cron' and interval == 1800 and started and finished and started <= finished:
+        limit = max(0, interval + 600 - (finished-started).total_seconds())
     age = (now-finished).total_seconds() if finished else None
     if not snap:
         state = 'not_run'
@@ -32,16 +38,76 @@ def worker_health(db, now):
         state = 'cadence_unverified'
     elif data.get('status')=='ok':
         state = 'running'
-    elif (data.get('status')=='held' and data.get('mode')=='provider_held'
-          and data.get('validationStatus')=='ok'):
+    elif (data.get('validationStatus')=='ok' and (
+          (data.get('status')=='held' and data.get('mode')=='provider_held')
+          or (data.get('status')=='budget_blocked' and data.get('mode')=='live'))):
         state = 'running_collection_held'
     else:
         state = 'failed'
-    return {'state':state, 'healthy':state in ('running','running_collection_held'),
+    window = data.get('researchWindowMinutes')
+    if state != 'running' or data.get('mode') != 'live' or type(window) is not int or window not in (110, 165):
+        window = None
+    return {'researchWindowMinutes': window, 'state':state, 'healthy':state in ('running','running_collection_held'),
             'lastFinishedAt':finished.isoformat() if finished else None,
             'ageSeconds':age,'maxAgeSeconds':limit,
             'intervalSeconds':interval if recurring_interval(interval) else None, 'executionMode':execution,
             'collectionHeld':state=='running_collection_held' or data.get('mode')=='saved_replay'}
+
+
+def research_window(health):
+    if market_update_status(health) != 'scheduled':
+        return None
+    return health.get('researchWindowMinutes')
+
+
+def market_update_status(health):
+    """Public availability only. A running worker does not imply fresh quotes."""
+    if not health['healthy']:
+        return 'unavailable'
+    return 'paused' if health['collectionHeld'] else 'scheduled'
+
+
+def collection_health(db, now, worker):
+    """Check the last two due refreshes per league, without provider I/O."""
+    status = market_update_status(worker)
+    cycles = [item['data'] for item in db.recent('scheduler-receipt', 'worker', 12)]
+    leagues = {}
+    for league in ('nfl', 'nba', 'ncaab'):
+        snap = db.latest('odds', f'{league}:spreads')
+        at = timestamp((snap or {}).get('ingestedAt'))
+        if at and (at > now or snap['data'].get('sample')):
+            at = None
+        checks, good = [], None
+        for cycle in cycles:
+            if cycle.get('mode') != 'live' or cycle.get('status') != 'ok':
+                break
+            coverage = ((cycle.get('leagues') or {}).get(league) or {}).get('coverage') or {}
+            check = coverage.get('refreshCheck') or coverage.get('marketSnapshotStatus')
+            if check == 'fresh_snapshot':
+                continue
+            if check in ('no_upcoming_games', 'unchecked', None):
+                break
+            checks.append(check)
+            if check == 'refreshed':
+                good = timestamp(coverage.get('marketSnapshotAt'))
+                if good and good > now:
+                    good = None
+                break
+        failures = ('refresh_failed', 'no_new_scan', 'no_current_pregame_spread', 'schedule_unavailable')
+        failed = len(checks) >= 2 and all(c in failures for c in checks[:2])
+        leagues[league] = {'lastScanAt': at.isoformat() if at else None,
+                           'ageSeconds': int((now - at).total_seconds()) if at else None,
+                           'recentChecks': checks[:2], 'repeatedFailure': failed,
+                           'lastSuccessfulRefreshAt': good.isoformat() if good else None,
+                           'successfulRefreshAgeSeconds': int((now - good).total_seconds()) if good else None}
+    # Independently flag two
+    # absent cron receipts after five minutes of startup/completion grace.
+    overdue = bool(worker['executionMode'] == 'cron' and worker['intervalSeconds']
+                   and worker['ageSeconds'] is not None
+                   and worker['ageSeconds'] > 2 * worker['intervalSeconds'] + 300)
+    return {'status': status, 'leagues': leagues, 'cronReceiptsOverdue': overdue,
+            'healthy': status == 'scheduled' and not overdue
+                       and not any(v['repeatedFailure'] for v in leagues.values())}
 
 
 def budget_health(db, now):
@@ -52,9 +118,10 @@ def budget_health(db, now):
         odds = conn.execute("SELECT state,expected_used,quota_limit,period FROM provider_control WHERE provider='odds'").fetchone()
         pending = conn.execute("SELECT COUNT(*) FROM provider_claims WHERE state='pending'").fetchone()[0]
         ai = conn.execute('SELECT state,opening_micros,cap_micros,expires_at FROM ai_budget_control WHERE id=1').fetchone()
+        external = bool(conn.execute('SELECT 1 FROM ai_research_claims WHERE reserved_micros=0 LIMIT 1').fetchone())
         ai_pending, accounted = conn.execute("SELECT COALESCE(SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END),0),COALESCE(SUM(accounted_micros),0) FROM ai_research_claims").fetchone()
     valid_odds = bool(odds and period_contains(odds[3],now) and 0<=odds[1]<=odds[2])
-    valid_ai = bool(ai and timestamp(ai[3]) and now<timestamp(ai[3]) and 0<=ai[1]<=ai[2])
+    valid_ai = bool(ai and (external or (timestamp(ai[3]) and now<timestamp(ai[3]) and 0<=ai[1]<=ai[2])))
     alerts = []
     if pending or ai_pending:
         alerts.append({'kind':'budget_reconciliation','detail':'A provider request is awaiting reconciliation; acquisition must remain held.'})
@@ -62,15 +129,15 @@ def budget_health(db, now):
         alerts.append({'kind':'odds_budget','detail':'Odds credit reservations have reached at least 80% of a local limit.'})
     if valid_odds and odds[1]>=odds[2]*.8:
         alerts.append({'kind':'odds_budget','detail':'The reconciled provider period is at least 80% used.'})
-    if valid_ai and ai[1]+accounted>=ai[2]*.8:
+    if valid_ai and not external and ai[1]+accounted>=ai[2]*.8:
         alerts.append({'kind':'ai_budget','detail':'Accounted AI spending has reached at least 80% of the authorized cap.'})
     return {'odds':{**usage,'dailyLimit':daily,'monthlyLimit':monthly,'pendingClaims':pending,
                     'ledgerState':odds[0] if valid_odds else 'unverified',
                     'reconciledUsed':odds[1] if valid_odds else None,
                     'reconciledLimit':odds[2] if valid_odds else None},
-            'ai':{'ledgerState':ai[0] if valid_ai else 'unverified','pendingClaims':ai_pending,
-                  'accountedMicros':ai[1]+accounted if valid_ai else None,
-                  'capMicros':ai[2] if valid_ai else None},
+            'ai':{'ledgerState':('provider_managed' if external and ai[0]=='enabled' else ai[0]) if valid_ai else 'unverified','pendingClaims':ai_pending,
+                  'accountedMicros':ai[1]+accounted if valid_ai and not external else None,
+                  'capMicros':ai[2] if valid_ai and not external else None},
             'railwayBilling':'not_connected','supabaseBilling':'not_connected','alerts':alerts}
 
 

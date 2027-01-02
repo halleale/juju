@@ -6,10 +6,26 @@ service for worker health, or from the deployed web service for release checks.
 """
 import argparse
 import json
-from .operational_status import worker_health, budget_health, archive_inventory, pregame_alerts
+from .operational_status import collection_health, worker_health, budget_health, archive_inventory, pregame_alerts
 from .providers import timestamp
 from .release_verification import valid_revision, verify_staging_release
 from .store import open_store, utcnow
+
+
+def research_capacity(ai):
+    """Operator-only budget arithmetic. Eligibility remains with the worker."""
+    from .ai_budget import RESERVATION
+    remaining = None
+    if ai['pendingClaims']:
+        state = 'pending_reconciliation'
+    elif ai['ledgerState'] == 'provider_managed':
+        return {'state':'provider_managed', 'remainingMicros':None, 'requiredMicros':0}
+    elif ai['ledgerState'] != 'enabled':
+        state = 'unverified_or_held'
+    else:
+        remaining = max(0, ai['capMicros'] - ai['accountedMicros'])
+        state = 'insufficient_reservation' if remaining < RESERVATION else 'reservation_fits'
+    return {'state': state, 'remainingMicros': remaining, 'requiredMicros': RESERVATION}
 
 
 def main(argv=None):
@@ -18,6 +34,9 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--inventory', action='store_true')
     mode.add_argument('--probe', action='store_true', help='Only database readiness and worker heartbeat')
+    mode.add_argument('--cadence', action='store_true', help='Replay the last seven days of observed starts')
+    mode.add_argument('--settlements', action='store_true', help='Review saved decisions and scores without grading')
+    mode.add_argument('--collection', action='store_true', help='Require active collection and check consecutive feed failures')
     mode.add_argument('--release', metavar='FULL_GIT_SHA', help='Verify a saved-data staging release')
     parser.add_argument('--odds-pilot', action='store_true', help='Verify the explicitly approved existing odds-only cron pilot instead of held staging')
     parser.add_argument('--since', help='Timezone-aware cutoff taken before starting the rollout')
@@ -35,12 +54,28 @@ def main(argv=None):
             if args.release:
                 result = verify_staging_release(db, args.release, since, now, odds_pilot=args.odds_pilot)
                 healthy = result['passed']
+            elif args.cadence:
+                from .cadence_replay import cadence_replay
+                db.check_ready()
+                result = cadence_replay(db, now)
+                healthy = all(r['historySpansWeek'] and not r['historyLimitReached'] and r['games']
+                              for r in result['leagues'].values())
+            elif args.settlements:
+                from .settlement_review import settlement_review
+                db.check_ready()
+                result = settlement_review(db, now)
+                healthy = bool(result['rows']) and not result['limitedLeagues'] and all(r['reason'] == 'settled' for r in result['rows'])
             else:
                 db.check_ready()
                 result = {'worker': worker_health(db, now)}
                 healthy = result['worker']['healthy']
-                if not args.probe:
+                if args.collection:
+                    result['collection'] = collection_health(db, now, result['worker'])
+                    result['researchCapacity'] = research_capacity(budget_health(db, now)['ai'])
+                    healthy = result['collection']['healthy']
+                elif not args.probe:
                     result.update(budget=budget_health(db, now), pregameAlerts=pregame_alerts(db, now))
+                    result['researchCapacity'] = research_capacity(result['budget']['ai'])
                     if args.inventory:
                         result['archive'] = archive_inventory(db)
         print(json.dumps(result, allow_nan=False))

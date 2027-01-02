@@ -37,6 +37,20 @@ def as_of_finals(db, league, cutoff, days):
                 and site.get('site') in {'home', 'neutral'}
                 and isinstance(site.get('sourceUrl'), str) and site['sourceUrl'].startswith('https://')):
             venues[ident].add(site['site'])
+    # A venue can first become available after the initial game brief.
+    # Only use it for later games if it was frozen before this game began.
+    for item in db.recent(f'agent-validation-{league}', limit=MAX_DECISIONS):
+        row = item['data']
+        site = row.get('neutralSite') or {}
+        ident = _identity(row)
+        stored = timestamp(item['ingestedAt'])
+        observed = timestamp(site.get('observedAt'))
+        if (ident and row.get('league') == league and not row.get('sample')
+                and stored and stored == timestamp(row.get('registeredAt'))
+                and observed and observed <= stored < timestamp(row['kickoff']) and stored <= cutoff
+                and site.get('status') == 'verified' and site.get('site') in {'home', 'neutral'}
+                and isinstance(site.get('sourceUrl'), str) and site['sourceUrl'].startswith('https://')):
+            venues[ident].add(site['site'])
     candidates = defaultdict(list)
     snapshots = db.recent('odds-finals', league, MAX_SNAPSHOTS)
     for item in snapshots:
@@ -78,7 +92,13 @@ def as_of_finals(db, league, cutoff, days):
             continue
         games.append({**row, 'league': league, 'neutral': next(iter(facts)) == 'neutral',
                       'resultSnapshotId': receipt_id, 'resultObservedAt': stored.isoformat()})
+    from .training_results import supplement
+    original_count = len(games)
+    supplement(db, league, cutoff, days, games, excluded)
+    from .season_archive import supplement as archive_supplement
+    archive_count = archive_supplement(db, league, cutoff, days, games)
     digest = sha256(json.dumps(games, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     return games, {'historyAsOf': cutoff.isoformat(), 'historyDigest': digest,
-                   'historyGames': len(games), 'excluded': dict(excluded),
+                   'historyGames': len(games), 'scoreboardGames': len(games) - original_count - archive_count,
+                   'archiveGames': archive_count, 'excluded': dict(excluded),
                    'sourceSnapshotLimitReached': len(snapshots) == MAX_SNAPSHOTS}

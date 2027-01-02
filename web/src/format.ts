@@ -5,17 +5,20 @@ export function leagueTitle(league: string): string {
   return league.toUpperCase();
 }
 
-export function formatKickoff(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en-US', {
+const kickoffFormatter = new Intl.DateTimeFormat('en-US', {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    timeZone: 'America/New_York',
     timeZoneName: 'short',
-  }).format(date);
+  });
+
+export function formatKickoff(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return kickoffFormatter.format(date);
 }
 
 export function formatOffer(offer?: { selection?: string; line?: number; odds?: number; bookKey?: string } | null): string {
@@ -25,7 +28,7 @@ export function formatOffer(offer?: { selection?: string; line?: number; odds?: 
   return `${offer.selection ?? 'Side'} ${line} (${odds}) · ${offer.bookKey ?? 'book unlisted'}`;
 }
 
-export function formatOfferPair(offers: Array<{ selection?: string; line?: number; odds?: number; bookKey?: string }>, featured?: { bookKey?: string } | null): string {
+export function formatOfferPair(offers: { selection?: string; line?: number; odds?: number; bookKey?: string }[], featured?: { bookKey?: string } | null): string {
   const book = featured?.bookKey;
   const pair = offers.filter((offer) => !book || offer.bookKey === book).slice(0, 2);
   if (pair.length < 2) return formatOffer(pair[0] || featured || null);
@@ -88,7 +91,7 @@ export function readableReason(value?: string | null): string {
   return value;
 }
 
-export function thesisHeadline(parts: Array<string | undefined | null>): string {
+export function thesisHeadline(parts: (string | undefined | null)[]): string {
   const text = parts.map((part) => readableReason(part)).find((part) => part && part.trim()) || 'No sourced thesis is stored yet.';
   return text.split(/(?<=[.!?])\s/)[0];
 }

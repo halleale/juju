@@ -14,24 +14,32 @@ STATE = 'agent-reeval-state'
 
 def monitor(db, now, persist=True):
     events = []
+    # Release the shared read transaction before any writes or rechecks.
+    with db.read_scope():
+        rows, latest_quotes = _monitor_inputs(db, now)
+    for row in rows:
+        events.extend(_line_moves(db, row, latest_quotes.get(row['league']) or [], now, persist))
+        events.extend(_injury_flips(db, row, now, persist))
+        events.extend(_windows(db, row, now, persist))
+    return events
+
+
+def _monitor_inputs(db, now):
     from .agent_cycle import saved_upcoming
     rows = []
+    latest_quotes = {}
     for league in ('nfl', 'nba', 'ncaab'):
         upcoming_ids = {row['eventId'] for row in saved_upcoming(db, league, now)}
+        if not upcoming_ids:
+            continue
         original = {}
         for item in reversed(db.recent('agent-decision', league, 1024)):
             row = item['data']
             if row['eventId'] in upcoming_ids and row['eventId'] not in original:
                 original[row['eventId']] = row
         rows.extend(original.values())
-    latest_quotes = {}
-    for league in ('nfl', 'nba', 'ncaab'):
         latest_quotes[league] = db.recent('odds', f'{league}:spreads', 8)
-    for row in rows:
-        events.extend(_line_moves(db, row, latest_quotes.get(row['league']) or [], now, persist))
-        events.extend(_injury_flips(db, row, now, persist))
-        events.extend(_windows(db, row, now, persist))
-    return events
+    return rows, latest_quotes
 
 
 def feed(db, limit=80):
@@ -42,10 +50,7 @@ def feed(db, limit=80):
 
 
 def latest_reeval(db, league, event_id):
-    for item in db.recent(REEVAL, league, 256):
-        if item['data'].get('eventId') == event_id:
-            return item['data']
-    return None
+    return db.latest_reevaluation(league, event_id)
 
 
 def _state_key(row, kind):

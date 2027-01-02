@@ -37,7 +37,8 @@ def grade_clv(history, offer, kickoff):
 
 
 def attach_settlement_clv(db, league, decision, settled, now):
-    history = db.recent('odds', f'{league}:close', 20) + db.recent('odds', f'{league}:spreads', 80)
+    history = (db.event_odds_history(league, decision['eventId'], 20, market='close') +
+               db.event_odds_history(league, decision['eventId'], 80))
     tip = decision.get('kickoff')
     graded = []
     for offer in settled.get('offers', []):

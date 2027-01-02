@@ -88,43 +88,118 @@ def conflicting(rows):
             if len(ids) != 1 or any(len(by_event[event]) != 1 for event in ids)}
 
 
-def report(db, league, now, days=28):
-    """Count pregame-known fixtures that never reached a registered forecast.
-
-    Different IDs on the same exact ordered matchup are ambiguous, not silently
-    merged. Multiple times for the same provider ID are also ambiguous because
-    reschedules aren't independently reconciled in this ledger.
-    """
-    observations = db.recent(f'agent-fixture-{league}', limit=LIMIT)
+def fixture_history(observations, league, now):
+    """Group exact observations for reporting only. Never translate prices or grades."""
     fixtures = defaultdict(dict)
-    starts = {}
     by_event = defaultdict(set)
-    for item in reversed(observations):
-        row = item['data']
-        key, tip, observed = identity(row), timestamp(row.get('kickoff')), timestamp(item['ingestedAt'])
-        if (not key or not tip or not observed or timestamp(row.get('observedAt')) != observed
-                or not observed < tip or not now - timedelta(days=days) <= tip <= now
-                or row.get('league') != league):
-            continue
-        event = row['eventId']
-        fixtures[key].setdefault(event, row)
-        starts[key] = tip
-        by_event[event].add(key)
-    registrations = defaultdict(set)
-    for item in db.recent(f'agent-validation-{league}', limit=LIMIT):
+    first = None
+    for item in observations:
         row = item['data']
         key, observed = identity(row), timestamp(item['ingestedAt'])
-        if key in fixtures and observed and observed < starts[key] and row.get('eventId') in fixtures[key]:
+        event = row.get('eventId')
+        if (not key or row.get('league') != league or row.get('sample')
+                or not isinstance(event, str) or not event or not observed or observed > now
+                or timestamp(row.get('observedAt')) != observed or observed >= timestamp(row['kickoff'])):
+            continue
+        first = min(first or observed, observed)
+        by_event[event].add(key)
+        existing = fixtures[key].get(event)
+        if not existing or observed < timestamp(existing['observedAt']):
+            fixtures[key][event] = row
+    conflicts, aliases = set(), set()
+    for key, events in fixtures.items():
+        if any(len(by_event[event]) != 1 for event in events):
+            conflicts.add(key)
+            continue
+        if len(events) == 1:
+            continue
+        # Exact ordered teams, league and UTC instant are already part of key.
+        # Permit only a single known scoreboard ID and one market provider ID.
+        prefixes = (f'espn:{league}:', 'nba:official:') if league == 'nba' else (f'espn:{league}:',)
+        public = [e for e,r in events.items() if r.get('source') == 'public_scoreboard'
+                  and e.startswith(prefixes) and e.split(':')[-1].isdigit()]
+        market = [e for e,r in events.items() if r.get('source') in ('provider_schedule','saved_brief')
+                  and ':' not in e]
+        if len(events) == 2 and len(public) == len(market) == 1:
+            aliases.add(key)
+        else:
+            conflicts.add(key)
+    return fixtures, conflicts, aliases, first
+
+
+def redundant_listings(records, league):
+    """Reporting only. Pair one unpriced listing with one brief at the same UTC tip.
+
+    Preserve all records for grading. Never use an alias to attach a quote,
+    resolve duplicate provider IDs or change when a brief was first observed.
+    """
+    from .schedule_feed import normalize
+    if league not in ('nba', 'ncaab'):
+        return {}
+    groups = defaultdict(list)
+    counts = defaultdict(int)
+    for item in records:
+        row = item['data']
+        key = identity(row)
+        event = row.get('eventId')
+        if not key or key[0] != league or not isinstance(event, str) or not event:
+            continue
+        counts[event] += 1
+        h, a = normalize(key[1]), normalize(key[2])
+        if h and a and h != a:
+            groups[h, a, key[-1]].append(row)
+    result = {}
+    prefixes = ('espn:nba:', 'nba:official:') if league == 'nba' else ('espn:ncaab:',)
+    for pair in groups.values():
+        if len(pair) != 2 or any(counts[r['eventId']] != 1 for r in pair):
+            continue
+        public, market = sorted(pair, key=lambda r: r.get('fixtureSource') != 'public_scoreboard')
+        event = public['eventId']
+        if (public.get('fixtureSource') == 'public_scoreboard'
+                and any(event.startswith(p) and event[len(p):].isdigit() for p in prefixes)
+                and public.get('status') == 'not_evaluated'
+                and public.get('reason') in ('no_saved_brief','spread_without_saved_brief',
+                                             'no_matching_spread_in_scan','no_recent_spread_scan')
+                and not any(public.get(k) for k in ('offers','forecast','originalDecisionKey','sample'))
+                and market.get('fixtureSource') == 'saved_brief' and market.get('originalDecisionKey')
+                and not market.get('sample') and ':' not in market['eventId']
+                and identity(public) != identity(market)):
+            result[event] = market['eventId']
+    return result
+
+
+def report(db, league, now, days=28):
+    """Count fixtures once, excluding conflicting IDs even across interval boundaries."""
+    observations = db.recent(f'agent-fixture-{league}', limit=LIMIT)
+    history, conflicts, aliases, _ = fixture_history(observations, league, now)
+    fixtures = {key: events for key, events in history.items()
+                if now - timedelta(days=days) <= timestamp(key[-1]) <= now}
+    registrations = defaultdict(set)
+    records = db.recent(f'agent-validation-{league}', limit=LIMIT)
+    for item in records:
+        row = item['data']
+        key, observed = identity(row), timestamp(item['ingestedAt'])
+        if (key in fixtures and observed and observed < timestamp(key[-1]) and row.get('eventId') in fixtures[key]
+                and timestamp(fixtures[key][row['eventId']]['observedAt']) <= observed):
             registrations[key].add(row['eventId'])
+    # Keep the market's own discovery timestamp. Only omit a separate
+    # schedule row when both observations and registrations are unambiguous.
+    singles = {next(iter(events)): key for key, events in fixtures.items()
+               if key not in conflicts and len(events) == 1 and len(registrations[key]) == 1}
+    omitted = 0
+    for public, market in redundant_listings(records, league).items():
+        if public in singles and market in singles:
+            del fixtures[singles[public]]
+            omitted += 1
     eligible = registered = missed = late = ambiguous = 0
     sources = defaultdict(int)
     for key, events in fixtures.items():
-        if len(events) != 1 or any(len(by_event[event]) != 1 for event in events):
+        if key in conflicts or len(registrations[key]) > 1:
             ambiguous += 1
             continue
-        row = next(iter(events.values()))
+        row = min(events.values(), key=lambda r: timestamp(r['observedAt']))
         sources[row['source']] += 1
-        if not row.get('beforeCutoffEnd'):
+        if timestamp(row['observedAt']) > timestamp(key[-1]) - WINDOW_END:
             late += 1
             continue
         eligible += 1
@@ -134,6 +209,7 @@ def report(db, league, now, days=28):
             missed += 1
     return {
         'basis': 'pregame_worker_observed_not_official_complete',
+        'crossSourceMatches': len(aliases.intersection(fixtures)) + omitted,
         'observedGames': len(fixtures), 'knownBeforeCutoffEnd': eligible,
         'registeredBeforeStart': registered, 'missingRegistration': missed,
         'lateDiscovery': late, 'ambiguousIdentity': ambiguous,

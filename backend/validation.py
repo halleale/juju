@@ -5,6 +5,7 @@ from math import isfinite, log
 import json
 
 from .providers import timestamp
+from .settlement_evidence import Scoreboards, grade_offers
 from .shadow_cycle import WINDOW, _basketball, _nfl
 from .briefing import active_quotes
 
@@ -13,7 +14,33 @@ EVALUATED = {'test_lean', 'test_pass'}
 OFFER_KEYS = ('selection', 'line', 'odds', 'bookKey', 'capturedAt')
 
 
-def register_due(db, now):
+def _schedule_gap(row, rows, snapshot, now):
+    """Describe the saved scan only. Never move odds to a scoreboard ID."""
+    from .schedule_feed import same_fixture
+    if row.get('fixtureSource') != 'public_scoreboard' or row.get('league') not in ('nba', 'ncaab'):
+        return 'no_saved_brief'
+    nearby = [r for r in rows if r.get('fixtureSource') == 'saved_brief' and same_fixture(r, row)]
+    conflict = 'schedule_market_conflict' if nearby else None
+    at = timestamp((snapshot or {}).get('ingestedAt'))
+    if not at or not timedelta(0) <= now-at <= timedelta(minutes=30) or snapshot['data'].get('sample'):
+        return conflict or 'no_recent_spread_scan'
+    quotes = snapshot['data'].get('quotes')
+    if not isinstance(quotes, list):
+        return conflict or 'no_recent_spread_scan'
+    matches = [q for q in quotes if isinstance(q, dict) and q.get('market') == 'Spread'
+               and q.get('league', row['league']) == row['league'] and not q.get('sample')
+               and same_fixture(row, q)]
+    if not matches:
+        return conflict or 'no_matching_spread_in_scan'
+    if (any(not isinstance(q.get('eventId'), str) or not q['eventId'] for q in matches)
+            or len({(q['eventId'], timestamp(q['kickoff'])) for q in matches}) != 1):
+        return 'schedule_market_conflict'
+    if not all(WINDOW[0] <= timestamp(q['kickoff'])-at <= WINDOW[1] for q in matches):
+        return 'spread_scan_outside_window'
+    return conflict or 'spread_without_saved_brief'
+
+
+def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
     """Register the first worker visit in the 75–60m window; never backfill.
 
     Earlier game briefings remain immutable. The validation record captures a
@@ -25,17 +52,23 @@ def register_due(db, now):
     from .pregame_features import Reader
     created = []
     for league in ('nfl', 'nba', 'ncaab'):
+        if existing_briefs_for is not None and league not in existing_briefs_for:
+            continue
         provider = f'agent-validation-{league}'
         snapshot = db.latest('odds', f'{league}:spreads')
         captured = timestamp((snapshot or {}).get('ingestedAt'))
         history_cache = {}
         feature_reader = Reader(db,league)
         rows = known_rows(db, league, now)
-        observe(db, rows, now)
+        if existing_briefs_for is None:
+            observe(db, rows, now)
         ambiguous = conflicting(rows)
         for row in rows:
             tip = timestamp(row.get('researchCutoff') or row.get('kickoff'))
             if identity(row) in ambiguous or not tip or not timedelta(0) < tip - now <= WINDOW[1]:
+                continue
+            # First pass after scans must never preempt a newly created brief.
+            if existing_briefs_for is not None and (row.get('scheduleOnly') or tip - now < WINDOW[0]):
                 continue
             event = row['eventId']
             if db.latest(provider, event):
@@ -46,7 +79,8 @@ def register_due(db, now):
                           fixtureSource=row['fixtureSource'], status='not_evaluated',
                           reason='cutoff_window_missed', recommendationsEnabled=False)
             if tip - now >= WINDOW[0]:
-                record['reason'] = 'no_saved_brief' if row.get('scheduleOnly') else 'no_current_cutoff_offer'
+                record['reason'] = (_schedule_gap(row, rows, snapshot, now) if row.get('scheduleOnly')
+                                    else 'no_current_cutoff_offer')
                 feature_cutoff, feature_snapshot, offers = now, None, []
                 if (not row.get('scheduleOnly') and captured and captured <= now and WINDOW[0] <= tip - captured <= WINDOW[1]
                         and not snapshot['data'].get('sample')):
@@ -58,7 +92,40 @@ def register_due(db, now):
                         view = {**row, 'offers': offers, 'savedAt': snapshot['ingestedAt']}
                         record['snapshotId'] = snapshot['snapshotId']
                         record['offers'] = offers
-                        result = _nfl(db, view, now) if league == 'nfl' else _basketball(db, view, now, history_cache=history_cache)
+                        if league == 'nfl':
+                            result = _nfl(db, view, now)
+                            if private_nfl and result.get('reason') == 'nfl_shadow_forecast_unavailable':
+                                from .nfl_private import register
+                                try:
+                                    view['quoteSnapshotId'] = snapshot['snapshotId']
+                                    result = register(feature_reader, view, now) or result
+                                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, OSError):
+                                    result['reason'] = 'private_nfl_inputs_unverified'
+                        else:
+                            from .schedule_feed import court
+                            site = court(db, row, captured, reader=feature_reader)
+                            if site and site.get('scheduleDigest'):
+                                earliest = min(tip, timestamp(site['scheduledAt']))
+                                if earliest - now < WINDOW[0]:
+                                    site = None
+                            research = dict(row.get('basketballResearch') or {})
+                            prior = research.get('neutralSite') or {}
+                            if site and prior.get('status') == 'verified' and prior.get('site') != site['site']:
+                                research['neutralSite'] = {'status':'conflict'}
+                            elif site:
+                                research['neutralSite'] = site
+                            view['basketballResearch'] = research
+                            record['neutralSite'] = research.get('neutralSite')
+                            # Select the first complete, current pair in fixed book
+                            # order. Never choose a book based on the forecast.
+                            from .pregame_features import BOOK_ORDER, _pairs
+                            pairs = _pairs(offers, view, now)
+                            book = next((b for b in BOOK_ORDER if b in pairs), None)
+                            if book:
+                                view['offers'] = list(pairs[book][:2])
+                                result = _basketball(db, view, now, history_cache=history_cache)
+                            else:
+                                result = {'status':'not_evaluated', 'reason':'no_current_spread_pair'}
                         record.update(result)
                 try:
                     record['pregameFeatures'] = feature_reader.freeze(
@@ -68,6 +135,15 @@ def register_due(db, now):
                     # A malformed optional source must not erase the primary
                     # prospective registration or create a default feature.
                     record['pregameFeatureError'] = 'source_validation_failed'
+                if league in ('nba','ncaab') and record['status'] in EVALUATED:
+                    from .possession_trial import trial
+                    alternative = trial(record, now)
+                    if alternative:
+                        record['possessionTrial'] = alternative
+                        from .consensus_trial import freeze as freeze_consensus
+                        consensus = freeze_consensus(record, now)
+                        if consensus:
+                            record['consensusTrial'] = consensus
             db.save(provider, event, record, now)
             created.append(record)
     return created
@@ -75,16 +151,24 @@ def register_due(db, now):
 
 def grade_due(db, now):
     """Only grade on an independently saved, identity-matched postgame result."""
-    from .agent_cycle import settle
+    from .agent_cycle import event_identity
+    from .fixture_coverage import conflicting, identity
     from .pregame_features import verified_packet, market_label_offer
     for league in ('nfl', 'nba', 'ncaab'):
         registrations = db.recent(f'agent-validation-{league}', limit=10000)
         completed = {r['data'].get('eventId') for r in db.recent(f'agent-validation-grade-{league}', limit=10000)}
+        boards = Scoreboards(db, league, now)
+        candidates = [r['data'] for r in registrations if r['data'].get('eventId')]
+        counts_by_event = Counter(r['eventId'] for r in candidates)
+        conflicts = conflicting(candidates)
         waiting = {}
         for item in reversed(registrations):
             row = item['data']
             event, tip = row.get('eventId'), timestamp(row.get('kickoff'))
-            if (event and event not in completed and tip and timedelta(0) < now - tip <= timedelta(days=28)
+            if (event and counts_by_event[event] == 1 and identity(row) not in conflicts
+                    and row.get('league') == league and not row.get('sample')
+                    and timestamp(row.get('registeredAt')) == timestamp(item['ingestedAt'])
+                    and event not in completed and tip and timedelta(0) < now - tip <= timedelta(days=28)
                     and row.get('protocol') == PROTOCOL and (
                         row.get('status') in EVALUATED or market_label_offer(row,verified_packet(row,timestamp(item['ingestedAt']))))):
                 waiting.setdefault(event, item)
@@ -117,7 +201,17 @@ def grade_due(db, now):
                 offers = [q for q in row.get('offers', []) if all(q.get(k) == evaluated[k] for k in OFFER_KEYS)]
                 if len(offers) != 1:
                     continue
-                grades = settle(offers, final)
+                if not event_identity(row) or event_identity(offers[0]) != event_identity(row):
+                    continue
+                proof = None
+                if event_identity(final) != event_identity(row):
+                    from .settlement_review import _valid_offer
+                    if not _valid_offer(offers[0], event_identity(row), frozen):
+                        continue
+                    proof = boards.confirm(row, frozen, final)
+                    if not proof:
+                        continue
+                grades = grade_offers(offers, final, proof)
                 if len(grades) == 1:
                     db.save(f'agent-validation-grade-{league}', event, {
                         'eventId': event, 'protocol': PROTOCOL, 'registrationId': item['snapshotId'],
@@ -152,7 +246,7 @@ def _final_receipts(db, league, ids):
     return results
 
 
-def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=False):
+def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=False, owner_history=None):
     """Coverage and paired scores on prospective games, including abstentions."""
     from .fixture_coverage import conflicting, identity
     registrations = db.recent(f'agent-validation-{league}', limit=10000)
@@ -165,6 +259,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
                 and tip and registered and now - timedelta(days=days) <= tip <= now
                 and registered < tip and timestamp(row.get('registeredAt')) == registered):
             candidates.append(item)
+    from .fixture_coverage import redundant_listings
+    omitted = redundant_listings(candidates, league)
+    candidates = [item for item in candidates if item['data']['eventId'] not in omitted]
     conflicting_identities = conflicting([item['data'] for item in candidates])
     counts = Counter(item['data']['eventId'] for item in candidates)
     ambiguous_registrations = sum(counts[item['data']['eventId']] != 1 or identity(item['data']) in conflicting_identities
@@ -184,12 +281,14 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
             grade_counts[row['eventId']] += 1
             grades.setdefault(row['eventId'], (row['offer'], at, row.get('finalSnapshotId')))
     grades = {event: grade for event, grade in grades.items() if grade_counts[event] == 1}
+    boards = Scoreboards(db, league, now)
     final_receipts = _final_receipts(db,league,(g[2] for g in grades.values()))
     abstentions = Counter()
     rows_by_version = {}
     push_by_version = {}
     forecasted = pending = pushes = invalid_grades = 0
     experiment_pairs = []
+    packet_counts = Counter()
     experiment_frozen = 0
     from .model_experiments import verified_comparison
     from .pregame_features import verified_packet, market_label_offer, FACTORS
@@ -199,6 +298,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         row = item['data']
         packet = verified_packet(row,timestamp(item['ingestedAt']))
         feature_audit.observe(row,packet)
+        if owner_history is not None and packet:
+            from .signal_coverage import observe
+            observe(packet_counts, league, packet['factors'])
         forecast = row.get('status') in EVALUATED
         if not forecast:
             abstentions[row.get('reason') or 'unknown'] += 1
@@ -227,9 +329,12 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         valid_scores = all(type(offer.get(k)) is int and 0 <= offer[k] <= 250 for k in ('homeScore','awayScore'))
         receipt_at, finals = final_receipts.get(final_id,(None,{})) if type(final_id) is int else (None,{})
         source = finals.get(event,{})
+        same_start = event_identity(source) == event_identity(row)
+        proof = None if same_start else boards.confirm(row, frozen, source, graded_at=graded_at)
         source_matches = (
             receipt_at and updated and updated <= receipt_at <= graded_at
-            and event_identity(source) == event_identity(row)
+            and (same_start or proof)
+            and offer.get('reconciliation') == proof
             and source.get('league',league) == league
             and source.get('providerUpdatedAt') == offer.get('resultUpdatedAt')
             and all(source.get(k) == offer.get(k) for k in ('homeScore','awayScore'))
@@ -277,6 +382,16 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         })
     from .validation_metrics import score_summary
     metrics = []
+    if owner_history is not None:
+        from .forecast_status import history
+        owner_history[league] = history(rows, experiment_pairs, grade_counts, now)
+        owner_history[league]['signalCoverage'] = dict(packet_counts)
+        if league in ('nba','ncaab'):
+            from .possession_trial import scores
+            owner_history[league]['possessionReplay'] = scores(experiment_pairs, retrospective=True)
+            owner_history[league]['possessionTrial'] = scores(experiment_pairs)
+            from .consensus_trial import scores as consensus_scores
+            owner_history[league]['consensusTrial'] = consensus_scores(experiment_pairs)
     for (version, fingerprint), terms in sorted(rows_by_version.items()):
         metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
     push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),
@@ -294,6 +409,7 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         planning = None
     from .fixture_coverage import report as coverage_report
     return dict(protocol=PROTOCOL, registeredGames=len(rows), forecastedGames=forecasted,
+                duplicateScheduleListings=len(omitted),
                 abstainedGames=sum(abstentions.values()), pendingGrades=pending, pushes=pushes,
                 abstentionReasons=dict(abstentions), models=metrics, pushDiagnostics=push_metrics,
                 fixtureCoverage=coverage_report(db, league, now, days), ambiguousRegistrations=ambiguous_registrations,
