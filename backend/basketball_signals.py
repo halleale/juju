@@ -9,7 +9,7 @@ from io import BytesIO
 from .providers import timestamp
 from .matchup_signals import EXTRA, components, rates
 from .schedule_feed import normalize
-from .season_archive import completed, COLUMNS
+from .season_archive import completed, scheduled, COLUMNS
 
 # Reviewed schedule and box bytes from the same immutable season revision.
 PINS = {
@@ -156,14 +156,14 @@ def collect(client, league):
         return dict(status='stale' if stale else 'saved',teams=len(old['teams']),through=old['through'],refresh=status)
     if last and now-timestamp(last['ingestedAt'])<timedelta(hours=12):
         return retained('cooldown')
-    if prior and old.get('contextVersion')==3 and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
+    if prior and old.get('contextVersion')==4 and now-timestamp(prior['ingestedAt'])<timedelta(days=1):
         return retained('current')
     try:
         from . import rotation_signals
         player_files = []
         if prior or now-timestamp('2026-12-30T03:00:00Z')>timedelta(days=7):
             revision,sched_sha,box_sha = discover(client,code,players=player_files)
-            if revision==old.get('revision') and old.get('contextVersion')==3 and old.get('rotationTeams'):
+            if revision==old.get('revision') and old.get('contextVersion')==4 and old.get('rotationTeams'):
                 client.store.save(provider+'-attempt',league,{'status':'unchanged'},client.clock())
                 return retained('unchanged')
         base = f'https://raw.githubusercontent.com/sportsdataverse/hoopR-{code}-data/{revision}/{code}/'
@@ -179,7 +179,7 @@ def collect(client, league):
             raise ValueError('regressive update')
         if revision==PINS[league][1] and not player_files:
             player_files.append(rotation_signals.SEEDS[league])
-        data.update(contextVersion=3,rotationTeams=0)
+        data.update(contextVersion=4,rotationTeams=0,scheduledSites=scheduled(fixtures,league,now))
         if player_files:
             try:
                 url = base+'player_box/parquet/player_box_2027.parquet'

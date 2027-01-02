@@ -351,7 +351,7 @@ class Reader:
                 continue
             if isinstance(h,dict) and isinstance(a,dict) and numeric(h.get(metric),lo,hi) and numeric(a.get(metric),lo,hi):
                 vals[metric] = {'home':h[metric],'away':a[metric],'homeMinusAway':h[metric]-a[metric]}
-        if h and a and data.get('contextVersion') == 3 and data.get('rolling'):
+        if h and a and data.get('contextVersion') in (3, 4) and data.get('rolling'):
             vals.update(matchups(h.get('fourFactors', {}), a.get('fourFactors', {})))
         if not vals:
             return missing('matched_rating_values_missing')
