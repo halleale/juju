@@ -37,6 +37,30 @@ class SeasonArchiveTest(TestCase):
         pins.start()
         self.addCleanup(pins.stop)
 
+    def test_explicit_scheduled_site_only_without_scores(self):
+        from backend.season_archive import scheduled
+        tip = (self.now + timedelta(hours=2)).isoformat()
+        row = dict(self.row, date=tip, start_date=tip, status_type_completed=False,
+                   status_type_state='pre', status_type_name='STATUS_SCHEDULED')
+        site, = scheduled([row], 'nba', self.now)
+        self.assertIs(site['neutralSite'], False)
+        self.assertNotIn('homeScore', site)
+        self.assertFalse(scheduled([row, row], 'nba', self.now))
+        for change in (dict(uid='wrong'), dict(neutral_site=0), dict(status_type_completed=True),
+                       dict(status_type_name='STATUS_POSTPONED'), dict(home_id=2), dict(start_date=None)):
+            self.assertFalse(scheduled([dict(row, **change)], 'nba', self.now))
+
+    def test_refresh_keeps_previous_archive_at_cutoff(self):
+        from backend.season_archive import PREVIOUS, url
+        previous = PREVIOUS['nba']
+        games = completed([self.row], 'nba', self.now)
+        self.db.save(SOURCE, 'nba', dict(league='nba', games=games, digest=previous[3],
+                     sourceUrl=url('nba', previous[2])), self.now-timedelta(hours=1))
+        collect(self.client, 'nba')
+        history = []
+        self.assertEqual(supplement(self.db, 'nba', self.now, 90, history), 1)
+        self.assertEqual(history[0]['sourceUrl'], url('nba', previous[2]))
+
     def test_observation_boundary_and_overlap(self):
         self.assertEqual(collect(self.client, 'nba'), {'status':'imported', 'games':1})
         self.assertEqual(collect(self.client, 'nba')['status'], 'saved')

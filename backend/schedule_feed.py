@@ -313,7 +313,44 @@ def collect_sites(client, league):
     return 'observed'
 
 
-def court(db, row, cutoff):
+def _scheduled_site(reader, row, cutoff):
+    """Use a verified hoopR schedule only for private forecasts."""
+    from .season_archive import url
+    league = row['league']
+    prior = (row.get('basketballResearch') or {}).get('neutralSite') or {}
+    if (not reader or row.get('sample') or row.get('scheduleChanged')
+            or prior.get('status') in ('conflict', 'verified')):
+        return None
+    snaps = reader.asof(league+'-ratings', league, cutoff, 2)
+    if not snaps:
+        return None
+    snap = snaps[0]
+    data = snap['data']
+    seen, stored = timestamp(data.get('observedAt')), timestamp(snap['ingestedAt'])
+    rev, digest = data.get('revision'), data.get('scheduleDigest')
+    if (not seen or not stored or not cutoff-timedelta(days=1) < seen <= stored <= cutoff
+            or data.get('rolling') is not True or data.get('contextVersion') != 4
+            or not re.fullmatch('[0-9a-f]{40}', str(rev)) or not re.fullmatch('[0-9a-f]{64}', str(digest))
+            or data.get('scheduleUrl') != url(league, rev)
+            or any(s['data'] != data for s in snaps[1:] if timestamp(s['ingestedAt']) == stored)):
+        return None
+    sites = data.get('scheduledSites')
+    if not isinstance(sites, list) or not all(isinstance(g, dict) for g in sites):
+        return None
+    matches = [g for g in sites if same_fixture(g, row)]
+    if len(matches) != 1:
+        return None
+    game = matches[0]
+    event = game.get('sourceEventId')
+    if (not re.fullmatch('[1-9][0-9]*', str(event)) or game.get('eventId') != f'espn:{league}:{event}'
+            or type(game.get('neutralSite')) is not bool or timestamp(game['kickoff']) <= cutoff):
+        return None
+    return dict(status='verified', site='neutral' if game['neutralSite'] else 'home',
+                sourceUrl=data['scheduleUrl'], sourceEventId=event, observedAt=seen.isoformat(),
+                scheduledAt=game['kickoff'], snapshotId=snap['snapshotId'], scheduleDigest=digest)
+
+
+def court(db, row, cutoff, *, reader=None):
     """Join venue metadata only. Never translate event IDs, prices or outcomes."""
     league, tip = row.get('league'), timestamp(row.get('kickoff'))
     if not tip or league not in ('nba','ncaab') or not cutoff or tip <= cutoff:
@@ -322,9 +359,24 @@ def court(db, row, cutoff):
     snap = db.latest('basketball-sites', target(league,day))
     at = timestamp((snap or {}).get('ingestedAt'))
     url = source_url(league,day)
-    if not at or not timedelta(0) <= cutoff-at < EXPIRES or snap['data'].get('sourceUrl') != url:
+    if not snap:
+        return _scheduled_site(reader, row, cutoff)
+    if not at or at > cutoff or snap['data'].get('sample') or snap['data'].get('sourceUrl') != url:
         return None
     matched = [g for g in snap['data'].get('games',[]) if same_fixture(g,row)]
+    if cutoff-at >= EXPIRES:
+        fallback = _scheduled_site(reader, row, cutoff)
+        if matched and fallback:
+            # An expired report cannot verify a site, but a contradiction warrants review.
+            if (len(matched) != 1 or matched[0].get('sourceEventId') != fallback['sourceEventId']
+                    or matched[0].get('neutralSite') is not (fallback['site'] == 'neutral')):
+                return None
+        return fallback
+    if not matched and reader:
+        # A fresh report listing either team could indicate a schedule change.
+        teams = {normalize(row[k]) for k in ('home', 'away')}
+        if not any(normalize(g.get(k) or '') in teams for g in snap['data'].get('games', []) for k in ('home','away')):
+            return _scheduled_site(reader, row, cutoff)
     if len(matched) != 1 or type(matched[0].get('neutralSite')) is not bool:
         return None
     game = matched[0]

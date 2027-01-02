@@ -76,7 +76,11 @@ def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
                                     result['reason'] = 'private_nfl_inputs_unverified'
                         else:
                             from .schedule_feed import court
-                            site = court(db, row, captured)
+                            site = court(db, row, captured, reader=feature_reader)
+                            if site and site.get('scheduleDigest'):
+                                earliest = min(tip, timestamp(site['scheduledAt']))
+                                if earliest - now < WINDOW[0]:
+                                    site = None
                             research = dict(row.get('basketballResearch') or {})
                             prior = research.get('neutralSite') or {}
                             if site and prior.get('status') == 'verified' and prior.get('site') != site['site']:

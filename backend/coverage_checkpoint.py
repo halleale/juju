@@ -5,7 +5,7 @@ from datetime import timedelta
 from .basketball_shadow_margin import CONFIG, basketball_forecast
 from .fixture_coverage import conflicting, identity
 from .historical_finals import as_of_finals
-from .pregame_features import BOOK_ORDER, _pairs, same_game
+from .pregame_features import BOOK_ORDER, _pairs, same_game, Reader
 from .providers import timestamp
 from .schedule_feed import court
 
@@ -33,6 +33,7 @@ def capture(client,upcoming):
         for q in snap['data'].get('quotes',[]):
             if not q.get('sample'):
                 quotes[q.get('eventId')].append(q)
+        reader = Reader(db, league)
         finals = None
         for row in rows:
             event = row['eventId']
@@ -44,7 +45,7 @@ def capture(client,upcoming):
             if not pair or tip-at>HIGH or any(timestamp(q['providerUpdatedAt'])>at for q in pair[:2]):
                 counts['noPair']+=1
                 continue
-            site = court(db,row,at)
+            site = court(db,row,at,reader=reader)
             saved = (row.get('basketballResearch') or {}).get('neutralSite') or {}
             if saved.get('status')=='verified':
                 if site and site['site']!=saved.get('site'):
@@ -55,6 +56,9 @@ def capture(client,upcoming):
             scheduled = timestamp((site or {}).get('scheduledAt') or row.get('researchCutoff'))
             if scheduled and scheduled<tip:
                 tip = scheduled
+            if tip-now < LOW:
+                counts['outsideWindow'] += 1
+                continue
             observed = timestamp((site or {}).get('observedAt'))
             if (not observed or observed>at or site.get('site') not in ('home','neutral')
                     or not str(site.get('sourceUrl')).startswith('https://')):

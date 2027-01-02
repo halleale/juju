@@ -50,6 +50,57 @@ class ProspectiveTests(TestCase):
             self.db.save('odds-finals','ncaab',{'results':finals},
                          self.now+timedelta(minutes=1) if future_history else self.now-timedelta(hours=1))
 
+    def schedule_data(self):
+        from backend.season_archive import url
+        game = dict(home='Home', away='Away', kickoff=self.tip.isoformat(), neutralSite=True,
+                    eventId='espn:ncaab:42', sourceEventId='42')
+        return dict(contextVersion=4, rolling=True, revision='a'*40, scheduleDigest='b'*64,
+                    scheduleUrl=url('ncaab','a'*40), observedAt=self.now.isoformat(), scheduledSites=[game])
+
+    def test_private_schedule_fallback_freezes_source(self):
+        from backend.schedule_feed import court
+        self.row['basketballResearch'] = {}
+        self.setup_game()
+        self.db.save('ncaab-ratings', 'ncaab', self.schedule_data(), self.now)
+        self.assertIsNone(court(self.db, self.row, self.now))
+        row, = register_due(self.db, self.now)
+        self.assertEqual(row['neutralSite']['site'], 'neutral')
+        self.assertEqual(row['neutralSite']['scheduleDigest'], 'b'*64)
+        self.assertTrue(row['forecast'])
+        self.assertFalse(row['recommendationsEnabled'])
+
+    def test_private_schedule_guards(self):
+        from backend.schedule_feed import court, source_url, target
+        from backend.pregame_features import Reader
+        data = self.schedule_data()
+        game, = data['scheduledSites']
+        row = dict(self.row, basketballResearch={})
+        def lookup():
+            return court(self.db, row, self.now, reader=Reader(self.db, 'ncaab'))
+        for change in (dict(scheduleUrl='https://example.org'), dict(scheduleDigest=''), dict(sample=True),
+                       dict(observedAt=self.tip.isoformat()), dict(rolling=False),
+                       dict(observedAt=(self.now-timedelta(days=1)).isoformat()),
+                       dict(scheduledSites=None), dict(scheduledSites=[game,game]),
+                       dict(scheduledSites=[dict(game, neutralSite=None)]),
+                       dict(scheduledSites=[dict(game, home='Away', away='Home')])):
+            with self.subTest(change=change), TemporaryDirectory() as tmp:
+                db = Store(Path(tmp) / 'test.sqlite')
+                db.save('ncaab-ratings', 'ncaab', dict(data, **change), self.now)
+                self.assertIsNone(court(db, row, self.now, reader=Reader(db, 'ncaab')))
+        self.db.save('ncaab-ratings', 'ncaab', data, self.now)
+        day = '2026-12-25'
+        def primary(games, at):
+            self.db.save('basketball-sites', target('ncaab',day),
+                         dict(sourceUrl=source_url('ncaab',day), games=games), at)
+        primary([dict(game, neutralSite=False)], self.now-timedelta(hours=14))
+        self.assertIsNone(lookup())
+        primary([game], self.now-timedelta(hours=13))
+        self.assertEqual(lookup()['site'], 'neutral')
+        primary([game,game], self.now-timedelta(minutes=1))
+        self.assertIsNone(lookup())
+        primary([dict(game,neutralSite=False)], self.now)
+        self.assertEqual(lookup()['site'], 'home')
+
     def test_possession_trial_is_frozen_on_identical_offer_and_rejects_edits(self):
         from backend.possession_trial import trial, scores
         self.setup_game()
