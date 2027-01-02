@@ -101,6 +101,43 @@ class ProspectiveTests(TestCase):
         primary([dict(game,neutralSite=False)], self.now)
         self.assertEqual(lookup()['site'], 'home')
 
+    def test_consensus_agreement_and_risk(self):
+        from backend.consensus_trial import blend, context
+        self.assertEqual(blend(.51,.52,.50,False),.51)
+        self.assertEqual(blend(.51,.51,.55,True),.51)
+        self.assertAlmostEqual(blend(.5,.62,.54,False),.51)
+        self.assertAlmostEqual(blend(.5,.38,.46,True),.495)
+        factors = dict(turnaround=dict(status='partial',values={'home':{'shortObservedTurnaround':True}}),
+                       availability=dict(status='partial',players=[dict(status='Out',startsLastFive=3)]))
+        self.assertEqual(context(factors),(True,True))
+        factors['availability']['players'][0]['status']='Questionable'
+        factors['turnaround']['status']='unavailable'
+        self.assertEqual(context(factors),(False,False))
+
+    def test_consensus_requires_saved_and_verified_comparison(self):
+        from backend.consensus_trial import scores, freeze
+        self.setup_game()
+        self.db.save('ncaab-ratings','ncaab', dict(observedAt=self.now.isoformat(),
+            sourceUrl='https://example.org/boxes', method='paired', teams={
+            'Home':dict(netRating=6,opponentAdjustedNet=3,pace=72),
+            'Away':dict(netRating=2,opponentAdjustedNet=1,pace=68)}), self.now)
+        row, = register_due(self.db,self.now)
+        saved = row['consensusTrial']
+        self.assertEqual(saved,freeze(row,self.now))
+        self.assertFalse(saved['recommendationsEnabled'])
+        grade = dict(row['modelComparison']['offer'],settlement='cover')
+        def score(r=row, g=grade):
+            return scores([(r,self.now,g)])
+        self.assertAlmostEqual(score()['brier']['trial'],(1-saved['cover'])**2)
+        self.assertEqual(score()['slateDays'],1)
+        self.assertFalse(score()['promotionEligible'])
+        for key, value in [('consensusTrial',None),('consensusTrial',dict(saved,cover=.99)),
+                           ('possessionTrial',None),('pregameFeatures',{}),
+                           ('neutralSite',dict(row['neutralSite'],observedAt=self.tip.isoformat()))]:
+            self.assertEqual(score(dict(row, **{key:value}))['games'],0)
+        self.assertEqual(score(g=dict(grade,settlement='push'))['games'],0)
+        self.assertEqual(score(g=dict(grade,line=42))['games'],0)
+
     def test_possession_trial_is_frozen_on_identical_offer_and_rejects_edits(self):
         from backend.possession_trial import trial, scores
         self.setup_game()

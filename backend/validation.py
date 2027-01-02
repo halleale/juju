@@ -140,6 +140,10 @@ def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
                     alternative = trial(record, now)
                     if alternative:
                         record['possessionTrial'] = alternative
+                        from .consensus_trial import freeze as freeze_consensus
+                        consensus = freeze_consensus(record, now)
+                        if consensus:
+                            record['consensusTrial'] = consensus
             db.save(provider, event, record, now)
             created.append(record)
     return created
@@ -386,6 +390,8 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
             from .possession_trial import scores
             owner_history[league]['possessionReplay'] = scores(experiment_pairs, retrospective=True)
             owner_history[league]['possessionTrial'] = scores(experiment_pairs)
+            from .consensus_trial import scores as consensus_scores
+            owner_history[league]['consensusTrial'] = consensus_scores(experiment_pairs)
     for (version, fingerprint), terms in sorted(rows_by_version.items()):
         metrics.append(dict(modelVersion=version, modelFingerprint=fingerprint or None, **score_summary(terms)))
     push_metrics = [dict(modelVersion=version, modelFingerprint=fingerprint or None, samples=len(terms),

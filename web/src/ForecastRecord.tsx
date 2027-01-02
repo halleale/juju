@@ -14,6 +14,7 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
   if (!group) return null;
   const {lean,pass}=group.counts;
   const trial=group.possessionTrial;
+  const consensus=group.consensusTrial;
   const replay=group.possessionReplay;
   const coverage=group.signalCoverage;
   const passes=Object.values(pass).reduce((a,b)=>a+b,0);
@@ -46,6 +47,14 @@ export function ForecastRecord({history}:{history:ForecastHistory}) {
       })}
       <p className="meta">Only verified wins and losses count. Small samples can be misleading.</p>
     </details>}
+    {consensus?.brier && consensus.games>0 &&
+      <details key={league+'-consensus'}>
+        <summary>Market consensus test · {consensus.games} graded</summary>
+        <p>Only forecasts saved before tipoff, including passes. Lower Brier scores are better.</p>
+        <p>Test {consensus.brier.trial.toFixed(4)} · Market {consensus.brier.market.toFixed(4)} · Current {consensus.brier.current.toFixed(4)} · 25% blend {consensus.brier.quarter.toFixed(4)}</p>
+        <p>The test moved away from market odds in {consensus.moved} of {consensus.games} games across {consensus.slateDays} game days. It requires agreement between the margin and pace models.</p>
+        <p>A short turnaround or a confirmed starter absence reduced the adjustment in {consensus.reduced} games. This test cannot publish picks.</p>
+      </details>}
     {trial && trial.games>0 && trial.currentBrier!=null && trial.trialBrier!=null && trial.marketBrier!=null &&
       <details key={league+'-trial'}>
         <summary>Possession-based forecast test</summary>
