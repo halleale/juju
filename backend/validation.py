@@ -14,6 +14,32 @@ EVALUATED = {'test_lean', 'test_pass'}
 OFFER_KEYS = ('selection', 'line', 'odds', 'bookKey', 'capturedAt')
 
 
+def _schedule_gap(row, rows, snapshot, now):
+    """Describe the saved scan only. Never move odds to a scoreboard ID."""
+    from .schedule_feed import same_fixture
+    if row.get('fixtureSource') != 'public_scoreboard' or row.get('league') not in ('nba', 'ncaab'):
+        return 'no_saved_brief'
+    nearby = [r for r in rows if r.get('fixtureSource') == 'saved_brief' and same_fixture(r, row)]
+    conflict = 'schedule_market_conflict' if nearby else None
+    at = timestamp((snapshot or {}).get('ingestedAt'))
+    if not at or not timedelta(0) <= now-at <= timedelta(minutes=30) or snapshot['data'].get('sample'):
+        return conflict or 'no_recent_spread_scan'
+    quotes = snapshot['data'].get('quotes')
+    if not isinstance(quotes, list):
+        return conflict or 'no_recent_spread_scan'
+    matches = [q for q in quotes if isinstance(q, dict) and q.get('market') == 'Spread'
+               and q.get('league', row['league']) == row['league'] and not q.get('sample')
+               and same_fixture(row, q)]
+    if not matches:
+        return conflict or 'no_matching_spread_in_scan'
+    if (any(not isinstance(q.get('eventId'), str) or not q['eventId'] for q in matches)
+            or len({(q['eventId'], timestamp(q['kickoff'])) for q in matches}) != 1):
+        return 'schedule_market_conflict'
+    if not all(WINDOW[0] <= timestamp(q['kickoff'])-at <= WINDOW[1] for q in matches):
+        return 'spread_scan_outside_window'
+    return conflict or 'spread_without_saved_brief'
+
+
 def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
     """Register the first worker visit in the 75–60m window; never backfill.
 
@@ -53,7 +79,8 @@ def register_due(db, now, *, existing_briefs_for=None, private_nfl=False):
                           fixtureSource=row['fixtureSource'], status='not_evaluated',
                           reason='cutoff_window_missed', recommendationsEnabled=False)
             if tip - now >= WINDOW[0]:
-                record['reason'] = 'no_saved_brief' if row.get('scheduleOnly') else 'no_current_cutoff_offer'
+                record['reason'] = (_schedule_gap(row, rows, snapshot, now) if row.get('scheduleOnly')
+                                    else 'no_current_cutoff_offer')
                 feature_cutoff, feature_snapshot, offers = now, None, []
                 if (not row.get('scheduleOnly') and captured and captured <= now and WINDOW[0] <= tip - captured <= WINDOW[1]
                         and not snapshot['data'].get('sample')):
@@ -228,6 +255,9 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
                 and tip and registered and now - timedelta(days=days) <= tip <= now
                 and registered < tip and timestamp(row.get('registeredAt')) == registered):
             candidates.append(item)
+    from .fixture_coverage import redundant_listings
+    omitted = redundant_listings(candidates, league)
+    candidates = [item for item in candidates if item['data']['eventId'] not in omitted]
     conflicting_identities = conflicting([item['data'] for item in candidates])
     counts = Counter(item['data']['eventId'] for item in candidates)
     ambiguous_registrations = sum(counts[item['data']['eventId']] != 1 or identity(item['data']) in conflicting_identities
@@ -373,6 +403,7 @@ def report(db, league, now, days=28, *, pilot_effect=None, include_feature_rows=
         planning = None
     from .fixture_coverage import report as coverage_report
     return dict(protocol=PROTOCOL, registeredGames=len(rows), forecastedGames=forecasted,
+                duplicateScheduleListings=len(omitted),
                 abstainedGames=sum(abstentions.values()), pendingGrades=pending, pushes=pushes,
                 abstentionReasons=dict(abstentions), models=metrics, pushDiagnostics=push_metrics,
                 fixtureCoverage=coverage_report(db, league, now, days), ambiguousRegistrations=ambiguous_registrations,

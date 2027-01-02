@@ -127,6 +127,47 @@ def fixture_history(observations, league, now):
     return fixtures, conflicts, aliases, first
 
 
+def redundant_listings(records, league):
+    """Reporting only. Pair one unpriced listing with one brief at the same UTC tip.
+
+    Preserve all records for grading. Never use an alias to attach a quote,
+    resolve duplicate provider IDs or change when a brief was first observed.
+    """
+    from .schedule_feed import normalize
+    if league not in ('nba', 'ncaab'):
+        return {}
+    groups = defaultdict(list)
+    counts = defaultdict(int)
+    for item in records:
+        row = item['data']
+        key = identity(row)
+        event = row.get('eventId')
+        if not key or key[0] != league or not isinstance(event, str) or not event:
+            continue
+        counts[event] += 1
+        h, a = normalize(key[1]), normalize(key[2])
+        if h and a and h != a:
+            groups[h, a, key[-1]].append(row)
+    result = {}
+    prefixes = ('espn:nba:', 'nba:official:') if league == 'nba' else ('espn:ncaab:',)
+    for pair in groups.values():
+        if len(pair) != 2 or any(counts[r['eventId']] != 1 for r in pair):
+            continue
+        public, market = sorted(pair, key=lambda r: r.get('fixtureSource') != 'public_scoreboard')
+        event = public['eventId']
+        if (public.get('fixtureSource') == 'public_scoreboard'
+                and any(event.startswith(p) and event[len(p):].isdigit() for p in prefixes)
+                and public.get('status') == 'not_evaluated'
+                and public.get('reason') in ('no_saved_brief','spread_without_saved_brief',
+                                             'no_matching_spread_in_scan','no_recent_spread_scan')
+                and not any(public.get(k) for k in ('offers','forecast','originalDecisionKey','sample'))
+                and market.get('fixtureSource') == 'saved_brief' and market.get('originalDecisionKey')
+                and not market.get('sample') and ':' not in market['eventId']
+                and identity(public) != identity(market)):
+            result[event] = market['eventId']
+    return result
+
+
 def report(db, league, now, days=28):
     """Count fixtures once, excluding conflicting IDs even across interval boundaries."""
     observations = db.recent(f'agent-fixture-{league}', limit=LIMIT)
@@ -134,12 +175,22 @@ def report(db, league, now, days=28):
     fixtures = {key: events for key, events in history.items()
                 if now - timedelta(days=days) <= timestamp(key[-1]) <= now}
     registrations = defaultdict(set)
-    for item in db.recent(f'agent-validation-{league}', limit=LIMIT):
+    records = db.recent(f'agent-validation-{league}', limit=LIMIT)
+    for item in records:
         row = item['data']
         key, observed = identity(row), timestamp(item['ingestedAt'])
         if (key in fixtures and observed and observed < timestamp(key[-1]) and row.get('eventId') in fixtures[key]
                 and timestamp(fixtures[key][row['eventId']]['observedAt']) <= observed):
             registrations[key].add(row['eventId'])
+    # Keep the market's own discovery timestamp. Only omit a separate
+    # schedule row when both observations and registrations are unambiguous.
+    singles = {next(iter(events)): key for key, events in fixtures.items()
+               if key not in conflicts and len(events) == 1 and len(registrations[key]) == 1}
+    omitted = 0
+    for public, market in redundant_listings(records, league).items():
+        if public in singles and market in singles:
+            del fixtures[singles[public]]
+            omitted += 1
     eligible = registered = missed = late = ambiguous = 0
     sources = defaultdict(int)
     for key, events in fixtures.items():
@@ -158,7 +209,7 @@ def report(db, league, now, days=28):
             missed += 1
     return {
         'basis': 'pregame_worker_observed_not_official_complete',
-        'crossSourceMatches': len(aliases.intersection(fixtures)),
+        'crossSourceMatches': len(aliases.intersection(fixtures)) + omitted,
         'observedGames': len(fixtures), 'knownBeforeCutoffEnd': eligible,
         'registeredBeforeStart': registered, 'missingRegistration': missed,
         'lateDiscovery': late, 'ambiguousIdentity': ambiguous,

@@ -193,6 +193,8 @@ def recent_forecasts(db, now):
                   (fixtures['ambiguousIdentity'],'ambiguous fixtures'),(result['ambiguousRegistrations'],'ambiguous registrations'),
                   (result['invalidGrades'],'invalid grades'),(result['duplicateGrades'],'duplicate grades')]
         warnings = [f'{n} {label}' for n,label in issues if n]
+        if result.get('duplicateScheduleListings'):
+            warnings.append(f"Duplicate schedule listings excluded · {result['duplicateScheduleListings']}")
         if result['validationHistoryLimited'] or fixtures['historyLimitReached']:
             warnings.append('History limit reached')
         sections.append(f'<p><strong>{league.upper()}</strong> · {total} forecasts · {total-waiting} graded'
